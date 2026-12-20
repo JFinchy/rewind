@@ -8,7 +8,9 @@ import {
   validateCodeMap,
   validateHistoryLedger,
   validateStepModel,
+  validateVisualStage,
   type MaskedField,
+  type SafetyProperty,
   type TelemetryLog,
 } from '@rewind/core-model';
 import { stepThrough } from '@rewind/evidence-engine';
@@ -21,12 +23,19 @@ import {
   buildCodeOnlyExplanation,
   createExplainCache,
 } from './explain.js';
+import { buildPrReviewModel } from './pr-review.js';
 import type {
+  PrReviewResponse,
+  VisualStageResponse,
   WorkbenchCase,
   WorkbenchCaseSummary,
   WorkbenchServer,
   WorkbenchServerOptions,
 } from './types.js';
+import {
+  buildVisualStageForCase,
+  collectEvidencedItemIds,
+} from './visual-stage.js';
 
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
   '127.0.0.1',
@@ -138,6 +147,49 @@ function validateRegisteredCase(workbenchCase: WorkbenchCase): void {
     throw new Error(
       `Refused case "${workbenchCase.id}": invalid HistoryLedger (${details})`,
     );
+  }
+
+  const stageResult = validateVisualStage(workbenchCase.visualStage);
+  if (!stageResult.ok) {
+    const details = stageResult.errors
+      .map((e) => `${e.path}: ${e.message}`)
+      .join('; ');
+    throw new Error(
+      `Refused case "${workbenchCase.id}": invalid VisualStage (${details})`,
+    );
+  }
+
+  const evidencedIds = collectEvidencedItemIds(workbenchCase.stepModel);
+  const checkSafetyList = (
+    properties: readonly SafetyProperty[],
+    sourceLabel: string,
+  ): void => {
+    for (const sp of properties) {
+      if (sp.status !== 'verified') {
+        continue;
+      }
+      const hasRealEvidence =
+        sp.evidenceRefs.length > 0 &&
+        sp.evidenceRefs.some((ref) => evidencedIds.has(ref));
+      if (!hasRealEvidence) {
+        throw new Error(
+          `Refused case "${workbenchCase.id}": verified SafetyProperty "${sp.id}" in ${sourceLabel} lacks a real EvidenceItem.id from an Evidenced step`,
+        );
+      }
+    }
+  };
+  checkSafetyList(workbenchCase.visualStage.safetyProperties, 'visualStage');
+  checkSafetyList(workbenchCase.prReview.safetyProperties, 'prReview');
+
+  for (const decision of workbenchCase.prReview.decisionLog) {
+    const hasRef =
+      decision.provenanceRef !== null &&
+      decision.provenanceRef.trim().length > 0;
+    if (!hasRef && decision.origin !== 'unknown') {
+      throw new Error(
+        `Refused case "${workbenchCase.id}": DecisionLogEntry "${decision.id}" lacks provenanceRef so origin must be "unknown"`,
+      );
+    }
   }
 
   for (const step of workbenchCase.stepModel.steps) {
@@ -327,6 +379,17 @@ export function createWorkbenchServer(
         manifest: templateCase.codeMap.manifest,
       });
 
+      const visualStage = buildVisualStageForCase({
+        codeMap: templateCase.codeMap,
+        stepModel,
+      });
+      const prReview = buildPrReviewModel({
+        headCommitSha: templateCase.commitSha,
+        codeMap: templateCase.codeMap,
+        stepModel,
+        historyLedger: templateCase.historyLedger,
+      });
+
       const liveCase: WorkbenchCase = {
         ...templateCase,
         id: `live-${trace.traceId.slice(0, 12)}`,
@@ -336,6 +399,9 @@ export function createWorkbenchServer(
         statusLabel: 'Live OTel · Masked',
         stepModel,
         correlatedLogs: lokiLogs.length > 0 ? lokiLogs : trace.logs,
+        visualStage,
+        stepFrameBindings: {},
+        prReview,
       };
       validateRegisteredCase(liveCase);
       return liveCase;
@@ -406,8 +472,10 @@ export function createWorkbenchServer(
     }
 
     if (pathname.startsWith('/api/cases/')) {
-      const encodedId = pathname.slice('/api/cases/'.length);
-      if (encodedId.length === 0 || encodedId.includes('/')) {
+      const rest = pathname.slice('/api/cases/'.length);
+      const segments = rest.split('/');
+      const encodedId = segments[0] ?? '';
+      if (encodedId.length === 0 || segments.length > 2) {
         sendJson(res, 404, { error: 'Case not found' }, headOnly);
         return;
       }
@@ -423,7 +491,31 @@ export function createWorkbenchServer(
         sendJson(res, 404, { error: 'Case not found' }, headOnly);
         return;
       }
-      sendJson(res, 200, { case: found }, headOnly);
+
+      if (segments.length === 1) {
+        sendJson(res, 200, { case: found }, headOnly);
+        return;
+      }
+
+      const subRoute = segments[1];
+      if (subRoute === 'stage') {
+        const payload: VisualStageResponse = {
+          visualStage: found.visualStage,
+          stepFrameBindings: found.stepFrameBindings,
+        };
+        sendJson(res, 200, payload, headOnly);
+        return;
+      }
+
+      if (subRoute === 'pr') {
+        const payload: PrReviewResponse = {
+          prReview: found.prReview,
+        };
+        sendJson(res, 200, payload, headOnly);
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Case endpoint not found' }, headOnly);
       return;
     }
 

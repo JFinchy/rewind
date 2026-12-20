@@ -1,0 +1,17 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "references": [
+    { "path": "./tsconfig.json" },
+    { "path": "../../../packages/map-builder" },
+    { "path": "../../../packages/masker" },
+    { "path": "../../../packages/evidence-engine" },
+    { "path": "../../languages/typescript" }
+  ],
+  "include": ["src/**/*.ts"]
+}

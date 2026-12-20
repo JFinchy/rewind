@@ -1,9 +1,15 @@
 import type http from 'node:http';
+import type { StepFrameBinding } from '@rewind/adapter-playwright';
 import type {
+  Certainty,
   CodeMap,
+  CodeNodeKind,
+  DecisionOrigin,
   HistoryLedger,
+  SafetyProperty,
   StepModel,
   TelemetryLog,
+  VisualStage,
 } from '@rewind/core-model';
 
 /** Visual badge tone for a single trace hop in the workbench pipeline strip. */
@@ -47,6 +53,68 @@ export type WorkbenchCaseSource =
   | 'builtin_sample'
   | 'live_otel';
 
+/** Single behavioral diff row in PR Review mode. */
+export interface PrReviewRow {
+  readonly stepNumber: number;
+  readonly stepId: string;
+  readonly nodeId: string;
+  readonly kind: CodeNodeKind;
+  readonly symbol: string;
+  readonly certainty: Certainty;
+  readonly depth: number;
+  readonly file: string;
+  readonly line: number;
+  readonly status: 'changed' | 'untouched';
+  readonly foldable: boolean;
+  readonly pseudocode?: string;
+  readonly diffSummary?: string;
+}
+
+/** Provenance-gated entry in the Agent Decision Log. */
+export interface PrDecisionLogEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly origin: DecisionOrigin;
+  readonly provenanceRef: string | null;
+  readonly relatedStepNumbers: readonly number[];
+  readonly file: string;
+  readonly line?: number;
+}
+
+/** Single CI Ghost-Diff replay comparison record. */
+export interface PrGhostDiffEntry {
+  readonly traceId: string;
+  readonly status: 'unchanged_path' | 'shifted_output';
+  readonly summary: string;
+  readonly ignoredVolatileFields?: readonly string[];
+}
+
+/** Aggregate CI Ghost-Diff summary ignoring volatile runtime fields. */
+export interface PrGhostDiffSummary {
+  readonly replayedTraces: number;
+  readonly unchangedCount: number;
+  readonly shiftedCount: number;
+  readonly ignoredVolatileFields: readonly string[];
+  readonly entries: readonly PrGhostDiffEntry[];
+}
+
+/** Behavioral PR review diff, provenance log, safety invariants, and Ghost-Diff summary. */
+export interface PrReviewModel {
+  readonly prNumber: number | null;
+  readonly title: string;
+  readonly baseCommitSha: string | null;
+  readonly headCommitSha: string;
+  readonly logicLinesAdded: number;
+  readonly logicLinesRemoved: number;
+  readonly pathShapeDelta: number;
+  readonly collapsedNoiseFiles: readonly string[];
+  readonly rows: readonly PrReviewRow[];
+  readonly decisionLog: readonly PrDecisionLogEntry[];
+  readonly safetyProperties: readonly SafetyProperty[];
+  readonly ghostDiff: PrGhostDiffSummary;
+}
+
 /** Complete case payload served by `/api/cases/:id` and `/api/trace/lookup`. */
 export interface WorkbenchCase {
   readonly id: string;
@@ -67,6 +135,20 @@ export interface WorkbenchCase {
   readonly stepModel: StepModel;
   readonly historyLedger: HistoryLedger;
   readonly correlatedLogs: readonly TelemetryLog[];
+  readonly visualStage: VisualStage;
+  readonly stepFrameBindings: Readonly<Record<string, StepFrameBinding>>;
+  readonly prReview: PrReviewModel;
+}
+
+/** Payload returned by `GET /api/cases/:id/stage`. */
+export interface VisualStageResponse {
+  readonly visualStage: VisualStage;
+  readonly stepFrameBindings: Readonly<Record<string, StepFrameBinding>>;
+}
+
+/** Payload returned by `GET /api/cases/:id/pr`. */
+export interface PrReviewResponse {
+  readonly prReview: PrReviewModel;
 }
 
 /** Lightweight summary row returned in `GET /api/workbench`. */

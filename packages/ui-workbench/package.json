@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@rewind/adapter-loki": "*",
+    "@rewind/adapter-playwright": "*",
     "@rewind/adapter-tauri-rust": "*",
     "@rewind/adapter-tempo": "*",
     "@rewind/adapter-typescript": "*",

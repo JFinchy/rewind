@@ -121,3 +121,15 @@
   3. **Code-Only AI Explain Endpoint (`packages/ui-workbench/src/explain.ts`):** Accept only static `CodeMap` and `HistoryLedger` data (`traceBytesRead: 0`) and cache explanations in memory by `${node.astHash}:${codeMap.manifest.commitSha}`.
   4. **Genuine Pipeline Showcase Cases (`packages/ui-workbench/src/data-provider.ts`):** Run built-in showcase fixtures and `--repo` loads through `buildCodeMapFromDirectory` / `buildCodeMap`, `createSessionMasker()`, `stepThrough()`, and core validators rather than hand-crafted mock `StepModel`s.
 - **Consequences:** Zero frontend bundler overhead, strict CSP compliance without inline handlers, and end-to-end verification that the UI displays genuine masked & twin-tested execution intelligence.
+
+---
+
+### ADR-013: P4 Synchronized Visual Stage, Playwright Frame Linker & Provenance-Gated PR Review Mode
+- **Status:** Accepted
+- **Context:** Phase P4 completes the five-lens workbench by adding the Synchronized Visual Stage (`Architecture`, `UI verification`, `State machine`), Playwright capture linking (`adapters/ui-capture/playwright`), and PR Review Mode (`Dim untouched`, pseudocode folding, CI Ghost-Diff, Agent Decision Log, and Safety Properties).
+- **Decision:**
+  1. **Honest Playwright Frame Binding (`adapters/ui-capture/playwright`):** Sanitize screenshot references against traversal/script schemes; bind Playwright frames directly (`direct_ui_boundary`) only to client/UI boundary steps (`ui_trigger`, `entry`, `return`, `throw`, or explicit hints) while internal server steps inherit the active in-flight frame (`shared_server_step`), and discover committed `portfolio` Playwright specs/screenshots strictly read-only via `git rev-parse` + `git ls-tree`.
+  2. **Evidence-Backed Safety Properties (`packages/ui-workbench/src/visual-stage.ts`):** Permit `status: 'verified'` on a `SafetyProperty` only when `evidenceRefs` contains at least one real `EvidenceItem.id` belonging to an `'Evidenced'` step; otherwise downgrade to `"Can't tell"` (and enforce this check in `validateRegisteredCase`).
+  3. **Provenance-Gated `DecisionOrigin` & Volatile-Ignored Ghost-Diff (`packages/ui-workbench/src/pr-review.ts`):** Force `origin: 'unknown'` when a `PrDecisionLogEntry` lacks an explicit `provenanceRef`, never guessing `'human_prompt'` vs `'autonomous_agent_choice'`; explicitly record ignored volatile fields (`timestamp`, `requestId`, `traceId`, `uuid`) on CI Ghost-Diff summaries.
+  4. **Zero-Inline-Handler Dark Visual Stage & PR Review Lenses (`packages/ui-workbench/public/lenses/stage.js`, `pr.js`):** Render interactive dark-canvas SVG Architecture/State Machine diagrams, UI Verification filmstrips/Web Vitals, bottom `Play`/`‹`/`›` scrubber bar (`ArrowLeft`/`ArrowRight`/`Space`), and PR diff/decision panels with strict `escapeHtml()`.
+- **Consequences:** All five prototype lenses operate over deterministic, validated models without relaxing epistemic honesty or CSP/XSS guardrails.

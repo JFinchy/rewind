@@ -14,7 +14,8 @@
     { "path": "../../adapters/languages/typescript" },
     { "path": "../../adapters/languages/tauri-rust" },
     { "path": "../../adapters/apm/tempo" },
-    { "path": "../../adapters/logs/loki" }
+    { "path": "../../adapters/logs/loki" },
+    { "path": "../../adapters/ui-capture/playwright" }
   ],
   "include": ["src/**/*.ts"],
   "exclude": ["src/__tests__/**"]

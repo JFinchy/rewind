@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  discoverPortfolioPlaywrightAssets,
+  linkPlaywrightFramesToSteps,
+  type LinkedUiFramesResult,
+  type PlaywrightCaptureManifest,
+} from '@rewind/adapter-playwright';
 import { createTauriRustAdapter } from '@rewind/adapter-tauri-rust';
 import { createTypeScriptAdapter } from '@rewind/adapter-typescript';
 import {
@@ -13,6 +19,7 @@ import {
   type HistoryCommitEntry,
   type HistoryLedger,
   type HistoryTierCounts,
+  type SafetyProperty,
   type StepModel,
 } from '@rewind/core-model';
 import { stepThrough } from '@rewind/evidence-engine';
@@ -23,12 +30,21 @@ import {
   type LanguageAdapter,
 } from '@rewind/map-builder';
 import { createSessionMasker, type RawTraceInput } from '@rewind/masker';
+import { buildPrReviewModel } from './pr-review.js';
 import type {
   BuildRepoCaseOptions,
   WorkbenchCase,
   WorkbenchOperationField,
   WorkbenchTraceHop,
 } from './types.js';
+import { buildVisualStageForCase } from './visual-stage.js';
+
+function makeSvgWireframeUri(title: string, badge: string, accent: string): string {
+  const safeTitle = title.replace(/[<>&"']/g, '');
+  const safeBadge = badge.replace(/[<>&"']/g, '');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" rx="12" fill="#0f172a"/><rect x="24" y="24" width="592" height="44" rx="8" fill="#1e293b"/><circle cx="46" cy="46" r="6" fill="#ef4444"/><circle cx="66" cy="46" r="6" fill="#f59e0b"/><circle cx="86" cy="46" r="6" fill="#22c55e"/><text x="116" y="51" fill="#e2e8f0" font-family="sans-serif" font-size="14" font-weight="600">${safeTitle}</text><rect x="500" y="34" width="104" height="24" rx="6" fill="${accent}"/><text x="552" y="50" text-anchor="middle" fill="#0f172a" font-family="monospace" font-size="11" font-weight="700">${safeBadge}</text><rect x="24" y="88" width="592" height="244" rx="8" fill="#131c2e" stroke="#334155"/><rect x="48" y="114" width="240" height="22" rx="4" fill="#334155"/><rect x="48" y="152" width="544" height="44" rx="6" fill="#1e293b"/><rect x="48" y="212" width="544" height="44" rx="6" fill="#1e293b"/><rect x="48" y="274" width="150" height="36" rx="6" fill="${accent}"/></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
 
 const PORTFOLIO_COMMIT_SHA = '4c8a91e2f03d7b6c5a1e8f9204d1b3c7e5a90211';
 const BETTER_ENG_COMMIT_SHA = '9f3e12a7b4c801d5e6f2a3b4c5d6e7f8091a2b3c';
@@ -383,6 +399,142 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       },
     ];
 
+    const portfolioManifest: PlaywrightCaptureManifest = {
+      appId: 'portfolio',
+      commitSha: PORTFOLIO_COMMIT_SHA,
+      specFiles: ['tests/contact.spec.ts'],
+      artifacts: [
+        {
+          frameId: 'pw-portfolio-form-focus',
+          timestampOffsetMs: 0,
+          label: 'Contact form focused',
+          screenshotRef: makeSvgWireframeUri(
+            'Portfolio Contact · Form Focus',
+            'BEFORE',
+            '#60a5fa',
+          ),
+          viewport: { width: 1280, height: 800 },
+          webVitals: { lcpMs: 840, inpMs: 42, cls: 0.01, ttfbMs: 115 },
+          stepMatchHint: { phase: 'before_action', kind: 'entry' },
+        },
+        {
+          frameId: 'pw-portfolio-submit-flight',
+          timestampOffsetMs: 48,
+          label: 'Submitting contact inquiry (in-flight)',
+          screenshotRef: makeSvgWireframeUri(
+            'Portfolio Contact · Sending via Resend',
+            'IN-FLIGHT',
+            '#fbbf24',
+          ),
+          viewport: { width: 1280, height: 800 },
+          webVitals: { lcpMs: 840, inpMs: 42, cls: 0.01, ttfbMs: 115 },
+          stepMatchHint: { phase: 'in_flight' },
+        },
+        {
+          frameId: 'pw-portfolio-confirmation',
+          timestampOffsetMs: 128,
+          label: 'Confirmation banner rendered',
+          screenshotRef: makeSvgWireframeUri(
+            'Portfolio Contact · Confirmation State',
+            '200 OK',
+            '#34d399',
+          ),
+          viewport: { width: 1280, height: 800 },
+          webVitals: { lcpMs: 840, inpMs: 42, cls: 0.01, ttfbMs: 115 },
+          stepMatchHint: { phase: 'after_action', kind: 'return' },
+        },
+      ],
+    };
+
+    const linkedUiFrames = linkPlaywrightFramesToSteps({
+      manifest: portfolioManifest,
+      stepModel,
+      codeMap,
+    });
+
+    const resendEgressStep =
+      stepModel.steps.find(
+        (step) =>
+          step.certainty === 'Evidenced' &&
+          step.boundaryEdges.some((edge) => edge.kind === 'http_egress') &&
+          step.evidence.length > 0,
+      ) ??
+      stepModel.steps.find(
+        (step) => step.certainty === 'Evidenced' && step.evidence.length > 0,
+      );
+    const resendEvidenceId = resendEgressStep?.evidence[0]?.id;
+
+    const portfolioSafetyProperties: SafetyProperty[] = [
+      ...(resendEgressStep !== undefined && resendEvidenceId !== undefined
+        ? [
+            {
+              id: 'sp-portfolio-resend-egress',
+              statement:
+                'Outbound Resend email egress executes only after ContactSchema.safeParse succeeds.',
+              status: 'verified' as const,
+              relatedStepNumbers: [resendEgressStep.stepNumber],
+              evidenceRefs: [resendEvidenceId],
+            },
+          ]
+        : []),
+      {
+        id: 'sp-portfolio-invalid-guard',
+        statement:
+          'Invalid contact payload returns { ok: false } without invoking external email egress.',
+        status: 'proposed',
+        relatedStepNumbers: [
+          stepModel.steps.find((s) => s.untakenArms.length > 0)?.stepNumber ?? 2,
+        ],
+        evidenceRefs: [],
+      },
+    ];
+
+    const visualStage = buildVisualStageForCase({
+      codeMap,
+      stepModel,
+      linkedUiFrames,
+      safetyProperties: portfolioSafetyProperties,
+    });
+
+    const prReview = buildPrReviewModel({
+      baseCommitSha: '3b7e80d1e92c6a5b4f0d7e8193c0a2b6d4e80100',
+      headCommitSha: PORTFOLIO_COMMIT_SHA,
+      prNumber: 42,
+      title: 'feat(contact): guard resend egress with ContactSchema.safeParse',
+      codeMap,
+      stepModel,
+      historyLedger,
+      collapsedNoiseFiles: ['src/app/page.tsx', 'tests/contact.spec.ts'],
+      provenanceEntries: [
+        {
+          id: 'dec-portfolio-pr42-guard',
+          title: 'Add ContactSchema.safeParse before Resend egress',
+          summary:
+            'Prevent empty or malformed contact payloads from triggering outbound Resend API calls.',
+          origin: 'human_prompt',
+          provenanceRef: 'PR #42 · commit 4c8a91e',
+          relatedStepNumbers: [
+            resendEgressStep?.stepNumber ?? 1,
+          ],
+          file: actionFileRel,
+          line: entryPoint.line,
+        },
+      ],
+      ghostDiffEntries: [
+        {
+          traceId: PORTFOLIO_TRACE_ID,
+          status: 'unchanged_path',
+          summary: 'Valid contact submission preserves Resend egress & masked log prefix.',
+        },
+        {
+          traceId: '8f12c0a194d24b3e9001122334455667',
+          status: 'unchanged_path',
+          summary: 'Read-only replay of masked payload matches baseline control-flow.',
+        },
+      ],
+      safetyProperties: portfolioSafetyProperties,
+    });
+
     return {
       id: 'portfolio-send-message',
       title: 'Portfolio — sendMessage Server Action',
@@ -404,6 +556,9 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       stepModel,
       historyLedger,
       correlatedLogs: maskedTrace.logs,
+      visualStage,
+      stepFrameBindings: linkedUiFrames.stepFrameBindings,
+      prReview,
     };
   });
 }
@@ -783,6 +938,162 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       },
     ];
 
+    const betterEngManifest: PlaywrightCaptureManifest = {
+      appId: 'better-eng',
+      commitSha: BETTER_ENG_COMMIT_SHA,
+      specFiles: ['tests/memory-route.spec.ts'],
+      artifacts: [
+        {
+          frameId: 'pw-be-memory-request',
+          timestampOffsetMs: 0,
+          label: 'Memory route requested',
+          screenshotRef: makeSvgWireframeUri(
+            'Better-Eng · GET /api/memory',
+            'LOCAL MODE',
+            '#60a5fa',
+          ),
+          viewport: { width: 1280, height: 800 },
+          webVitals: { lcpMs: 620, inpMs: 28, cls: 0.0, ttfbMs: 42 },
+          stepMatchHint: { phase: 'before_action', kind: 'entry' },
+        },
+        {
+          frameId: 'pw-be-memory-rendered',
+          timestampOffsetMs: 42,
+          label: 'Local SQLite memory list rendered',
+          screenshotRef: makeSvgWireframeUri(
+            'Better-Eng · Ranked Memories',
+            '200 OK',
+            '#34d399',
+          ),
+          viewport: { width: 1280, height: 800 },
+          webVitals: { lcpMs: 620, inpMs: 28, cls: 0.0, ttfbMs: 42 },
+          stepMatchHint: { phase: 'after_action', kind: 'return' },
+        },
+      ],
+    };
+
+    const linkedUiFrames = linkPlaywrightFramesToSteps({
+      manifest: betterEngManifest,
+      stepModel,
+      codeMap,
+    });
+
+    const sqliteEvidencedStep =
+      stepModel.steps.find(
+        (step) =>
+          step.certainty === 'Evidenced' &&
+          step.boundaryEdges.some((edge) => edge.kind === 'db_query') &&
+          step.evidence.length > 0,
+      ) ??
+      stepModel.steps.find(
+        (step) => step.certainty === 'Evidenced' && step.evidence.length > 0,
+      );
+    const sqliteEvidenceId = sqliteEvidencedStep?.evidence[0]?.id;
+
+    const computeRelevanceStep =
+      stepModel.steps.find(
+        (step) =>
+          step.certainty === "Can't tell" &&
+          step.symbol.includes('computeRelevance'),
+      ) ?? stepModel.steps.find((step) => step.certainty === "Can't tell");
+
+    const betterEngSafetyProperties: SafetyProperty[] = [
+      ...(sqliteEvidencedStep !== undefined && sqliteEvidenceId !== undefined
+        ? [
+            {
+              id: 'sp-be-sqlite-local-mode',
+              statement:
+                'GET /api/memory queries local SQLite only when localModeOnly flag evaluates true.',
+              status: 'verified' as const,
+              relatedStepNumbers: [sqliteEvidencedStep.stepNumber],
+              evidenceRefs: [sqliteEvidenceId],
+            },
+          ]
+        : []),
+      {
+        id: 'sp-be-compute-relevance-pure',
+        statement:
+          'Pure in-memory computeRelevance branch preserves score ordering without emitting telemetry.',
+        status: "Can't tell",
+        relatedStepNumbers: [computeRelevanceStep?.stepNumber ?? 1],
+        evidenceRefs: [],
+      },
+    ];
+
+    const visualStage = buildVisualStageForCase({
+      codeMap,
+      stepModel,
+      linkedUiFrames,
+      safetyProperties: betterEngSafetyProperties,
+    });
+
+    const prReview = buildPrReviewModel({
+      baseCommitSha: '8e2d01f6a3b790c4d5e1f2a3b4c5d6e7f8091a20',
+      headCommitSha: BETTER_ENG_COMMIT_SHA,
+      prNumber: 11,
+      title: 'Merge pull request #11 from better-eng/feat/local-mode-flag',
+      codeMap,
+      stepModel,
+      historyLedger,
+      collapsedNoiseFiles: ['README.md', 'tests/memory-route.test.ts'],
+      provenanceEntries: [
+        {
+          id: 'dec-be-pr11-flag',
+          title: 'Gate /api/memory behind localModeOnly flag',
+          summary:
+            'Requested local-only fallback guard so SQLite retrieval stays isolated during offline execution.',
+          origin: 'human_prompt',
+          provenanceRef: 'prompt-session:be-pr11#1',
+          relatedStepNumbers: [sqliteEvidencedStep?.stepNumber ?? 2],
+          file: routeFileRel,
+          line: entryPoint.line,
+        },
+        {
+          id: 'dec-be-pr11-relevance',
+          title: 'Retain pure computeRelevance threshold filter',
+          summary:
+            'Agent kept computeRelevance uninstrumented as a pure helper to avoid span allocation overhead.',
+          origin: 'autonomous_agent_choice',
+          provenanceRef: 'agent-run:be-pr11-step3',
+          relatedStepNumbers: [computeRelevanceStep?.stepNumber ?? 4],
+          file: routeFileRel,
+          line: 14,
+        },
+        {
+          id: 'dec-be-pr11-unattributed',
+          title: 'Adjust response payload shape in remote fallback arm',
+          summary:
+            'Edit has no attached prompt session or agent provenance metadata; origin stays unknown.',
+          origin: 'human_prompt',
+          provenanceRef: null,
+          relatedStepNumbers: [1],
+          file: routeFileRel,
+          line: 38,
+        },
+      ],
+      ghostDiffEntries: [
+        {
+          traceId: BETTER_ENG_TRACE_ID,
+          status: 'unchanged_path',
+          summary: 'Local mode SQLite query path matches baseline trace.',
+          ignoredVolatileFields: ['timestamp', 'requestId', 'traceId', 'uuid'],
+        },
+        {
+          traceId: '1c4d9e8f70214a6b9e3f001122334455',
+          status: 'unchanged_path',
+          summary: 'Empty local SQLite table returns [] without hitting remote fallback.',
+          ignoredVolatileFields: ['timestamp', 'requestId', 'traceId', 'uuid'],
+        },
+        {
+          traceId: '9b2e7f103c844d5aa1b2c3d4e5f60718',
+          status: 'shifted_output',
+          summary: 'Response JSON includes mode: "local" envelope field.',
+          ignoredVolatileFields: ['timestamp', 'requestId', 'traceId', 'uuid'],
+        },
+      ],
+      safetyProperties: betterEngSafetyProperties,
+    });
+
     return {
       id: 'better-eng-memory-route',
       title: 'Better-Eng — GET /api/memory Route',
@@ -804,6 +1115,9 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       stepModel,
       historyLedger,
       correlatedLogs: maskedTrace.logs,
+      visualStage,
+      stepFrameBindings: linkedUiFrames.stepFrameBindings,
+      prReview,
     };
   });
 }
@@ -953,6 +1267,38 @@ export async function buildCaseFromGitRepo(
     },
   ];
 
+  let linkedUiFrames: LinkedUiFramesResult | undefined;
+  if (options.appId === 'portfolio') {
+    try {
+      const pwManifest = discoverPortfolioPlaywrightAssets(
+        options.repoPath,
+        ref,
+      );
+      if (pwManifest.artifacts.length > 0) {
+        linkedUiFrames = linkPlaywrightFramesToSteps({
+          manifest: pwManifest,
+          stepModel,
+          codeMap,
+        });
+      }
+    } catch {
+      linkedUiFrames = undefined;
+    }
+  }
+
+  const visualStage = buildVisualStageForCase({
+    codeMap,
+    stepModel,
+    ...(linkedUiFrames !== undefined ? { linkedUiFrames } : {}),
+  });
+
+  const prReview = buildPrReviewModel({
+    headCommitSha: codeMap.manifest.commitSha,
+    codeMap,
+    stepModel,
+    historyLedger,
+  });
+
   return {
     id: caseId.length > 0 ? caseId : options.appId,
     title: options.title ?? `${options.appId} — ${entryPoint.label}`,
@@ -972,5 +1318,8 @@ export async function buildCaseFromGitRepo(
     stepModel,
     historyLedger,
     correlatedLogs: maskedTrace.logs,
+    visualStage,
+    stepFrameBindings: linkedUiFrames?.stepFrameBindings ?? {},
+    prReview,
   };
 }

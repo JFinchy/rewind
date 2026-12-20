@@ -70,8 +70,8 @@
             <span class="nav-pill tabular" id="nav-pill-history">0</span>
           </button>
 
-          <div class="nav-label">Roadmap</div>
-          <button type="button" class="nav-btn nav-btn-roadmap" data-lens="stage">
+          <div class="nav-label">Visualize &amp; Review</div>
+          <button type="button" class="nav-btn" data-lens="stage">
             <span class="nav-btn-left">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -79,10 +79,10 @@
               </svg>
               <span>Visual Stage</span>
             </span>
-            <span class="nav-pill nav-pill-amber">P4</span>
+            <span class="nav-pill tabular" id="nav-pill-stage">0 steps</span>
           </button>
 
-          <button type="button" class="nav-btn nav-btn-roadmap" data-lens="pr">
+          <button type="button" class="nav-btn" data-lens="pr">
             <span class="nav-btn-left">
               <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <circle cx="18" cy="18" r="3" />
@@ -92,7 +92,7 @@
               </svg>
               <span>PR Review</span>
             </span>
-            <span class="nav-pill nav-pill-amber">P4</span>
+            <span class="nav-pill tabular" id="nav-pill-pr">—</span>
           </button>
         </nav>
       </div>
@@ -153,8 +153,8 @@
         <section id="view-trace" class="view active" aria-label="Trace Investigate lens"></section>
         <section id="view-step" class="view" aria-label="Step-Through Debug lens" hidden></section>
         <section id="view-history" class="view" aria-label="History and Living Docs lens" hidden></section>
-        <section id="view-stage" class="view" aria-label="Visual Stage P4 preview" hidden></section>
-        <section id="view-pr" class="view" aria-label="PR Review P4 preview" hidden></section>
+        <section id="view-stage" class="view" aria-label="Synchronized Visual Stage lens" hidden></section>
+        <section id="view-pr" class="view" aria-label="PR Review lens" hidden></section>
       </main>
     </div>
   </div>

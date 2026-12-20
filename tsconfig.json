@@ -10,6 +10,7 @@
     { "path": "packages/evidence-engine" },
     { "path": "adapters/logs/loki" },
     { "path": "adapters/apm/tempo" },
+    { "path": "adapters/ui-capture/playwright" },
     { "path": "packages/ui-workbench" }
   ]
 }

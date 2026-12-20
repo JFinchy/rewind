@@ -8,6 +8,8 @@ import {
   writeHashState,
 } from './lib/dom.js';
 import { initHistoryView, renderHistoryView } from './lenses/history.js';
+import { initPrView, renderPrView } from './lenses/pr.js';
+import { initStageView, renderStageView } from './lenses/stage.js';
 import {
   collectFoldableNodeIds,
   computeVisibleSteps,
@@ -20,8 +22,8 @@ const LENS_CRUMBS = {
   trace: 'Investigate / Trace /',
   step: 'Debug / Step-Through /',
   history: 'Living Docs / History /',
-  stage: 'Roadmap / Visual Stage (P4) /',
-  pr: 'Roadmap / PR Review (P4) /',
+  stage: 'Visualize / Visual Stage /',
+  pr: 'Review / PR Review /',
 };
 
 const TAB_ORDER = ['evidence', 'pr', 'ai'];
@@ -38,6 +40,14 @@ const state = {
   selectedCommitSha: null,
   showOutsideCommits: true,
   showDigest: false,
+  stageStepNumber: 1,
+  stageMode: 'architecture',
+  stagePlaying: false,
+  stageTimerId: null,
+  prFilter: 'dim',
+  prCollapseNoise: true,
+  prGhostOpen: false,
+  prFoldedNodeIds: new Set(),
   explainCache: new Map(),
   explainLoadingKey: null,
   explainErrors: new Map(),
@@ -90,7 +100,93 @@ function getActiveEntryLabel(activeCase) {
 }
 
 /**
- * Synchronizes default stepId and selectedCommitSha when switching to a case.
+ * Clears any active Visual Stage playback interval.
+ */
+function stopStagePlayback() {
+  if (state.stageTimerId !== null) {
+    window.clearInterval(state.stageTimerId);
+    state.stageTimerId = null;
+  }
+  state.stagePlaying = false;
+}
+
+/**
+ * Resolves the active VisualStage steps list safely.
+ * @param {any} activeCase
+ * @returns {readonly any[]}
+ */
+function getStageSteps(activeCase) {
+  return Array.isArray(activeCase?.visualStage?.steps)
+    ? activeCase.visualStage.steps
+    : [];
+}
+
+/**
+ * Advances or rewinds the Visual Stage step counter by delta.
+ * @param {number} delta
+ */
+function stepStageDelta(delta) {
+  const activeCase = getActiveCase();
+  const stageSteps = getStageSteps(activeCase);
+  if (stageSteps.length === 0) return;
+  const curIdx = Math.max(
+    0,
+    stageSteps.findIndex((s) => s.stepNumber === state.stageStepNumber)
+  );
+  const nextIdx = (curIdx + delta + stageSteps.length) % stageSteps.length;
+  const nextStep = stageSteps[nextIdx];
+  if (nextStep) {
+    state.stageStepNumber = nextStep.stepNumber;
+    if (nextStep.executionStepId) state.stepId = nextStep.executionStepId;
+    renderActiveLens();
+  }
+}
+
+/**
+ * Toggles automated Visual Stage scrubber playback.
+ */
+function toggleStagePlayback() {
+  const activeCase = getActiveCase();
+  const stageSteps = getStageSteps(activeCase);
+  if (stageSteps.length <= 1) {
+    stopStagePlayback();
+    renderActiveLens();
+    return;
+  }
+  if (state.stagePlaying) {
+    stopStagePlayback();
+  } else {
+    state.stagePlaying = true;
+    state.stageTimerId = window.setInterval(() => {
+      if (state.lens !== 'stage') {
+        stopStagePlayback();
+        return;
+      }
+      stepStageDelta(1);
+    }, 2200);
+  }
+  renderActiveLens();
+}
+
+/**
+ * Jumps directly from PR Review (or another lens) to Visual Stage state_machine mode at a stepNumber.
+ * @param {number} stepNumber
+ */
+function openStateMachineStep(stepNumber) {
+  const activeCase = getActiveCase();
+  const stageSteps = getStageSteps(activeCase);
+  const matched =
+    stageSteps.find((s) => s.stepNumber === stepNumber) ?? stageSteps[0];
+  state.stageMode = 'state_machine';
+  if (matched) {
+    state.stageStepNumber = matched.stepNumber;
+    if (matched.executionStepId) state.stepId = matched.executionStepId;
+  }
+  switchLens('stage');
+}
+
+/**
+ * Synchronizes default stepId, Visual Stage state, PR Review state, and selectedCommitSha when switching to a case.
  * @param {any} activeCase
  * @param {string | undefined} preferredStepId
  */
@@ -99,6 +195,20 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
   const steps = activeCase.stepModel?.steps ?? [];
   const hasPreferred = preferredStepId && steps.some((s) => s.stepId === preferredStepId);
   state.stepId = hasPreferred ? preferredStepId : (steps[0]?.stepId ?? null);
+
+  const stageSteps = getStageSteps(activeCase);
+  const matchedStage =
+    (state.stepId && stageSteps.find((s) => s.executionStepId === state.stepId)) ??
+    stageSteps[0];
+  state.stageStepNumber = matchedStage?.stepNumber ?? 1;
+
+  const availableModes = activeCase.visualStage?.availableModes ?? [];
+  if (availableModes.length > 0 && !availableModes.includes(state.stageMode)) {
+    state.stageMode = availableModes[0];
+  }
+
+  state.prFoldedNodeIds = new Set();
+  state.prGhostOpen = false;
 
   const entries = activeCase.historyLedger?.entries ?? [];
   const hasCommit =
@@ -120,6 +230,7 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
  */
 async function loadCase(caseId, opts = {}) {
   if (!caseId) return null;
+  stopStagePlayback();
   let loaded = !opts.force ? state.caseCache.get(caseId) : null;
   if (!loaded) {
     const data = await fetchJson(`/api/cases/${encodeURIComponent(caseId)}`);
@@ -227,6 +338,25 @@ function renderChrome() {
     histPill.textContent = String(commitCount);
   }
 
+  const stagePill = qs('#nav-pill-stage');
+  if (stagePill) {
+    const stageCount = activeCase?.visualStage?.steps?.length ?? 0;
+    stagePill.textContent = `${stageCount} ${stageCount === 1 ? 'step' : 'steps'}`;
+  }
+
+  const prPill = qs('#nav-pill-pr');
+  if (prPill) {
+    const pr = activeCase?.prReview;
+    if (pr && pr.prNumber !== null && pr.prNumber !== undefined) {
+      prPill.textContent = `#${pr.prNumber}`;
+    } else if (pr) {
+      const changedCount = (pr.rows ?? []).filter((r) => r.status === 'changed').length;
+      prPill.textContent = `${changedCount} diff`;
+    } else {
+      prPill.textContent = '—';
+    }
+  }
+
   for (const btn of qsa('.nav-btn[data-lens]')) {
     const isActive = btn.getAttribute('data-lens') === state.lens;
     btn.classList.toggle('active', isActive);
@@ -239,33 +369,6 @@ function renderChrome() {
     sec.classList.toggle('active', isActive);
     sec.hidden = !isActive;
   }
-}
-
-/**
- * Renders the inline "Coming in P4" notice for roadmap lenses (Visual Stage / PR Review).
- * @param {HTMLElement} container
- * @param {'stage' | 'pr'} lens
- */
-function renderRoadmapView(container, lens) {
-  const isStage = lens === 'stage';
-  const title = isStage ? 'Synchronized Visual Stage' : 'PR Review Mode';
-  const desc = isStage
-    ? 'Step-synchronized Architecture Graph, UI Verification preview, and State Machine guard invariants are scheduled for Phase P4.'
-    : 'Path-filtered commit diff, CI Ghost-Diff trace replay, and Human Prompt vs. Autonomous Agent Decision Log are scheduled for Phase P4.';
-
-  container.innerHTML = `
-    <div class="roadmap-wrap">
-      <div class="roadmap-card">
-        <span class="badge b-amber">Coming in P4</span>
-        <h2>${escapeHtml(title)}</h2>
-        <p>${escapeHtml(desc)}</p>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary" data-roadmap-lens="step">Open Step-Through</button>
-          <button type="button" class="btn" data-roadmap-lens="trace">Back to Trace</button>
-        </div>
-      </div>
-    </div>
-  `;
 }
 
 /**
@@ -316,10 +419,23 @@ function renderActiveLens() {
     }
   } else if (state.lens === 'stage') {
     const el = qs('#view-stage');
-    if (el instanceof HTMLElement) renderRoadmapView(el, 'stage');
+    if (el instanceof HTMLElement) {
+      renderStageView(el, activeCase, {
+        stageStepNumber: state.stageStepNumber,
+        stageMode: state.stageMode,
+        stagePlaying: state.stagePlaying,
+      });
+    }
   } else if (state.lens === 'pr') {
     const el = qs('#view-pr');
-    if (el instanceof HTMLElement) renderRoadmapView(el, 'pr');
+    if (el instanceof HTMLElement) {
+      renderPrView(el, activeCase, {
+        prFilter: state.prFilter,
+        prCollapseNoise: state.prCollapseNoise,
+        prGhostOpen: state.prGhostOpen,
+        prFoldedNodeIds: state.prFoldedNodeIds,
+      });
+    }
   }
 
   writeHashState({
@@ -335,11 +451,18 @@ function renderActiveLens() {
  * @param {{ entryPointId?: string, stepId?: string }} [opts]
  */
 function switchLens(lens, opts = {}) {
+  if (lens !== 'stage') {
+    stopStagePlayback();
+  }
   state.lens = lens;
   const activeCase = getActiveCase();
 
   if (opts.stepId) {
     state.stepId = opts.stepId;
+    const matchedStage = getStageSteps(activeCase).find(
+      (s) => s.executionStepId === opts.stepId
+    );
+    if (matchedStage) state.stageStepNumber = matchedStage.stepNumber;
   } else if (opts.entryPointId && activeCase) {
     const steps = activeCase.stepModel?.steps ?? [];
     const entry = (activeCase.codeMap?.entryPoints ?? []).find(
@@ -351,6 +474,10 @@ function switchLens(lens, opts = {}) {
       steps[0];
     if (matchingStep) {
       state.stepId = matchingStep.stepId;
+      const matchedStage = getStageSteps(activeCase).find(
+        (s) => s.executionStepId === matchingStep.stepId
+      );
+      if (matchedStage) state.stageStepNumber = matchedStage.stepNumber;
     }
   }
 
@@ -369,6 +496,7 @@ async function handleTraceLookup(query) {
       showToast(`No matching trace or case for "${query}".`, 'err');
       return;
     }
+    stopStagePlayback();
     const foundCase = data.case;
     state.caseCache.set(foundCase.id, foundCase);
     if (!state.cases.some((c) => c.id === foundCase.id)) {
@@ -626,17 +754,57 @@ function bindEvents() {
     });
   }
 
-  // Roadmap preview action buttons (P4)
-  for (const roadmapId of ['#view-stage', '#view-pr']) {
-    const host = qs(roadmapId);
-    if (host instanceof HTMLElement) {
-      host.addEventListener('click', (event) => {
-        const btn = event.target instanceof Element ? event.target.closest('[data-roadmap-lens]') : null;
-        if (!btn) return;
-        const targetLens = btn.getAttribute('data-roadmap-lens');
-        if (targetLens) switchLens(targetLens);
-      });
-    }
+  const stageEl = qs('#view-stage');
+  if (stageEl instanceof HTMLElement) {
+    initStageView(stageEl, {
+      onSelectStepNumber: (stepNumber) => {
+        state.stageStepNumber = stepNumber;
+        const matched = getStageSteps(getActiveCase()).find(
+          (s) => s.stepNumber === stepNumber
+        );
+        if (matched?.executionStepId) state.stepId = matched.executionStepId;
+        renderActiveLens();
+      },
+      onSetMode: (mode) => {
+        state.stageMode = mode;
+        renderActiveLens();
+      },
+      onTogglePlay: () => {
+        toggleStagePlayback();
+      },
+      onStepDelta: (delta) => {
+        stepStageDelta(delta);
+      },
+      onJumpToStepThrough: (executionStepId) => {
+        switchLens('step', { stepId: executionStepId });
+      },
+    });
+  }
+
+  const prEl = qs('#view-pr');
+  if (prEl instanceof HTMLElement) {
+    initPrView(prEl, {
+      onSetFilter: (filter) => {
+        state.prFilter = filter;
+        renderActiveLens();
+      },
+      onToggleNoise: (checked) => {
+        state.prCollapseNoise = checked;
+        renderActiveLens();
+      },
+      onToggleGhostDiff: () => {
+        state.prGhostOpen = !state.prGhostOpen;
+        renderActiveLens();
+      },
+      onToggleFold: (nodeId) => {
+        if (state.prFoldedNodeIds.has(nodeId)) state.prFoldedNodeIds.delete(nodeId);
+        else state.prFoldedNodeIds.add(nodeId);
+        renderActiveLens();
+      },
+      onOpenStateMachineStep: (stepNumber) => {
+        openStateMachineStep(stepNumber);
+      },
+    });
   }
 
   // Sidebar navigation
@@ -698,7 +866,10 @@ function bindEvents() {
       } else if (hash.stepId) {
         state.stepId = hash.stepId;
       }
-      if (hash.lens) state.lens = hash.lens;
+      if (hash.lens) {
+        if (hash.lens !== 'stage') stopStagePlayback();
+        state.lens = hash.lens;
+      }
       renderActiveLens();
     };
     void applyHash();
@@ -784,6 +955,7 @@ function bindEvents() {
           renderActiveLens();
         }
       } else if (event.key === ' ') {
+        if (event.defaultPrevented) return;
         const activeEl = document.activeElement;
         const inInteractiveControl =
           activeEl instanceof HTMLElement &&
@@ -806,6 +978,25 @@ function bindEvents() {
         const nextIdx = (curTabIdx + delta + TAB_ORDER.length) % TAB_ORDER.length;
         state.inspectorTab = TAB_ORDER[nextIdx] ?? 'evidence';
         renderActiveLens();
+      }
+    } else if (state.lens === 'stage') {
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        const activeEl = document.activeElement;
+        if (activeEl instanceof Element && activeEl.getAttribute('role') === 'tab') {
+          return;
+        }
+        event.preventDefault();
+        stepStageDelta(event.key === 'ArrowRight' ? 1 : -1);
+      } else if (event.key === ' ') {
+        if (event.defaultPrevented) return;
+        const activeEl = document.activeElement;
+        const inInteractiveControl =
+          activeEl instanceof HTMLElement &&
+          Boolean(activeEl.closest('button, a[href], [role="tab"], [role="button"], summary'));
+        if (!inInteractiveControl) {
+          event.preventDefault();
+          toggleStagePlayback();
+        }
       }
     }
   });
