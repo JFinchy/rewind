@@ -1,0 +1,560 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  createMcpServer,
+  type HistoryDigestResult,
+  type JsonRpcResponse,
+  type LookupResult,
+  type McpServer,
+  type StepThroughResult,
+} from '../index.js';
+
+const VALID_TOKEN = 'rewind-mcp-test-token-123456';
+const WRONG_TOKEN = 'wrong-mcp-test-token-999999';
+const PORTFOLIO_REPO = '/Users/jacobfinch/orca/portfolio';
+const PORTFOLIO_REF = '03954ff';
+
+function parseToolText<T>(response: JsonRpcResponse | null): T {
+  expect(response).not.toBeNull();
+  if (response === null || !('result' in response)) {
+    throw new Error(
+      `Expected JSON-RPC result, got error: ${JSON.stringify(response)}`,
+    );
+  }
+  const result = response.result as {
+    readonly content: readonly { readonly type: string; readonly text: string }[];
+  };
+  expect(result.content).toHaveLength(1);
+  expect(result.content[0]?.type).toBe('text');
+  return JSON.parse(result.content[0]!.text) as T;
+}
+
+describe('packages/mcp-server', () => {
+  const activeServers: McpServer[] = [];
+
+  afterEach(async () => {
+    while (activeServers.length > 0) {
+      const srv = activeServers.pop();
+      if (srv !== undefined) {
+        await srv.stop();
+      }
+    }
+  });
+
+  it('rejects empty or weak authToken (< 16 chars after trim) at creation', () => {
+    expect(() => createMcpServer({ authToken: '' })).toThrow(/weak or empty/i);
+    expect(() => createMcpServer({ authToken: '   short-token   ' })).toThrow(
+      /weak or empty/i,
+    );
+    expect(() => createMcpServer({ authToken: '                ' })).toThrow(
+      /weak or empty/i,
+    );
+    expect(() =>
+      createMcpServer({ authToken: '123456789012345' }),
+    ).toThrow(/weak or empty/i);
+    expect(() =>
+      createMcpServer({ authToken: 'a b c d e f g h i j' }),
+    ).toThrow(/weak or empty/i);
+    expect(() =>
+      createMcpServer({ authToken: 'rewind-token-123456\n' }),
+    ).toThrow(/whitespace/i);
+    expect(() =>
+      createMcpServer({ authToken: 'rewind token 1234567890' }),
+    ).toThrow(/whitespace/i);
+  });
+
+  it('rejects non-loopback HTTP host bindings such as 0.0.0.0', async () => {
+    const srv = createMcpServer({ authToken: VALID_TOKEN });
+    activeServers.push(srv);
+
+    await expect(
+      srv.startHttpServer({ host: '0.0.0.0', port: 0 }),
+    ).rejects.toThrow(/non-loopback/i);
+  });
+
+  it('rejects missing or wrong Bearer token on HTTP POST /mcp (401) and JSON-RPC tools/call (-32001) with denied_auth audit records', async () => {
+    const srv = createMcpServer({ authToken: VALID_TOKEN });
+    activeServers.push(srv);
+    const httpInfo = await srv.startHttpServer({ host: '127.0.0.1', port: 0 });
+
+    const healthRes = await fetch(`${httpInfo.url}/health`);
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      tools: string[];
+    };
+    expect(healthJson).toEqual({
+      ok: true,
+      tools: ['lookup', 'step_through', 'history_digest'],
+    });
+
+    // Missing Authorization header over HTTP
+    const missingAuthRes = await fetch(`${httpInfo.url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'lookup', arguments: { query: 'portfolio' } },
+      }),
+    });
+    expect(missingAuthRes.status).toBe(401);
+
+    // Wrong Bearer token over HTTP
+    const wrongAuthRes = await fetch(`${httpInfo.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${WRONG_TOKEN}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'lookup', arguments: { query: 'portfolio' } },
+      }),
+    });
+    expect(wrongAuthRes.status).toBe(401);
+
+    // Direct JSON-RPC tools/call without valid token
+    const rpcMissing = await srv.handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'lookup', arguments: {} },
+    });
+    expect(rpcMissing).not.toBeNull();
+    expect('error' in rpcMissing! ? rpcMissing.error.code : 0).toBe(-32001);
+
+    const rpcWrong = await srv.handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'lookup', arguments: {} },
+      },
+      { token: WRONG_TOKEN },
+    );
+    expect(rpcWrong).not.toBeNull();
+    expect('error' in rpcWrong! ? rpcWrong.error.code : 0).toBe(-32001);
+
+    const records = srv.getAuditRecords();
+    expect(records).toHaveLength(4);
+    expect(records.every((r) => r.decision === 'denied_auth')).toBe(true);
+    expect(records.every((r) => r.actorId === 'anonymous')).toBe(true);
+
+    const serializedAudit = JSON.stringify(records);
+    expect(serializedAudit).not.toContain(VALID_TOKEN);
+    expect(serializedAudit).not.toContain(WRONG_TOKEN);
+  });
+
+  it('handles initialize, notifications/initialized, and tools/list over JSON-RPC and HTTP', async () => {
+    const srv = createMcpServer({ authToken: VALID_TOKEN });
+    activeServers.push(srv);
+    const httpInfo = await srv.startHttpServer({ host: '127.0.0.1', port: 0 });
+
+    const initRes = await fetch(`${httpInfo.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${VALID_TOKEN}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'init-1',
+        method: 'initialize',
+        params: { protocolVersion: '2024-11-05' },
+      }),
+    });
+    expect(initRes.status).toBe(200);
+    const initJson = (await initRes.json()) as {
+      result: { serverInfo: { name: string }; protocolVersion: string };
+    };
+    expect(initJson.result.serverInfo.name).toBe('rewind-mcp-server');
+
+    const notifyRes = await srv.handleJsonRpc({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    });
+    expect(notifyRes).toBeNull();
+
+    const listRes = await fetch(`${httpInfo.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${VALID_TOKEN}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'list-1',
+        method: 'tools/list',
+      }),
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      result: { tools: readonly { name: string }[] };
+    };
+    expect(listJson.result.tools.map((t) => t.name)).toEqual([
+      'lookup',
+      'step_through',
+      'history_digest',
+    ]);
+  });
+
+  it('executes lookup, step_through (masked & sandboxFlagOverrides), history_digest, and writes JSONL audit log', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-mcp-audit-'));
+    const auditLogPath = path.join(tmpDir, 'audit.jsonl');
+
+    try {
+      const srv = createMcpServer({
+        authToken: VALID_TOKEN,
+        auditLogPath,
+      });
+      activeServers.push(srv);
+      const httpInfo = await srv.startHttpServer({ host: '127.0.0.1', port: 0 });
+
+      const callToolHttp = async (
+        id: number,
+        name: string,
+        args: Record<string, unknown>,
+      ): Promise<JsonRpcResponse> => {
+        const res = await fetch(`${httpInfo.url}/mcp`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${VALID_TOKEN}`,
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            method: 'tools/call',
+            params: { name, arguments: args },
+          }),
+        });
+        expect(res.status).toBe(200);
+        return (await res.json()) as JsonRpcResponse;
+      };
+
+      // 1. lookup by traceId prefix
+      const lookupRpc = await callToolHttp(1, 'lookup', {
+        query: '7a1c8e20',
+      });
+      const lookupResult = parseToolText<LookupResult>(lookupRpc);
+      expect(lookupResult.total).toBe(1);
+      expect(lookupResult.matches[0]?.caseId).toBe('better-eng-memory-route');
+      expect(lookupResult.matches[0]?.entryPoints.length).toBeGreaterThanOrEqual(
+        1,
+      );
+
+      // 2. normal step_through
+      const stepNormalRpc = await callToolHttp(2, 'step_through', {
+        caseId: 'better-eng-memory-route',
+      });
+      const stepNormal = parseToolText<StepThroughResult>(stepNormalRpc);
+      expect(stepNormal.mode).toBe('masked_case');
+      expect(stepNormal.caseId).toBe('better-eng-memory-route');
+      expect(stepNormal.stepModel.steps.length).toBeGreaterThan(0);
+
+      // 3. sandboxFlagOverrides: { localModeOnly: false }
+      const stepSandboxRpc = await callToolHttp(3, 'step_through', {
+        caseId: 'better-eng-memory-route',
+        sandboxFlagOverrides: { localModeOnly: false },
+      });
+      const stepSandbox = parseToolText<StepThroughResult>(stepSandboxRpc);
+      expect(stepSandbox.mode).toBe('sandbox_mock');
+      expect(stepSandbox.flagStates).toEqual([
+        {
+          flagKey: 'localModeOnly',
+          value: 'false',
+          defaultValue: 'true',
+          overridden: true,
+        },
+      ]);
+      const fallbackStep = stepSandbox.stepModel.steps.find(
+        (s) =>
+          s.certainty === 'Evidenced' &&
+          s.evidence.some((e) => e.summary.includes('memory.remote.fallback')),
+      );
+      expect(fallbackStep).toBeDefined();
+
+      // 4. history_digest from loaded case
+      const digestCaseRpc = await callToolHttp(4, 'history_digest', {
+        caseId: 'better-eng-memory-route',
+      });
+      const digestCase = parseToolText<HistoryDigestResult>(digestCaseRpc);
+      expect(digestCase.entries).toHaveLength(6);
+      expect(
+        digestCase.tierCounts.changedPath +
+          digestCase.tierCounts.editedLogic +
+          digestCase.tierCounts.outsidePath,
+      ).toBe(6);
+      expect(digestCase.summaryText).toContain('better-eng');
+
+      // 5. Verify in-memory & JSONL audit records
+      const records = srv.getAuditRecords();
+      expect(records).toHaveLength(4);
+      expect(records.every((r) => r.decision === 'allowed')).toBe(true);
+      expect(records.every((r) => r.actorId.startsWith('token:'))).toBe(true);
+
+      const jsonlLines = fs
+        .readFileSync(auditLogPath, 'utf8')
+        .trim()
+        .split('\n');
+      expect(jsonlLines).toHaveLength(4);
+      const parsedFirst = JSON.parse(jsonlLines[0]!) as {
+        toolName: string;
+        targetIdsOnly: Record<string, string>;
+      };
+      expect(parsedFirst.toolName).toBe('lookup');
+      expect(parsedFirst.targetIdsOnly['queryLength']).toBe('8');
+      expect(parsedFirst.targetIdsOnly['query']).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!fs.existsSync(PORTFOLIO_REPO))(
+    'computes read-only history_digest on portfolio @ 03954ff',
+    async () => {
+      const srv = createMcpServer({ authToken: VALID_TOKEN });
+      activeServers.push(srv);
+
+      const rpcRes = await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 10,
+          method: 'tools/call',
+          params: {
+            name: 'history_digest',
+            arguments: {
+              repoPath: PORTFOLIO_REPO,
+              ref: PORTFOLIO_REF,
+              appId: 'portfolio',
+              entryPointId: 'sendMessage',
+              maxCommits: 6,
+            },
+          },
+        },
+        { token: VALID_TOKEN },
+      );
+
+      const digest = parseToolText<HistoryDigestResult>(rpcRes);
+      expect(digest.headCommitSha).toMatch(/^03954ff/);
+      expect(digest.entries).toHaveLength(6);
+      expect(
+        digest.tierCounts.changedPath +
+          digest.tierCounts.editedLogic +
+          digest.tierCounts.outsidePath,
+      ).toBe(6);
+
+      const records = srv.getAuditRecords();
+      expect(records[0]?.decision).toBe('allowed');
+      expect(records[0]?.targetIdsOnly['repoPath']).toBe(PORTFOLIO_REPO);
+    },
+    60_000,
+  );
+
+  it('supports newline-delimited JSON-RPC over stdio transport', async () => {
+    const srv = createMcpServer({ authToken: VALID_TOKEN });
+    activeServers.push(srv);
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const lines: string[] = [];
+
+    output.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      for (const part of text.split('\n')) {
+        if (part.trim().length > 0) {
+          lines.push(part);
+        }
+      }
+    });
+
+    srv.startStdio(input, output, { token: VALID_TOKEN });
+    input.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })}\n`,
+    );
+    input.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'lookup', arguments: { query: 'sendMessage' } },
+      })}\n`,
+    );
+    input.end();
+
+    await new Promise<void>((resolve) => {
+      const check = (): void => {
+        if (lines.length >= 2) {
+          resolve();
+        } else {
+          setTimeout(check, 20);
+        }
+      };
+      check();
+    });
+
+    const first = JSON.parse(lines[0]!) as { result: { tools: unknown[] } };
+    expect(first.result.tools).toHaveLength(3);
+    const second = parseToolText<LookupResult>(
+      JSON.parse(lines[1]!) as JsonRpcResponse,
+    );
+    expect(second.matches[0]?.caseId).toBe('portfolio-send-message');
+  });
+
+  it('rejects -prefixed git refs in history_digest, enforces allowedRepoRoots, bounds limit/maxCommits, returns clean 413, and keeps stdio alive on errors', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-mcp-sec-'));
+    const pwnOut = path.join(tmpDir, 'git-log-output.txt');
+
+    try {
+      const srv = createMcpServer({
+        authToken: VALID_TOKEN,
+        allowedRepoRoots: [fs.existsSync(PORTFOLIO_REPO) ? PORTFOLIO_REPO : tmpDir],
+      });
+      activeServers.push(srv);
+      const httpInfo = await srv.startHttpServer({ host: '127.0.0.1', port: 0 });
+
+      // 1. Git option injection attempt in history_digest
+      const injRes = await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 'git-inj',
+          method: 'tools/call',
+          params: {
+            name: 'history_digest',
+            arguments: {
+              repoPath: fs.existsSync(PORTFOLIO_REPO) ? PORTFOLIO_REPO : tmpDir,
+              entryPointId: 'sendMessage',
+              ref: `--output=${pwnOut}`,
+            },
+          },
+        },
+        { token: VALID_TOKEN },
+      );
+      expect('error' in injRes! ? injRes.error.code : 0).toBe(-32003);
+      expect(fs.existsSync(pwnOut)).toBe(false);
+
+      // 2. allowedRepoRoots enforcement
+      const outsideRes = await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 'outside-repo',
+          method: 'tools/call',
+          params: {
+            name: 'history_digest',
+            arguments: {
+              repoPath: '/tmp',
+              entryPointId: 'sendMessage',
+            },
+          },
+        },
+        { token: VALID_TOKEN },
+      );
+      expect('error' in outsideRes! ? outsideRes.error.code : 0).toBe(-32003);
+
+      // 3. limit > 100 and maxCommits > 200 rejected (-32602), prototype/unknown flag rejected (-32602)
+      const bigLimit = await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 'lim',
+          method: 'tools/call',
+          params: { name: 'lookup', arguments: { limit: 101 } },
+        },
+        { token: VALID_TOKEN },
+      );
+      expect('error' in bigLimit! ? bigLimit.error.code : 0).toBe(-32602);
+
+      const bigCommits = await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 'maxc',
+          method: 'tools/call',
+          params: {
+            name: 'history_digest',
+            arguments: {
+              repoPath: fs.existsSync(PORTFOLIO_REPO) ? PORTFOLIO_REPO : tmpDir,
+              maxCommits: 201,
+            },
+          },
+        },
+        { token: VALID_TOKEN },
+      );
+      expect('error' in bigCommits! ? bigCommits.error.code : 0).toBe(-32602);
+
+      const unknownFlag = await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 'unk-flag',
+          method: 'tools/call',
+          params: {
+            name: 'step_through',
+            arguments: {
+              caseId: 'better-eng-memory-route',
+              sandboxFlagOverrides: { constructor: false },
+            },
+          },
+        },
+        { token: VALID_TOKEN },
+      );
+      expect('error' in unknownFlag! ? unknownFlag.error.code : 0).toBe(-32602);
+
+      // 4. Oversized HTTP POST (> 1 MiB) cleanly returns 413 JSON
+      const bigBody = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'lookup',
+          arguments: { query: 'x'.repeat(1_200_000) },
+        },
+      });
+      const bigHttpRes = await fetch(`${httpInfo.url}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${VALID_TOKEN}`,
+        },
+        body: bigBody,
+      });
+      expect(bigHttpRes.status).toBe(413);
+      const bigJson = (await bigHttpRes.json()) as { error: string };
+      expect(bigJson.error).toMatch(/too large/i);
+
+      // 5. Stdio continues processing after malformed JSON
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const outLines: string[] = [];
+      output.on('data', (chunk: Buffer) => {
+        for (const part of chunk.toString('utf8').split('\n')) {
+          if (part.trim().length > 0) {
+            outLines.push(part);
+          }
+        }
+      });
+      srv.startStdio(input, output, { token: VALID_TOKEN });
+      input.write('{invalid json\n');
+      input.write(
+        `${JSON.stringify({ jsonrpc: '2.0', id: 'recover-1', method: 'tools/list' })}\n`,
+      );
+      input.end();
+      await new Promise<void>((resolve) => {
+        const check = (): void => {
+          if (outLines.length >= 2) resolve();
+          else setTimeout(check, 20);
+        };
+        check();
+      });
+      const recovered = JSON.parse(outLines[1]!) as { id: string; result?: unknown };
+      expect(recovered.id).toBe('recover-1');
+      expect(recovered.result).toBeDefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

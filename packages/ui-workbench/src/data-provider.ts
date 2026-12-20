@@ -33,11 +33,31 @@ import { createSessionMasker, type RawTraceInput } from '@rewind/masker';
 import { buildPrReviewModel } from './pr-review.js';
 import type {
   BuildRepoCaseOptions,
+  SandboxCaseConfig,
   WorkbenchCase,
   WorkbenchOperationField,
   WorkbenchTraceHop,
 } from './types.js';
 import { buildVisualStageForCase } from './visual-stage.js';
+
+const sandboxConfigsByCase = new WeakMap<WorkbenchCase, SandboxCaseConfig>();
+
+function registerSandboxConfig(
+  workbenchCase: WorkbenchCase,
+  config: SandboxCaseConfig,
+): void {
+  sandboxConfigsByCase.set(workbenchCase, config);
+}
+
+/**
+ * Look up the server-only sandbox replay configuration scoped strictly to a
+ * `WorkbenchCase` object instance via WeakMap.
+ */
+export function getSandboxConfigForCase(
+  workbenchCase: WorkbenchCase,
+): SandboxCaseConfig | undefined {
+  return sandboxConfigsByCase.get(workbenchCase);
+}
 
 function makeSvgWireframeUri(title: string, badge: string, accent: string): string {
   const safeTitle = title.replace(/[<>&"']/g, '');
@@ -1094,7 +1114,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       safetyProperties: betterEngSafetyProperties,
     });
 
-    return {
+    const betterEngCase: WorkbenchCase = {
       id: 'better-eng-memory-route',
       title: 'Better-Eng — GET /api/memory Route',
       appId: 'better-eng',
@@ -1118,7 +1138,32 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       visualStage,
       stepFrameBindings: linkedUiFrames.stepFrameBindings,
       prReview,
+      sandboxFlags: [
+        {
+          flagKey: 'localModeOnly',
+          value: 'true',
+          defaultValue: 'true',
+          overridden: false,
+        },
+      ],
     };
+
+    registerSandboxConfig(betterEngCase, {
+      baseTrace: rawTrace,
+      flagArmTelemetry: {
+        localModeOnly: {
+          true: {
+            logPrefix: 'memory.query.complete',
+            dbOperation: 'SELECT',
+          },
+          false: {
+            logPrefix: 'memory.remote.fallback',
+          },
+        },
+      },
+    });
+
+    return betterEngCase;
   });
 }
 

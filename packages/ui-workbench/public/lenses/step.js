@@ -64,6 +64,59 @@ function certaintyBadgeClass(certainty) {
 }
 
 /**
+ * Resolves the feature_flag staticKey governing a flag node (or a branch node with a direct feature_flag edge).
+ * @param {any} step
+ * @param {any} codeMap
+ * @returns {string | null}
+ */
+function resolveFlagKeyForStep(step, codeMap) {
+  if (!step) return null;
+  if (step.kind !== 'flag' && step.kind !== 'branch') return null;
+
+  const stepEdges = Array.isArray(step.boundaryEdges) ? step.boundaryEdges : [];
+  const directStepFlagEdge = stepEdges.find(
+    (edge) =>
+      edge?.kind === 'feature_flag' &&
+      typeof edge.staticKey === 'string' &&
+      edge.staticKey.length > 0
+  );
+  if (directStepFlagEdge) return directStepFlagEdge.staticKey;
+
+  const mapEdges = Array.isArray(codeMap?.boundaryEdges) ? codeMap.boundaryEdges : [];
+  const directMapFlagEdge = mapEdges.find(
+    (edge) =>
+      edge?.sourceNodeId === step.nodeId &&
+      edge.kind === 'feature_flag' &&
+      typeof edge.staticKey === 'string' &&
+      edge.staticKey.length > 0
+  );
+  if (directMapFlagEdge) return directMapFlagEdge.staticKey;
+
+  if (step.kind === 'flag' && typeof step.symbol === 'string' && step.symbol.length > 0) {
+    return step.symbol;
+  }
+
+  return null;
+}
+
+/**
+ * Extracts a captured flag value from a step's masked evidence fields.
+ * @param {any} step
+ * @returns {string | null}
+ */
+function findFlagValueFromStep(step) {
+  const evidenceItems = Array.isArray(step?.evidence) ? step.evidence : [];
+  for (const ev of evidenceItems) {
+    const fields = Array.isArray(ev?.matchedFields) ? ev.matchedFields : [];
+    const hit = fields.find(
+      (f) => f?.key === 'flag.value' && typeof f.display === 'string'
+    );
+    if (hit) return hit.display;
+  }
+  return null;
+}
+
+/**
  * Determines whether a step is a foldable service helper node.
  * @param {any} step
  * @param {number} idx
@@ -141,7 +194,7 @@ export function collectFoldableNodeIds(stepModel, codeMap) {
  * @param {any} stepModel
  * @returns {string}
  */
-function renderEvidenceTab(step, stepModel) {
+function renderEvidenceTab(step, stepModel, isSandboxActive = false) {
   const certCls = certaintyBadgeClass(step.certainty);
   const evidenceItems = Array.isArray(step.evidence) ? step.evidence : [];
   const untakenArms = Array.isArray(step.untakenArms) ? step.untakenArms : [];
@@ -258,11 +311,14 @@ function renderEvidenceTab(step, stepModel) {
     <div class="info-card">
       <div class="info-title">
         <span>PROOF &amp; EPISTEMIC CERTAINTY</span>
-        <span class="badge ${certCls}">${escapeHtml(step.certainty)}</span>
+        <div style="display:flex; align-items:center; gap:6px;">
+          ${isSandboxActive ? '<span class="badge b-blue">Simulated · sandbox_mock</span>' : ''}
+          <span class="badge ${certCls}">${escapeHtml(step.certainty)}</span>
+        </div>
       </div>
       <div style="font-size:12px;">${escapeHtml(step.certaintyReason)}</div>
-      <div class="mono" style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border); font-size:10.5px; color:var(--emerald);">
-        Twin-tested rule contract · Removal → Can't tell · Corruption → Can't tell
+      <div class="mono" style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border); font-size:10.5px; color:${isSandboxActive ? 'var(--blue)' : 'var(--emerald)'};">
+        ${isSandboxActive ? 'Simulated sandbox fork · evaluated against local mock flags (not captured production telemetry)' : "Twin-tested rule contract · Removal → Can't tell · Corruption → Can't tell"}
       </div>
     </div>
 
@@ -355,7 +411,7 @@ function renderPrTab(step, historyLedger) {
  * @returns {string}
  */
 function renderExplainTab(activeCase, step, explainCache, explainLoadingKey, explainErrors) {
-  const key = `${activeCase.id}:${step.stepId}`;
+  const key = `${activeCase.id}:${step.nodeId || step.stepId}`;
   const entry = explainCache.get(key);
   const isLoading = explainLoadingKey === key;
   const err = explainErrors.get(key);
@@ -451,7 +507,9 @@ function renderExplainTab(activeCase, step, explainCache, explainLoadingKey, exp
  *   onToggleAllFolds: () => void,
  *   onSetInspectorTab: (tab: string) => void,
  *   onOpenCommitHistory: (commitSha: string) => void,
- *   onRequestExplain: (stepId: string, force?: boolean) => void
+ *   onRequestExplain: (stepId: string, force?: boolean) => void,
+ *   onSandboxFork?: (flagKey: string, value: string) => void,
+ *   onResetSandbox?: () => void
  * }} callbacks
  */
 export function initStepView(container, callbacks) {
@@ -487,6 +545,15 @@ export function initStepView(container, callbacks) {
     } else if (action === 'retry-explain') {
       const stepId = el.getAttribute('data-step-id');
       if (stepId) callbacks.onRequestExplain(stepId, true);
+    } else if (action === 'sandbox-fork') {
+      event.stopPropagation();
+      const flagKey = el.getAttribute('data-flag-key');
+      const flagValue = el.getAttribute('data-flag-value');
+      if (flagKey && flagValue !== null) {
+        callbacks.onSandboxFork?.(flagKey, flagValue);
+      }
+    } else if (action === 'reset-sandbox') {
+      callbacks.onResetSandbox?.();
     }
   });
 
@@ -513,7 +580,11 @@ export function initStepView(container, callbacks) {
       if (nextName) {
         callbacks.onSetInspectorTab(nextName);
         window.requestAnimationFrame(() => {
-          const updated = container.querySelector(`[role="tab"][data-tab="${nextName}"]`);
+          const escapedName =
+            typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+              ? CSS.escape(nextName)
+              : nextName.replace(/"/g, '\\"');
+          const updated = container.querySelector(`[role="tab"][data-tab="${escapedName}"]`);
           if (updated instanceof HTMLElement) updated.focus();
         });
       }
@@ -532,20 +603,40 @@ export function initStepView(container, callbacks) {
  *   foldedNodeIds: Set<string>,
  *   explainCache: Map<string, any>,
  *   explainLoadingKey: string | null,
- *   explainErrors: Map<string, string>
+ *   explainErrors: Map<string, string>,
+ *   sandboxOverride?: { stepModel: any, flagStates?: readonly any[], flippedFromBase?: any } | null
  * }} state
  */
 export function renderStepView(container, state) {
   const { activeCase } = state;
-  if (!activeCase || !activeCase.stepModel) {
+  const effectiveStepModel = state.sandboxOverride?.stepModel ?? activeCase?.stepModel;
+  if (!activeCase || !effectiveStepModel) {
     container.innerHTML = '<div class="empty-state">Select a case to inspect its Step-Through execution tree.</div>';
     return;
   }
 
-  const { stepModel, codeMap, historyLedger } = activeCase;
+  const { codeMap, historyLedger } = activeCase;
+  const stepModel = effectiveStepModel;
   const entryPoint = (codeMap?.entryPoints ?? []).find((e) => e.id === stepModel.entryPointId);
   const entrySymbol = entryPoint?.symbol ?? stepModel.entryPointId;
   const summary = stepModel.certaintySummary ?? { evidenced: 0, inferred: 0, cantTell: 0 };
+
+  const flagStates = Array.isArray(state.sandboxOverride?.flagStates)
+    ? state.sandboxOverride.flagStates
+    : (Array.isArray(activeCase.sandboxFlags) ? activeCase.sandboxFlags : []);
+  const overriddenFlags = flagStates.filter((f) => Boolean(f.overridden));
+  const sandboxBannerHtml =
+    overriddenFlags.length > 0
+      ? `
+        <div class="sandbox-banner" role="status">
+          <div class="sandbox-banner-text">
+            <span class="badge b-blue">SANDBOX MOCK</span>
+            <span>Sandbox Mock Active · ${escapeHtml(overriddenFlags.map((f) => `${f.flagKey} = ${f.value}`).join(', '))} · Local mock stack only (read-only live replay)</span>
+          </div>
+          <button type="button" class="btn btn-sm" data-action="reset-sandbox">Reset to captured trace</button>
+        </div>
+      `
+      : '';
 
   const visibleRows = computeVisibleSteps(stepModel, codeMap, state.foldedNodeIds, state.stepFilter);
   const allSteps = Array.isArray(stepModel.steps) ? stepModel.steps : [];
@@ -583,6 +674,46 @@ export function renderStepView(container, state) {
                  </button>`
               : '';
 
+            const flagKey = resolveFlagKeyForStep(step, codeMap);
+            const flagState = flagKey
+              ? flagStates.find((f) => f.flagKey === flagKey)
+              : undefined;
+            const activeFlagVal = flagState?.value ?? (flagKey ? findFlagValueFromStep(step) : null);
+            const isFlagOverridden = Boolean(flagState?.overridden);
+            const flagForkBarHtml =
+              !isFolded && flagKey !== null
+                ? `
+                  <div class="flag-fork-bar" style="margin-left:${padLeft + 18}px; width:calc(100% - ${padLeft + 30}px);">
+                    <span class="flag-fork-label mono">SANDBOX FORK · <strong>${escapeHtml(flagKey)}</strong>:</span>
+                    <div class="flag-fork-pills" role="group" aria-label="Sandbox fork ${escapeHtml(flagKey)}">
+                      ${['true', 'false']
+                        .map((val) => {
+                          const isActive = activeFlagVal === val;
+                          const pillClasses = [
+                            'flag-pill',
+                            isActive ? 'active' : '',
+                            isActive && isFlagOverridden ? 'overridden' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ');
+                          return `
+                            <button
+                              type="button"
+                              class="${pillClasses}"
+                              data-action="sandbox-fork"
+                              data-flag-key="${escapeHtml(flagKey)}"
+                              data-flag-value="${escapeHtml(val)}"
+                              aria-pressed="${isActive ? 'true' : 'false'}"
+                            >${escapeHtml(val)}</button>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                    ${isFlagOverridden ? '<span class="badge b-blue">(overridden)</span>' : ''}
+                  </div>
+                `
+                : '';
+
             const untakenHtml =
               !isFolded && Array.isArray(step.untakenArms) && step.untakenArms.length > 0
                 ? step.untakenArms
@@ -613,6 +744,7 @@ export function renderStepView(container, state) {
                 </div>
               </div>
               ${foldPillHtml}
+              ${flagForkBarHtml}
               ${untakenHtml}
             `;
           })
@@ -626,13 +758,15 @@ export function renderStepView(container, state) {
   ];
 
   const activeTab = state.inspectorTab || 'evidence';
-  const evidencePanelHtml = selectedStep ? renderEvidenceTab(selectedStep, stepModel) : '';
+  const isSandboxActive = overriddenFlags.length > 0;
+  const evidencePanelHtml = selectedStep ? renderEvidenceTab(selectedStep, stepModel, isSandboxActive) : '';
   const prPanelHtml = selectedStep ? renderPrTab(selectedStep, historyLedger) : '';
   const aiPanelHtml = selectedStep
     ? renderExplainTab(activeCase, selectedStep, state.explainCache, state.explainLoadingKey, state.explainErrors)
     : '';
 
   container.innerHTML = `
+    ${sandboxBannerHtml}
     <div class="subbar">
       <div>
         <div class="subbar-title">

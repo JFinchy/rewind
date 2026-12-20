@@ -4,6 +4,19 @@ import os from 'node:os';
 import path from 'node:path';
 
 const ARCHIVE_MAX_BUFFER = 128 * 1024 * 1024;
+const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^{}~-]+$/;
+
+function assertSafeGitRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith('-') ||
+    !SAFE_GIT_REF_RE.test(trimmed)
+  ) {
+    throw new Error(`Invalid or unsafe git ref rejected: "${ref}"`);
+  }
+  return trimmed;
+}
 
 const SKIPPED_DIRS: ReadonlySet<string> = new Set([
   '.git',
@@ -35,9 +48,17 @@ export interface CommitArchiveHandle {
  * without mutating the target repository.
  */
 export function resolveCommitSha(repoPath: string, ref: string): string {
+  const safeRef = assertSafeGitRef(ref);
   const output = execFileSync(
     'git',
-    ['-C', repoPath, 'rev-parse', '--verify', `${ref}^{commit}`],
+    [
+      '-C',
+      repoPath,
+      'rev-parse',
+      '--verify',
+      '--end-of-options',
+      `${safeRef}^{commit}`,
+    ],
     { encoding: 'utf8' },
   );
   const sha = output.trim();
@@ -55,6 +76,7 @@ export function extractCommitArchive(
   repoPath: string,
   commitSha: string,
 ): CommitArchiveHandle {
+  const safeCommitSha = assertSafeGitRef(commitSha);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-archive-'));
   const cleanup = (): void => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -63,7 +85,7 @@ export function extractCommitArchive(
   try {
     const archiveResult = spawnSync(
       'git',
-      ['-C', repoPath, 'archive', '--format=tar', commitSha],
+      ['-C', repoPath, 'archive', '--format=tar', '--end-of-options', safeCommitSha],
       { maxBuffer: ARCHIVE_MAX_BUFFER },
     );
 

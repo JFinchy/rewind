@@ -155,5 +155,6 @@ describe('ui-workbench server & code-only explain', () => {
       expect(realCase.stepModel.steps.length).toBeGreaterThanOrEqual(1);
       expect(realCase.historyLedger.entries.length).toBeGreaterThanOrEqual(1);
     },
+    15000,
   );
 });

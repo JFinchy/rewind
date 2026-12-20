@@ -1,5 +1,11 @@
 import type http from 'node:http';
+import type {
+  SandboxFlagArmTelemetry,
+  SandboxFlagState,
+  SandboxForkResult,
+} from '@rewind/adapter-inline-capture';
 import type { StepFrameBinding } from '@rewind/adapter-playwright';
+import type { RawTraceInput } from '@rewind/masker';
 import type {
   Certainty,
   CodeMap,
@@ -138,6 +144,23 @@ export interface WorkbenchCase {
   readonly visualStage: VisualStage;
   readonly stepFrameBindings: Readonly<Record<string, StepFrameBinding>>;
   readonly prReview: PrReviewModel;
+  readonly sandboxFlags?: readonly SandboxFlagState[];
+}
+
+/** Server-only sandbox replay configuration kept off serialized `WorkbenchCase` JSON. */
+export interface SandboxCaseConfig {
+  readonly baseTrace: RawTraceInput;
+  readonly flagArmTelemetry: Readonly<
+    Record<string, Readonly<Record<string, SandboxFlagArmTelemetry>>>
+  >;
+}
+
+/** Safe masked payload returned by `GET /api/cases/:id/sandbox-fork`. */
+export interface SandboxForkResponse {
+  readonly mode: 'sandbox_mock';
+  readonly stepModel: StepModel;
+  readonly flagStates: readonly SandboxFlagState[];
+  readonly flippedFromBase: SandboxForkResult['flippedFromBase'];
 }
 
 /** Payload returned by `GET /api/cases/:id/stage`. */
@@ -212,6 +235,9 @@ export interface WorkbenchServerOptions {
   readonly repoConfigs?: readonly BuildRepoCaseOptions[];
   readonly tempoUrl?: string;
   readonly lokiUrl?: string;
+  readonly sandboxConfigs?:
+    | ReadonlyMap<string, SandboxCaseConfig>
+    | Readonly<Record<string, SandboxCaseConfig>>;
 }
 
 /** Running or ready local HTTP workbench server instance. */

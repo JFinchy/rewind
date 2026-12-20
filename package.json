@@ -16,7 +16,8 @@
     "test:pii": "vitest run .pii.test.",
     "typecheck": "tsc -b && npm run typecheck --workspaces --if-present",
     "lint": "node scripts/lint-adapter-isolation.mjs",
-    "ui": "npm --workspace @rewind/ui-workbench run start"
+    "ui": "npm --workspace @rewind/ui-workbench run start",
+    "mcp": "npm --workspace @rewind/mcp-server run start"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

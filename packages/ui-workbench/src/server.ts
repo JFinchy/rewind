@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  ReplayRefusalError,
+  runSandboxFlagFork,
+} from '@rewind/adapter-inline-capture';
 import { createLokiAdapter } from '@rewind/adapter-loki';
 import { createTempoAdapter } from '@rewind/adapter-tempo';
 import {
@@ -11,6 +15,7 @@ import {
   validateVisualStage,
   type MaskedField,
   type SafetyProperty,
+  type StepModel,
   type TelemetryLog,
 } from '@rewind/core-model';
 import { stepThrough } from '@rewind/evidence-engine';
@@ -18,6 +23,7 @@ import { createSessionMasker } from '@rewind/masker';
 import {
   buildCaseFromGitRepo,
   createBuiltinCases,
+  getSandboxConfigForCase,
 } from './data-provider.js';
 import {
   buildCodeOnlyExplanation,
@@ -26,6 +32,8 @@ import {
 import { buildPrReviewModel } from './pr-review.js';
 import type {
   PrReviewResponse,
+  SandboxCaseConfig,
+  SandboxForkResponse,
   VisualStageResponse,
   WorkbenchCase,
   WorkbenchCaseSummary,
@@ -118,6 +126,41 @@ function assertMaskedFieldSafe(field: MaskedField, context: string): void {
   }
 }
 
+function validateStepModelSafe(
+  stepModel: StepModel,
+  contextLabel: string,
+): void {
+  const stepResult = validateStepModel(stepModel);
+  if (!stepResult.ok) {
+    const details = stepResult.errors
+      .map((e) => `${e.path}: ${e.message}`)
+      .join('; ');
+    throw new Error(
+      `Refused ${contextLabel}: invalid StepModel (${details})`,
+    );
+  }
+
+  for (const step of stepModel.steps) {
+    for (const ev of step.evidence) {
+      for (const field of ev.matchedFields) {
+        assertMaskedFieldSafe(
+          field,
+          `${contextLabel} step "${step.stepId}" evidence "${ev.id}"`,
+        );
+      }
+    }
+  }
+
+  for (const timeline of stepModel.dataTimeline) {
+    for (const hop of timeline.hops) {
+      assertMaskedFieldSafe(
+        hop.maskedValue,
+        `${contextLabel} dataTimeline "${timeline.key}" hop ${String(hop.hopIndex)}`,
+      );
+    }
+  }
+}
+
 function validateRegisteredCase(workbenchCase: WorkbenchCase): void {
   const mapResult = validateCodeMap(workbenchCase.codeMap);
   if (!mapResult.ok) {
@@ -129,15 +172,7 @@ function validateRegisteredCase(workbenchCase: WorkbenchCase): void {
     );
   }
 
-  const stepResult = validateStepModel(workbenchCase.stepModel);
-  if (!stepResult.ok) {
-    const details = stepResult.errors
-      .map((e) => `${e.path}: ${e.message}`)
-      .join('; ');
-    throw new Error(
-      `Refused case "${workbenchCase.id}": invalid StepModel (${details})`,
-    );
-  }
+  validateStepModelSafe(workbenchCase.stepModel, `case "${workbenchCase.id}"`);
 
   const ledgerResult = validateHistoryLedger(workbenchCase.historyLedger);
   if (!ledgerResult.ok) {
@@ -192,26 +227,6 @@ function validateRegisteredCase(workbenchCase: WorkbenchCase): void {
     }
   }
 
-  for (const step of workbenchCase.stepModel.steps) {
-    for (const ev of step.evidence) {
-      for (const field of ev.matchedFields) {
-        assertMaskedFieldSafe(
-          field,
-          `case "${workbenchCase.id}" step "${step.stepId}" evidence "${ev.id}"`,
-        );
-      }
-    }
-  }
-
-  for (const timeline of workbenchCase.stepModel.dataTimeline) {
-    for (const hop of timeline.hops) {
-      assertMaskedFieldSafe(
-        hop.maskedValue,
-        `case "${workbenchCase.id}" dataTimeline "${timeline.key}" hop ${String(hop.hopIndex)}`,
-      );
-    }
-  }
-
   for (const log of workbenchCase.correlatedLogs) {
     assertMaskedFieldSafe(
       log.body,
@@ -224,6 +239,14 @@ function validateRegisteredCase(workbenchCase: WorkbenchCase): void {
       );
     }
   }
+}
+
+function isSandboxConfigMap(
+  value:
+    | ReadonlyMap<string, SandboxCaseConfig>
+    | Readonly<Record<string, SandboxCaseConfig>>,
+): value is ReadonlyMap<string, SandboxCaseConfig> {
+  return value instanceof Map;
 }
 
 function toCaseSummary(item: WorkbenchCase): WorkbenchCaseSummary {
@@ -323,12 +346,31 @@ export function createWorkbenchServer(
     : `${publicDir}${path.sep}`;
 
   const cases = new Map<string, WorkbenchCase>();
+  const sandboxConfigs = new Map<string, SandboxCaseConfig>();
   const explainCache = createExplainCache();
   let initializedExternalSources = false;
+
+  if (options?.sandboxConfigs !== undefined) {
+    if (isSandboxConfigMap(options.sandboxConfigs)) {
+      for (const [id, cfg] of options.sandboxConfigs.entries()) {
+        sandboxConfigs.set(id, cfg);
+      }
+    } else {
+      for (const [id, cfg] of Object.entries(options.sandboxConfigs)) {
+        sandboxConfigs.set(id, cfg);
+      }
+    }
+  }
 
   function registerCase(workbenchCase: WorkbenchCase): void {
     validateRegisteredCase(workbenchCase);
     cases.set(workbenchCase.id, workbenchCase);
+    if (!sandboxConfigs.has(workbenchCase.id)) {
+      const dataCfg = getSandboxConfigForCase(workbenchCase);
+      if (dataCfg !== undefined) {
+        sandboxConfigs.set(workbenchCase.id, dataCfg);
+      }
+    }
   }
 
   if (options?.initialCases !== undefined) {
@@ -429,13 +471,21 @@ export function createWorkbenchServer(
     const rawUrl = req.url ?? '/';
     const parsedUrl = new URL(rawUrl, `http://${host === '::1' ? '[::1]' : host}`);
 
-    const revealedParam = parsedUrl.searchParams.get('revealed');
-    const unmaskedParam = parsedUrl.searchParams.get('unmasked');
-    if (
-      revealedParam?.toLowerCase() === 'true' ||
-      unmaskedParam?.toLowerCase() === 'true' ||
-      REVEALED_QUERY_RE.test(parsedUrl.search)
-    ) {
+    let hasRevealedQueryParam = REVEALED_QUERY_RE.test(parsedUrl.search);
+    if (!hasRevealedQueryParam) {
+      for (const [rawKey, rawVal] of parsedUrl.searchParams.entries()) {
+        const keyLower = rawKey.trim().toLowerCase();
+        if (keyLower === 'revealed' || keyLower === 'unmasked') {
+          const valLower = rawVal.trim().toLowerCase();
+          if (valLower !== 'false' && valLower !== '0') {
+            hasRevealedQueryParam = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (hasRevealedQueryParam) {
       sendJson(
         res,
         403,
@@ -515,6 +565,113 @@ export function createWorkbenchServer(
         return;
       }
 
+      if (subRoute === 'sandbox-fork') {
+        const cfg =
+          sandboxConfigs.get(found.id) ?? getSandboxConfigForCase(found);
+        if (cfg === undefined) {
+          sendJson(
+            res,
+            404,
+            { error: 'No sandbox flag configuration for this case' },
+            headOnly,
+          );
+          return;
+        }
+
+        const flagParams = parsedUrl.searchParams.getAll('flag');
+        const valueParams = parsedUrl.searchParams.getAll('value');
+        if (flagParams.length !== valueParams.length) {
+          sendJson(
+            res,
+            400,
+            { error: 'Mismatched flag and value query parameters' },
+            headOnly,
+          );
+          return;
+        }
+
+        const knownFlagKeys = new Set<string>(Object.keys(cfg.flagArmTelemetry));
+        for (const edge of found.codeMap.boundaryEdges) {
+          if (
+            edge.kind === 'feature_flag' &&
+            edge.staticKey !== null &&
+            edge.staticKey.length > 0
+          ) {
+            knownFlagKeys.add(edge.staticKey);
+          }
+        }
+
+        const flagOverrides: Record<string, boolean | string> = {};
+        for (let i = 0; i < flagParams.length; i += 1) {
+          const flagKey = (flagParams[i] ?? '').trim();
+          const rawVal = (valueParams[i] ?? '').trim();
+          if (flagKey.length === 0 || rawVal.length === 0) {
+            sendJson(
+              res,
+              400,
+              { error: 'Query parameters flag and value must be non-empty' },
+              headOnly,
+            );
+            return;
+          }
+          if (!knownFlagKeys.has(flagKey)) {
+            sendJson(
+              res,
+              400,
+              {
+                error: `Unknown feature flag "${flagKey}" for case "${found.id}"`,
+              },
+              headOnly,
+            );
+            return;
+          }
+          flagOverrides[flagKey] =
+            rawVal === 'true' ? true : rawVal === 'false' ? false : rawVal;
+        }
+
+        try {
+          const forkResult = runSandboxFlagFork({
+            codeMap: found.codeMap,
+            entryPointId: found.stepModel.entryPointId,
+            baseTrace: cfg.baseTrace,
+            flagOverrides,
+            flagArmTelemetry: cfg.flagArmTelemetry,
+          });
+
+          validateStepModelSafe(
+            forkResult.stepModel,
+            `sandbox-fork "${found.id}"`,
+          );
+          for (const log of forkResult.trace.logs) {
+            assertMaskedFieldSafe(
+              log.body,
+              `sandbox-fork "${found.id}" log "${log.logId}" body`,
+            );
+            for (const attr of log.attributes) {
+              assertMaskedFieldSafe(
+                attr,
+                `sandbox-fork "${found.id}" log "${log.logId}" attribute`,
+              );
+            }
+          }
+
+          const payload: SandboxForkResponse = {
+            mode: forkResult.mode,
+            stepModel: forkResult.stepModel,
+            flagStates: forkResult.flagStates,
+            flippedFromBase: forkResult.flippedFromBase,
+          };
+          sendJson(res, 200, payload, headOnly);
+        } catch (err: unknown) {
+          if (err instanceof ReplayRefusalError) {
+            sendJson(res, 403, { error: err.message }, headOnly);
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       sendJson(res, 404, { error: 'Case endpoint not found' }, headOnly);
       return;
     }
@@ -551,7 +708,8 @@ export function createWorkbenchServer(
     if (pathname === '/api/explain') {
       const caseId = parsedUrl.searchParams.get('caseId')?.trim() ?? '';
       const stepId = parsedUrl.searchParams.get('stepId')?.trim() ?? '';
-      if (caseId.length === 0 || stepId.length === 0) {
+      const requestedNodeId = parsedUrl.searchParams.get('nodeId')?.trim() ?? '';
+      if (caseId.length === 0 || (stepId.length === 0 && requestedNodeId.length === 0)) {
         sendJson(
           res,
           400,
@@ -567,20 +725,37 @@ export function createWorkbenchServer(
         return;
       }
 
-      const foundStep = foundCase.stepModel.steps.find(
-        (step) => step.stepId === stepId,
-      );
-      if (foundStep === undefined) {
-        sendJson(res, 404, { error: 'Step not found in StepModel' }, headOnly);
-        return;
+      let targetNodeId: string | undefined;
+      let targetStepId: string;
+
+      if (requestedNodeId.length > 0) {
+        const foundNode = foundCase.codeMap.nodes.find(
+          (node) => node.id === requestedNodeId,
+        );
+        if (foundNode === undefined) {
+          sendJson(res, 404, { error: 'CodeNode not found in CodeMap' }, headOnly);
+          return;
+        }
+        targetNodeId = foundNode.id;
+        targetStepId = stepId.length > 0 ? stepId : foundNode.id;
+      } else {
+        const foundStep = foundCase.stepModel.steps.find(
+          (step) => step.stepId === stepId,
+        );
+        if (foundStep === undefined) {
+          sendJson(res, 404, { error: 'Step not found in StepModel' }, headOnly);
+          return;
+        }
+        targetNodeId = foundStep.nodeId;
+        targetStepId = foundStep.stepId;
       }
 
       try {
         const result = buildCodeOnlyExplanation(
           foundCase.codeMap,
           foundCase.historyLedger,
-          foundStep.nodeId,
-          foundStep.stepId,
+          targetNodeId,
+          targetStepId,
           explainCache,
         );
         sendJson(res, 200, result, headOnly);
@@ -662,11 +837,14 @@ export function createWorkbenchServer(
   }
 
   const server = http.createServer((req, res) => {
-    void handleRequest(req, res).catch((err: unknown) => {
-      const message =
-        err instanceof Error ? err.message : 'Internal server error';
+    void handleRequest(req, res).catch(() => {
       if (!res.headersSent) {
-        sendJson(res, 500, { error: message }, req.method === 'HEAD');
+        sendJson(
+          res,
+          500,
+          { error: 'Internal server error' },
+          req.method === 'HEAD',
+        );
       } else {
         res.end();
       }

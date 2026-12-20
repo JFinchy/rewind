@@ -116,17 +116,55 @@ function findRootCodeNode(
   );
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isNegatedFlagCondition(
+  condition: string | undefined,
+  flagKey: string,
+): boolean {
+  if (condition === undefined) {
+    return false;
+  }
+  const expr = condition.trim();
+  if (expr.length === 0 || expr.includes('&&') || expr.includes('||')) {
+    return false;
+  }
+  const escaped = escapeRegExp(flagKey);
+  if (
+    new RegExp(`^!\\s*\\(?\\s*(?:[A-Za-z0-9_$.]+\\.)?${escaped}\\s*\\)?$`).test(
+      expr,
+    )
+  ) {
+    return true;
+  }
+  if (
+    new RegExp(
+      `^(?:[A-Za-z0-9_$.]+\\.)?${escaped}\\s*(?:===?\\s*false|!==?\\s*true)$`,
+    ).test(expr)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function computeFlipCondition(
   branchNode: CodeNode,
   armNode: CodeNode,
   flagEval: BranchFlagEvaluation | undefined,
 ): string {
   if (flagEval !== undefined) {
+    const negated = isNegatedFlagCondition(branchNode.condition, flagEval.flagKey);
     if (armNode.armLabel === 'then') {
-      return `${flagEval.flagKey} === true`;
+      return negated
+        ? `${flagEval.flagKey} === false`
+        : `${flagEval.flagKey} === true`;
     }
     if (armNode.armLabel === 'else') {
-      return `${flagEval.flagKey} === false`;
+      return negated
+        ? `${flagEval.flagKey} === true`
+        : `${flagEval.flagKey} === false`;
     }
   }
 
@@ -426,17 +464,27 @@ export function stepThrough(input: StepThroughInput): StepModel {
           }
         }
 
+        const flagNegated =
+          flagEval !== undefined &&
+          isNegatedFlagCondition(node.condition, flagEval.flagKey);
+        const effectiveBranchTruthy =
+          flagEval !== undefined
+            ? flagNegated
+              ? !flagEval.flagBooleanValue
+              : flagEval.flagBooleanValue
+            : undefined;
+
         const armEvaluations = armNodes.map((arm) => {
           const descendantEvidenced = hasDirectOrDescendantEvidence(
             arm.id,
             new Set([node.id]),
           );
           const flagMatchesArm =
-            flagEval !== undefined &&
-            ((flagEval.flagBooleanValue === true && arm.armLabel === 'then') ||
-              (flagEval.flagBooleanValue === false && arm.armLabel === 'else'));
+            effectiveBranchTruthy !== undefined &&
+            ((effectiveBranchTruthy === true && arm.armLabel === 'then') ||
+              (effectiveBranchTruthy === false && arm.armLabel === 'else'));
           const evidenced = descendantEvidenced || flagMatchesArm;
-          const armEvidence = flagMatchesArm ? flagEval.evidence : [];
+          const armEvidence = flagMatchesArm && flagEval !== undefined ? flagEval.evidence : [];
           return {
             arm,
             evidenced,

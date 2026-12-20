@@ -14,6 +14,7 @@ import {
   buildHistoryLedger,
   classifyEntryPointDiff,
   extractPrMetadata,
+  readFirstParentHistory,
 } from '../index.js';
 
 const BETTER_ENG_PATH = '/Users/jacobfinch/orca/better-eng';
@@ -381,4 +382,24 @@ describe('history-differ', () => {
         ledger.tierCounts.outsidePath,
     ).toBe(ledger.entries.length);
   }, 60_000);
+
+  it('rejects option-like or unsafe git refs in readFirstParentHistory', () => {
+    const rogueOutput = path.join(os.tmpdir(), 'rewind-git-option-inj.txt');
+    try {
+      expect(() =>
+        readFirstParentHistory(process.cwd(), `--output=${rogueOutput}`, 5),
+      ).toThrow(/unsafe git ref/i);
+      expect(() =>
+        readFirstParentHistory(process.cwd(), '-n1', 5),
+      ).toThrow(/unsafe git ref/i);
+      expect(() =>
+        readFirstParentHistory(process.cwd(), 'main;rm -rf /', 5),
+      ).toThrow(/unsafe git ref/i);
+      expect(fs.existsSync(rogueOutput)).toBe(false);
+    } finally {
+      if (fs.existsSync(rogueOutput)) {
+        fs.unlinkSync(rogueOutput);
+      }
+    }
+  });
 });

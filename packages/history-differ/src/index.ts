@@ -12,6 +12,7 @@ export {
   type BuildHistoryLedgerOptions,
 } from './differ.js';
 export {
+  assertSafeGitRef,
   extractPrMetadata,
   readFirstParentHistory,
   type PrMetadata,

@@ -1,5 +1,9 @@
 export { runCli } from './cli.js';
-export { buildCaseFromGitRepo, createBuiltinCases } from './data-provider.js';
+export {
+  buildCaseFromGitRepo,
+  createBuiltinCases,
+  getSandboxConfigForCase,
+} from './data-provider.js';
 export { buildCodeOnlyExplanation, createExplainCache } from './explain.js';
 export {
   buildPrReviewModel,

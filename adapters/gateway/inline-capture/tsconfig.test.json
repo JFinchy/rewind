@@ -1,0 +1,15 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "references": [
+    { "path": "./tsconfig.json" },
+    { "path": "../../../packages/map-builder" },
+    { "path": "../../languages/typescript" }
+  ],
+  "include": ["src/**/*.ts"]
+}

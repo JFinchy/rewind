@@ -4,6 +4,23 @@ import { compareUtf16 } from '@rewind/map-builder';
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const RECORD_SEPARATOR = '\x1e';
 const FIELD_SEPARATOR = '\x1f';
+const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^{}~-]+$/;
+
+/**
+ * Validate a git ref / revision expression to block option injection (e.g.
+ * `-` prefixes such as `--output=...`), whitespace, and control characters.
+ */
+export function assertSafeGitRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith('-') ||
+    !SAFE_GIT_REF_RE.test(trimmed)
+  ) {
+    throw new Error(`Invalid or unsafe git ref rejected: "${ref}"`);
+  }
+  return trimmed;
+}
 
 /** Raw commit record extracted from `git log --first-parent`. */
 export interface RawFirstParentCommit {
@@ -57,8 +74,10 @@ function readTouchedFiles(
       'core.quotepath=false',
       'diff',
       '--name-only',
+      '--end-of-options',
       parentSha,
       sha,
+      '--',
     ]);
     return parseTouchedFiles(output);
   }
@@ -71,7 +90,9 @@ function readTouchedFiles(
     '--name-only',
     '-r',
     '--root',
+    '--end-of-options',
     sha,
+    '--',
   ]);
   return parseTouchedFiles(output);
 }
@@ -85,6 +106,7 @@ export function readFirstParentHistory(
   ref: string,
   maxCommits: number,
 ): RawFirstParentCommit[] {
+  const safeRef = assertSafeGitRef(ref);
   if (!Number.isInteger(maxCommits) || maxCommits < 0) {
     throw new Error(
       `maxCommits must be a non-negative integer, got ${String(maxCommits)}`,
@@ -101,7 +123,9 @@ export function readFirstParentHistory(
     '-n',
     String(maxCommits),
     `--format=${format}`,
-    ref,
+    '--end-of-options',
+    safeRef,
+    '--',
   ]);
 
   const commits: RawFirstParentCommit[] = [];

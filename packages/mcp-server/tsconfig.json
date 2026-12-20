@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "references": [
+    { "path": "../core-model" },
+    { "path": "../evidence-engine" },
+    { "path": "../masker" },
+    { "path": "../map-builder" },
+    { "path": "../history-differ" },
+    { "path": "../ui-workbench" },
+    { "path": "../../adapters/languages/typescript" },
+    { "path": "../../adapters/languages/tauri-rust" },
+    { "path": "../../adapters/gateway/inline-capture" }
+  ],
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/__tests__/**"]
+}

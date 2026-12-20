@@ -51,17 +51,26 @@ const state = {
   explainCache: new Map(),
   explainLoadingKey: null,
   explainErrors: new Map(),
+  sandboxOverrideByCase: new Map(),
   paletteIdx: 0,
   lookupQuery: '',
 };
 
+/** @type {AbortController | null} */
+let sandboxAbortController = null;
+let sandboxRequestSeq = 0;
+
 /**
  * Fetches JSON from a local workbench API endpoint with explicit error messages.
  * @param {string} url
+ * @param {RequestInit} [fetchOpts]
  * @returns {Promise<any>}
  */
-async function fetchJson(url) {
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+async function fetchJson(url, fetchOpts = {}) {
+  const res = await fetch(url, {
+    ...fetchOpts,
+    headers: { Accept: 'application/json', ...(fetchOpts.headers ?? {}) },
+  });
   let payload = null;
   try {
     payload = await res.json();
@@ -84,6 +93,16 @@ async function fetchJson(url) {
 function getActiveCase() {
   if (!state.caseId) return null;
   return state.caseCache.get(state.caseId) ?? null;
+}
+
+/**
+ * Returns the effective StepModel for a case (sandbox override if active, else captured trace).
+ * @param {any} activeCase
+ * @returns {any | null}
+ */
+function getEffectiveStepModel(activeCase) {
+  if (!activeCase) return null;
+  return state.sandboxOverrideByCase.get(activeCase.id)?.stepModel ?? activeCase.stepModel ?? null;
 }
 
 /**
@@ -192,7 +211,7 @@ function openStateMachineStep(stepNumber) {
  */
 function syncDefaultsForCase(activeCase, preferredStepId) {
   if (!activeCase) return;
-  const steps = activeCase.stepModel?.steps ?? [];
+  const steps = getEffectiveStepModel(activeCase)?.steps ?? [];
   const hasPreferred = preferredStepId && steps.some((s) => s.stepId === preferredStepId);
   state.stepId = hasPreferred ? preferredStepId : (steps[0]?.stepId ?? null);
 
@@ -231,6 +250,11 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
 async function loadCase(caseId, opts = {}) {
   if (!caseId) return null;
   stopStagePlayback();
+  sandboxRequestSeq += 1;
+  if (sandboxAbortController !== null) {
+    sandboxAbortController.abort();
+    sandboxAbortController = null;
+  }
   let loaded = !opts.force ? state.caseCache.get(caseId) : null;
   if (!loaded) {
     const data = await fetchJson(`/api/cases/${encodeURIComponent(caseId)}`);
@@ -247,14 +271,18 @@ async function loadCase(caseId, opts = {}) {
 }
 
 /**
- * Lazy-fetches code-only AST explanation for the active case and stepId.
+ * Lazy-fetches code-only AST explanation for the active case and step/node.
  * @param {string} stepId
  * @param {boolean} [force=false]
  */
 async function requestExplain(stepId, force = false) {
   const activeCase = getActiveCase();
   if (!activeCase || !stepId) return;
-  const key = `${activeCase.id}:${stepId}`;
+  const effectiveSteps = getEffectiveStepModel(activeCase)?.steps ?? [];
+  const targetStep = effectiveSteps.find((s) => s.stepId === stepId) ?? null;
+  const nodeId = targetStep?.nodeId ?? null;
+  const cacheTarget = nodeId || stepId;
+  const key = `${activeCase.id}:${cacheTarget}`;
   if (!force && (state.explainCache.has(key) || state.explainLoadingKey === key)) {
     return;
   }
@@ -264,7 +292,8 @@ async function requestExplain(stepId, force = false) {
   renderActiveLens();
 
   try {
-    const url = `/api/explain?caseId=${encodeURIComponent(activeCase.id)}&stepId=${encodeURIComponent(stepId)}`;
+    const nodeParam = nodeId ? `&nodeId=${encodeURIComponent(nodeId)}` : '';
+    const url = `/api/explain?caseId=${encodeURIComponent(activeCase.id)}&stepId=${encodeURIComponent(stepId)}${nodeParam}`;
     const data = await fetchJson(url);
     state.explainCache.set(key, {
       explanation: data.explanation,
@@ -328,7 +357,7 @@ function renderChrome() {
 
   const stepPill = qs('#nav-pill-step');
   if (stepPill) {
-    const stepCount = activeCase?.stepModel?.steps?.length ?? 0;
+    const stepCount = getEffectiveStepModel(activeCase)?.steps?.length ?? 0;
     stepPill.textContent = `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`;
   }
 
@@ -386,6 +415,9 @@ function renderActiveLens() {
   } else if (state.lens === 'step') {
     const el = qs('#view-step');
     if (el instanceof HTMLElement) {
+      const sandboxOverride = activeCase
+        ? (state.sandboxOverrideByCase.get(activeCase.id) ?? null)
+        : null;
       renderStepView(el, {
         activeCase,
         stepId: state.stepId,
@@ -395,9 +427,12 @@ function renderActiveLens() {
         explainCache: state.explainCache,
         explainLoadingKey: state.explainLoadingKey,
         explainErrors: state.explainErrors,
+        sandboxOverride,
       });
       if (state.inspectorTab === 'ai' && activeCase && state.stepId) {
-        const key = `${activeCase.id}:${state.stepId}`;
+        const effectiveSteps = getEffectiveStepModel(activeCase)?.steps ?? [];
+        const selected = effectiveSteps.find((s) => s.stepId === state.stepId);
+        const key = `${activeCase.id}:${selected?.nodeId || state.stepId}`;
         if (
           !state.explainCache.has(key) &&
           state.explainLoadingKey !== key &&
@@ -464,7 +499,7 @@ function switchLens(lens, opts = {}) {
     );
     if (matchedStage) state.stageStepNumber = matchedStage.stepNumber;
   } else if (opts.entryPointId && activeCase) {
-    const steps = activeCase.stepModel?.steps ?? [];
+    const steps = getEffectiveStepModel(activeCase)?.steps ?? [];
     const entry = (activeCase.codeMap?.entryPoints ?? []).find(
       (e) => e.id === opts.entryPointId
     );
@@ -482,6 +517,115 @@ function switchLens(lens, opts = {}) {
   }
 
   renderActiveLens();
+}
+
+/**
+ * Forks the active case in the local sandbox mock stack with a feature-flag override.
+ * @param {string} flagKey
+ * @param {string} value
+ */
+async function handleSandboxFork(flagKey, value) {
+  const activeCase = getActiveCase();
+  if (!activeCase || !flagKey) return;
+
+  const targetCaseId = activeCase.id;
+  const seq = ++sandboxRequestSeq;
+  if (sandboxAbortController !== null) {
+    sandboxAbortController.abort();
+  }
+  const controller = new AbortController();
+  sandboxAbortController = controller;
+
+  const mergedFlags = new Map();
+  const prevFlagStates = state.sandboxOverrideByCase.get(targetCaseId)?.flagStates;
+  if (Array.isArray(prevFlagStates)) {
+    for (const f of prevFlagStates) {
+      if (f && f.overridden && typeof f.flagKey === 'string') {
+        mergedFlags.set(f.flagKey, String(f.value));
+      }
+    }
+  }
+  mergedFlags.set(flagKey, String(value));
+
+  const params = new URLSearchParams();
+  for (const [k, v] of mergedFlags.entries()) {
+    params.append('flag', k);
+    params.append('value', v);
+  }
+
+  try {
+    const url = `/api/cases/${encodeURIComponent(targetCaseId)}/sandbox-fork?${params.toString()}`;
+    const data = await fetchJson(url, { signal: controller.signal });
+    if (seq !== sandboxRequestSeq || state.caseId !== targetCaseId) {
+      return;
+    }
+    if (!data?.stepModel) {
+      showToast('Sandbox fork returned no step model.', 'err');
+      return;
+    }
+
+    const flagStates = Array.isArray(data.flagStates) ? data.flagStates : [];
+    const anyOverridden = flagStates.some((f) => Boolean(f.overridden));
+    if (anyOverridden) {
+      state.sandboxOverrideByCase.set(targetCaseId, {
+        mode: data.mode ?? 'sandbox_mock',
+        stepModel: data.stepModel,
+        flagStates,
+        flippedFromBase: data.flippedFromBase ?? {
+          newlyEvidencedStepIds: [],
+          newlyUntakenArms: [],
+        },
+      });
+    } else {
+      state.sandboxOverrideByCase.delete(targetCaseId);
+    }
+
+    const nextSteps = Array.isArray(data.stepModel.steps) ? data.stepModel.steps : [];
+    if (!state.stepId || !nextSteps.some((s) => s.stepId === state.stepId)) {
+      state.stepId = nextSteps[0]?.stepId ?? null;
+    }
+
+    renderActiveLens();
+    showToast(
+      anyOverridden
+        ? `Sandbox mock active: ${flagKey} = ${value}.`
+        : `Sandbox reset to captured trace (${flagKey} = ${value}).`,
+      'ok'
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return;
+    }
+    if (seq !== sandboxRequestSeq || state.caseId !== targetCaseId) {
+      return;
+    }
+    const msg = err instanceof Error ? err.message : 'Sandbox fork failed';
+    showToast(`Sandbox fork failed: ${msg}`, 'err');
+  } finally {
+    if (sandboxAbortController === controller) {
+      sandboxAbortController = null;
+    }
+  }
+}
+
+/**
+ * Clears any active sandbox flag override for the current case, restoring the captured trace.
+ */
+function handleResetSandbox() {
+  const activeCase = getActiveCase();
+  if (!activeCase) return;
+  sandboxRequestSeq += 1;
+  if (sandboxAbortController !== null) {
+    sandboxAbortController.abort();
+    sandboxAbortController = null;
+  }
+  state.sandboxOverrideByCase.delete(activeCase.id);
+  const baseSteps = activeCase.stepModel?.steps ?? [];
+  if (!state.stepId || !baseSteps.some((s) => s.stepId === state.stepId)) {
+    state.stepId = baseSteps[0]?.stepId ?? null;
+  }
+  renderActiveLens();
+  showToast('Restored captured trace.', 'info');
 }
 
 /**
@@ -714,8 +858,9 @@ function bindEvents() {
       },
       onToggleAllFolds: () => {
         const activeCase = getActiveCase();
-        if (!activeCase) return;
-        const foldable = collectFoldableNodeIds(activeCase.stepModel, activeCase.codeMap);
+        const effectiveStepModel = getEffectiveStepModel(activeCase);
+        if (!activeCase || !effectiveStepModel) return;
+        const foldable = collectFoldableNodeIds(effectiveStepModel, activeCase.codeMap);
         if (state.foldedNodeIds.size > 0) {
           state.foldedNodeIds.clear();
         } else {
@@ -732,6 +877,8 @@ function bindEvents() {
         switchLens('history');
       },
       onRequestExplain: (stepId, force) => void requestExplain(stepId, force),
+      onSandboxFork: (flagKey, value) => void handleSandboxFork(flagKey, value),
+      onResetSandbox: () => handleResetSandbox(),
     });
   }
 
@@ -931,9 +1078,10 @@ function bindEvents() {
 
     if (state.lens === 'step') {
       const activeCase = getActiveCase();
-      if (!activeCase?.stepModel) return;
+      const effectiveStepModel = getEffectiveStepModel(activeCase);
+      if (!effectiveStepModel) return;
       const visible = computeVisibleSteps(
-        activeCase.stepModel,
+        effectiveStepModel,
         activeCase.codeMap,
         state.foldedNodeIds,
         state.stepFilter

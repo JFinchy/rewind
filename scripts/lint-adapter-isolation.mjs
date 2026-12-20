@@ -15,7 +15,16 @@ import process from 'node:process';
 const ROOT_DIR = process.cwd();
 const PACKAGES_DIR = path.join(ROOT_DIR, 'packages');
 
-const SCANNED_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.json']);
+const SCANNED_EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.json',
+]);
 const SKIPPED_DIRS = new Set(['dist', 'node_modules', '.git']);
 
 const FORBIDDEN_TOKENS = [
@@ -42,10 +51,30 @@ const FORBIDDEN_TOKENS = [
   'apollo',
 ];
 
+const FORBIDDEN_TOKEN_SET = new Set(FORBIDDEN_TOKENS);
+
 const FORBIDDEN_PATTERN = new RegExp(
   `\\b(?:${FORBIDDEN_TOKENS.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`,
   'gi',
 );
+
+function findCamelOrSnakeForbiddenTokens(line) {
+  const hits = [];
+  const identifiers = line.match(/[A-Za-z0-9_]+/g) ?? [];
+  for (const ident of identifiers) {
+    const parts = ident
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .split(/[_\s]+/);
+    for (const part of parts) {
+      const lower = part.toLowerCase();
+      if (FORBIDDEN_TOKEN_SET.has(lower)) {
+        hits.push(`${ident} (${lower})`);
+      }
+    }
+  }
+  return hits;
+}
 
 const NODE_BUILTIN_IMPORT_PATTERN =
   /(?:from\s+|import\s*\(?\s*|require\s*\(\s*)['"](?:node:[^'"]+|fs|path|crypto|child_process|os|http|https|net|tls)['"]/;
@@ -110,6 +139,11 @@ if (fs.existsSync(PACKAGES_DIR)) {
         for (const match of matches) {
           violations.push(
             `${relPath}:${i + 1}: forbidden vendor/framework token "${match[0]}"`,
+          );
+        }
+        for (const compoundHit of findCamelOrSnakeForbiddenTokens(line)) {
+          violations.push(
+            `${relPath}:${i + 1}: forbidden vendor/framework identifier "${compoundHit}"`,
           );
         }
       }

@@ -974,6 +974,84 @@ button {
   white-space: nowrap;
 }
 
+/* Sandbox Mock Banner & Feature Flag Fork Bar */
+.sandbox-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 18px;
+  background: var(--blue-bg);
+  border-bottom: 1px solid var(--blue-border);
+  color: #1e40af;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.sandbox-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.flag-fork-bar {
+  margin: 2px 12px 6px;
+  padding: 5px 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.flag-fork-label {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+
+.flag-fork-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.flag-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.flag-pill:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+.flag-pill.active {
+  background: var(--emerald-bg);
+  border-color: var(--emerald-border);
+  color: var(--emerald);
+}
+
+.flag-pill.overridden {
+  background: var(--blue-bg);
+  border-color: var(--blue-border);
+  color: var(--blue);
+}
+
 /* Inspector Header & ARIA Tabs */
 .insp-header {
   padding: 11px 16px;
