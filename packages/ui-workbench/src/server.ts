@@ -1,0 +1,650 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createLokiAdapter } from '@rewind/adapter-loki';
+import { createTempoAdapter } from '@rewind/adapter-tempo';
+import {
+  validateCodeMap,
+  validateHistoryLedger,
+  validateStepModel,
+  type MaskedField,
+  type TelemetryLog,
+} from '@rewind/core-model';
+import { stepThrough } from '@rewind/evidence-engine';
+import { createSessionMasker } from '@rewind/masker';
+import {
+  buildCaseFromGitRepo,
+  createBuiltinCases,
+} from './data-provider.js';
+import {
+  buildCodeOnlyExplanation,
+  createExplainCache,
+} from './explain.js';
+import type {
+  WorkbenchCase,
+  WorkbenchCaseSummary,
+  WorkbenchServer,
+  WorkbenchServerOptions,
+} from './types.js';
+
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+]);
+
+const DEFAULT_HOST = '127.0.0.1';
+const DEFAULT_PORT = 4310;
+const HEX_TRACE_ID_RE = /^[0-9a-f]{16,32}$/i;
+const REVEALED_QUERY_RE = /(?:^|[?&])(?:revealed|unmasked)=true(?:&|$)/i;
+
+const SENSITIVE_PII_KEYS: ReadonlySet<string> = new Set([
+  'email',
+  'actor.email',
+  'user.email',
+  'password',
+  'secret',
+  'token',
+  'authorization',
+  'apikey',
+  'api_key',
+  'api.key',
+  'cookie',
+  'set-cookie',
+  'message',
+  'name',
+  'ssn',
+]);
+
+const STATIC_CSP =
+  "default-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+const MIME_TYPES: ReadonlyMap<string, string> = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.js', 'application/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.svg', 'image/svg+xml'],
+  ['.png', 'image/png'],
+]);
+
+function isLoopbackHost(host: string): boolean {
+  return LOOPBACK_HOSTS.has(host.trim().toLowerCase());
+}
+
+function sendJson(
+  res: http.ServerResponse,
+  statusCode: number,
+  payload: unknown,
+  headOnly: boolean,
+): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body, 'utf8'),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  if (headOnly) {
+    res.end();
+    return;
+  }
+  res.end(body);
+}
+
+function assertMaskedFieldSafe(field: MaskedField, context: string): void {
+  if (field.state === 'redacted_refused') {
+    throw new Error(
+      `Refused case registration: redacted_refused marker present in ${context} (${field.key})`,
+    );
+  }
+  if (
+    field.state === 'allowed' &&
+    SENSITIVE_PII_KEYS.has(field.key.trim().toLowerCase())
+  ) {
+    throw new Error(
+      `Refused case registration: unmasked sensitive PII key "${field.key}" in ${context}`,
+    );
+  }
+}
+
+function validateRegisteredCase(workbenchCase: WorkbenchCase): void {
+  const mapResult = validateCodeMap(workbenchCase.codeMap);
+  if (!mapResult.ok) {
+    const details = mapResult.errors
+      .map((e) => `${e.path}: ${e.message}`)
+      .join('; ');
+    throw new Error(
+      `Refused case "${workbenchCase.id}": invalid CodeMap (${details})`,
+    );
+  }
+
+  const stepResult = validateStepModel(workbenchCase.stepModel);
+  if (!stepResult.ok) {
+    const details = stepResult.errors
+      .map((e) => `${e.path}: ${e.message}`)
+      .join('; ');
+    throw new Error(
+      `Refused case "${workbenchCase.id}": invalid StepModel (${details})`,
+    );
+  }
+
+  const ledgerResult = validateHistoryLedger(workbenchCase.historyLedger);
+  if (!ledgerResult.ok) {
+    const details = ledgerResult.errors
+      .map((e) => `${e.path}: ${e.message}`)
+      .join('; ');
+    throw new Error(
+      `Refused case "${workbenchCase.id}": invalid HistoryLedger (${details})`,
+    );
+  }
+
+  for (const step of workbenchCase.stepModel.steps) {
+    for (const ev of step.evidence) {
+      for (const field of ev.matchedFields) {
+        assertMaskedFieldSafe(
+          field,
+          `case "${workbenchCase.id}" step "${step.stepId}" evidence "${ev.id}"`,
+        );
+      }
+    }
+  }
+
+  for (const timeline of workbenchCase.stepModel.dataTimeline) {
+    for (const hop of timeline.hops) {
+      assertMaskedFieldSafe(
+        hop.maskedValue,
+        `case "${workbenchCase.id}" dataTimeline "${timeline.key}" hop ${String(hop.hopIndex)}`,
+      );
+    }
+  }
+
+  for (const log of workbenchCase.correlatedLogs) {
+    assertMaskedFieldSafe(
+      log.body,
+      `case "${workbenchCase.id}" log "${log.logId}" body`,
+    );
+    for (const attr of log.attributes) {
+      assertMaskedFieldSafe(
+        attr,
+        `case "${workbenchCase.id}" log "${log.logId}" attribute`,
+      );
+    }
+  }
+}
+
+function toCaseSummary(item: WorkbenchCase): WorkbenchCaseSummary {
+  return {
+    id: item.id,
+    title: item.title,
+    appId: item.appId,
+    commitSha: item.commitSha,
+    branchLabel: item.branchLabel,
+    source: item.source,
+    traceId: item.traceId,
+    statusLabel: item.statusLabel,
+    totalDurationMs: item.totalDurationMs,
+    subtitle: item.subtitle,
+    entryPointsCount: item.codeMap.entryPoints.length,
+    nodesCount: item.codeMap.nodes.length,
+    stepsCount: item.stepModel.steps.length,
+    certaintySummary: item.stepModel.certaintySummary,
+  };
+}
+
+function findMatchingLocalCase(
+  cases: ReadonlyMap<string, WorkbenchCase>,
+  query: string,
+): WorkbenchCase | undefined {
+  const qLower = query.trim().toLowerCase();
+  if (qLower.length === 0) {
+    return undefined;
+  }
+
+  for (const item of cases.values()) {
+    if (item.traceId.toLowerCase() === qLower) {
+      return item;
+    }
+  }
+  for (const item of cases.values()) {
+    if (item.traceId.toLowerCase().startsWith(qLower)) {
+      return item;
+    }
+  }
+  for (const item of cases.values()) {
+    if (item.id.toLowerCase() === qLower) {
+      return item;
+    }
+  }
+  for (const item of cases.values()) {
+    const epMatch = item.codeMap.entryPoints.some(
+      (ep) =>
+        ep.symbol.toLowerCase() === qLower ||
+        ep.label.toLowerCase() === qLower ||
+        ep.id.toLowerCase() === qLower,
+    );
+    if (epMatch) {
+      return item;
+    }
+  }
+  return undefined;
+}
+
+function isAllowedStaticRelPath(relPath: string): boolean {
+  if (relPath === 'index.html' || relPath === 'styles.css' || relPath === 'app.js') {
+    return true;
+  }
+  if (
+    (relPath.startsWith('lib/') || relPath.startsWith('lenses/')) &&
+    relPath.endsWith('.js') &&
+    !relPath.slice(relPath.indexOf('/') + 1).includes('/')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Create a loopback-only, strictly read-only local HTTP workbench server.
+ */
+export function createWorkbenchServer(
+  options?: WorkbenchServerOptions,
+): WorkbenchServer {
+  const host = options?.host ?? DEFAULT_HOST;
+  if (!isLoopbackHost(host)) {
+    throw new Error(
+      `Refused non-loopback host "${host}": Rewind workbench must bind strictly to loopback (127.0.0.1, localhost, or ::1)`,
+    );
+  }
+
+  const configuredPort = options?.port ?? DEFAULT_PORT;
+  let boundPort = configuredPort;
+
+  const publicDir = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'public',
+  );
+  const publicDirPrefix = publicDir.endsWith(path.sep)
+    ? publicDir
+    : `${publicDir}${path.sep}`;
+
+  const cases = new Map<string, WorkbenchCase>();
+  const explainCache = createExplainCache();
+  let initializedExternalSources = false;
+
+  function registerCase(workbenchCase: WorkbenchCase): void {
+    validateRegisteredCase(workbenchCase);
+    cases.set(workbenchCase.id, workbenchCase);
+  }
+
+  if (options?.initialCases !== undefined) {
+    for (const item of options.initialCases) {
+      registerCase(item);
+    }
+  }
+
+  async function tryLiveTraceLookup(
+    query: string,
+  ): Promise<WorkbenchCase | undefined> {
+    if (options?.tempoUrl === undefined || !HEX_TRACE_ID_RE.test(query)) {
+      return undefined;
+    }
+
+    const masker = createSessionMasker();
+    const tempo = createTempoAdapter({
+      baseUrl: options.tempoUrl,
+      masker,
+    });
+
+    try {
+      const trace = await tempo.fetchTrace(query);
+      let lokiLogs: readonly TelemetryLog[] = [];
+      if (options.lokiUrl !== undefined) {
+        const loki = createLokiAdapter({
+          baseUrl: options.lokiUrl,
+          masker,
+        });
+        lokiLogs = await loki.queryLogsByTraceId(query).catch(() => []);
+      }
+
+      const templateCase =
+        [...cases.values()].find(
+          (c) =>
+            trace.commitSha !== undefined &&
+            c.commitSha === trace.commitSha,
+        ) ?? [...cases.values()][0];
+
+      if (templateCase === undefined) {
+        return undefined;
+      }
+
+      const stepModel = stepThrough({
+        trace,
+        logs: lokiLogs,
+        map: templateCase.codeMap,
+        manifest: templateCase.codeMap.manifest,
+      });
+
+      const liveCase: WorkbenchCase = {
+        ...templateCase,
+        id: `live-${trace.traceId.slice(0, 12)}`,
+        title: `${templateCase.appId} — Live Trace ${trace.traceId.slice(0, 8)}`,
+        source: 'live_otel',
+        traceId: trace.traceId,
+        statusLabel: 'Live OTel · Masked',
+        stepModel,
+        correlatedLogs: lokiLogs.length > 0 ? lokiLogs : trace.logs,
+      };
+      validateRegisteredCase(liveCase);
+      return liveCase;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function handleRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
+    const method = req.method ?? 'GET';
+    if (method !== 'GET' && method !== 'HEAD') {
+      sendJson(
+        res,
+        405,
+        { error: 'Read-only workbench: mutations are rejected server-side' },
+        false,
+      );
+      return;
+    }
+
+    const headOnly = method === 'HEAD';
+    const rawUrl = req.url ?? '/';
+    const parsedUrl = new URL(rawUrl, `http://${host === '::1' ? '[::1]' : host}`);
+
+    const revealedParam = parsedUrl.searchParams.get('revealed');
+    const unmaskedParam = parsedUrl.searchParams.get('unmasked');
+    if (
+      revealedParam?.toLowerCase() === 'true' ||
+      unmaskedParam?.toLowerCase() === 'true' ||
+      REVEALED_QUERY_RE.test(parsedUrl.search)
+    ) {
+      sendJson(
+        res,
+        403,
+        {
+          error:
+            'Refused: unmasked or revealed payloads are prohibited in Step-Through',
+        },
+        headOnly,
+      );
+      return;
+    }
+
+    const pathname = parsedUrl.pathname;
+
+    if (pathname === '/api/health') {
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          readOnly: true,
+          host,
+          casesCount: cases.size,
+        },
+        headOnly,
+      );
+      return;
+    }
+
+    if (pathname === '/api/workbench') {
+      const summaries = [...cases.values()].map(toCaseSummary);
+      sendJson(res, 200, { cases: summaries }, headOnly);
+      return;
+    }
+
+    if (pathname.startsWith('/api/cases/')) {
+      const encodedId = pathname.slice('/api/cases/'.length);
+      if (encodedId.length === 0 || encodedId.includes('/')) {
+        sendJson(res, 404, { error: 'Case not found' }, headOnly);
+        return;
+      }
+      let caseId: string;
+      try {
+        caseId = decodeURIComponent(encodedId);
+      } catch {
+        sendJson(res, 400, { error: 'Invalid case identifier' }, headOnly);
+        return;
+      }
+      const found = cases.get(caseId);
+      if (found === undefined) {
+        sendJson(res, 404, { error: 'Case not found' }, headOnly);
+        return;
+      }
+      sendJson(res, 200, { case: found }, headOnly);
+      return;
+    }
+
+    if (pathname === '/api/trace/lookup') {
+      const idQuery = parsedUrl.searchParams.get('id')?.trim() ?? '';
+      if (idQuery.length === 0) {
+        sendJson(
+          res,
+          400,
+          { error: 'Missing required query parameter: id' },
+          headOnly,
+        );
+        return;
+      }
+
+      const localMatch = findMatchingLocalCase(cases, idQuery);
+      if (localMatch !== undefined) {
+        sendJson(res, 200, { case: localMatch, matchedBy: 'local_index' }, headOnly);
+        return;
+      }
+
+      const liveMatch = await tryLiveTraceLookup(idQuery);
+      if (liveMatch !== undefined) {
+        registerCase(liveMatch);
+        sendJson(res, 200, { case: liveMatch, matchedBy: 'live_otel' }, headOnly);
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Trace not found' }, headOnly);
+      return;
+    }
+
+    if (pathname === '/api/explain') {
+      const caseId = parsedUrl.searchParams.get('caseId')?.trim() ?? '';
+      const stepId = parsedUrl.searchParams.get('stepId')?.trim() ?? '';
+      if (caseId.length === 0 || stepId.length === 0) {
+        sendJson(
+          res,
+          400,
+          { error: 'Missing required query parameters: caseId and stepId' },
+          headOnly,
+        );
+        return;
+      }
+
+      const foundCase = cases.get(caseId);
+      if (foundCase === undefined) {
+        sendJson(res, 404, { error: 'Case not found' }, headOnly);
+        return;
+      }
+
+      const foundStep = foundCase.stepModel.steps.find(
+        (step) => step.stepId === stepId,
+      );
+      if (foundStep === undefined) {
+        sendJson(res, 404, { error: 'Step not found in StepModel' }, headOnly);
+        return;
+      }
+
+      try {
+        const result = buildCodeOnlyExplanation(
+          foundCase.codeMap,
+          foundCase.historyLedger,
+          foundStep.nodeId,
+          foundStep.stepId,
+          explainCache,
+        );
+        sendJson(res, 200, result, headOnly);
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error ? err.message : 'Unable to explain step';
+        sendJson(res, 404, { error: message }, headOnly);
+      }
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      sendJson(res, 404, { error: 'API endpoint not found' }, headOnly);
+      return;
+    }
+
+    // Static asset serving from publicDir with strict path containment.
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(pathname);
+    } catch {
+      sendJson(res, 400, { error: 'Invalid URL encoding' }, headOnly);
+      return;
+    }
+
+    if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+      sendJson(res, 403, { error: 'Forbidden path' }, headOnly);
+      return;
+    }
+
+    const relPath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+    if (relPath.includes('..') || !isAllowedStaticRelPath(relPath)) {
+      sendJson(res, 404, { error: 'Not found' }, headOnly);
+      return;
+    }
+
+    const resolvedFile = path.resolve(publicDir, relPath);
+    if (!resolvedFile.startsWith(publicDirPrefix)) {
+      sendJson(res, 403, { error: 'Forbidden path outside public directory' }, headOnly);
+      return;
+    }
+
+    let fileBytes: Buffer;
+    try {
+      const realPublicDir = fs.realpathSync(publicDir);
+      const realPublicPrefix = realPublicDir.endsWith(path.sep)
+        ? realPublicDir
+        : `${realPublicDir}${path.sep}`;
+      const realFile = fs.realpathSync(resolvedFile);
+      if (!realFile.startsWith(realPublicPrefix)) {
+        sendJson(res, 403, { error: 'Forbidden path outside public directory' }, headOnly);
+        return;
+      }
+      const stat = fs.statSync(realFile);
+      if (!stat.isFile()) {
+        sendJson(res, 404, { error: 'Not found' }, headOnly);
+        return;
+      }
+      fileBytes = fs.readFileSync(realFile);
+    } catch {
+      sendJson(res, 404, { error: 'Not found' }, headOnly);
+      return;
+    }
+
+    const ext = path.extname(resolvedFile).toLowerCase();
+    const contentType = MIME_TYPES.get(ext) ?? 'application/octet-stream';
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Length': fileBytes.byteLength,
+      'Content-Security-Policy': STATIC_CSP,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    });
+    if (headOnly) {
+      res.end();
+      return;
+    }
+    res.end(fileBytes);
+  }
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch((err: unknown) => {
+      const message =
+        err instanceof Error ? err.message : 'Internal server error';
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: message }, req.method === 'HEAD');
+      } else {
+        res.end();
+      }
+    });
+  });
+
+  async function start(): Promise<void> {
+    if (!initializedExternalSources) {
+      initializedExternalSources = true;
+      if (options?.repoConfigs !== undefined) {
+        for (const repoConfig of options.repoConfigs) {
+          const builtCase = await buildCaseFromGitRepo(repoConfig);
+          registerCase(builtCase);
+        }
+      } else if (options?.initialCases === undefined && cases.size === 0) {
+        const builtins = await createBuiltinCases();
+        for (const item of builtins) {
+          registerCase(item);
+        }
+      }
+    }
+
+    if (server.listening) {
+      return;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: Error): void => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = (): void => {
+        server.off('error', onError);
+        const addr = server.address();
+        if (addr !== null && typeof addr === 'object') {
+          boundPort = addr.port;
+        }
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(configuredPort, host);
+    });
+  }
+
+  async function stop(): Promise<void> {
+    if (!server.listening) {
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => {
+        if (err !== undefined) {
+          reject(err);
+          return;
+        }
+        resolve();
+      });
+    });
+  }
+
+  function url(): string {
+    const formattedHost = host === '::1' ? '[::1]' : host;
+    return `http://${formattedHost}:${String(boundPort)}`;
+  }
+
+  return {
+    server,
+    start,
+    stop,
+    url,
+    registerCase,
+  };
+}

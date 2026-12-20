@@ -1,0 +1,106 @@
+import type {
+  MaskPolicy,
+  MaskedField,
+  NormalizedTrace,
+  ReplayPayloadMeta,
+  TelemetryLog,
+  TelemetrySpan,
+} from '@rewind/core-model';
+
+/**
+ * Strictly non-identifying structural keys permitted in cleartext by the
+ * default Rewind masking policy.
+ */
+export const DEFAULT_SAFE_ALLOWLIST: readonly string[] = [
+  'http.method',
+  'http.request.method',
+  'http.route',
+  'http.status_code',
+  'http.response.status_code',
+  'service.name',
+  'code.function',
+  'action.name',
+  'validation.ok',
+  'egress.provider',
+  'email.sent',
+  'auth.local_mode',
+  'command',
+  'rpc.method',
+  'db.system',
+  'db.operation',
+  'flag.key',
+  'flag.value',
+  'error.type',
+  'rewind.smoke',
+  'severity',
+  'log.prefix',
+] as const;
+
+/** Unmasked telemetry span prior to default-deny PII scrubbing. */
+export interface RawTelemetrySpan {
+  readonly spanId: string;
+  readonly parentSpanId?: string;
+  readonly traceId: string;
+  readonly name: string;
+  readonly startTimeUnixNano: string;
+  readonly endTimeUnixNano: string;
+  readonly attributes?: Readonly<Record<string, unknown>>;
+  readonly statusCode: 'unset' | 'ok' | 'error';
+  readonly statusMessage?: string;
+}
+
+/** Unmasked telemetry log record prior to default-deny PII scrubbing. */
+export interface RawTelemetryLog {
+  readonly logId: string;
+  readonly traceId?: string;
+  readonly spanId?: string;
+  readonly timestampUnixNano: string;
+  readonly severity: 'debug' | 'info' | 'warn' | 'error';
+  readonly body: unknown;
+  readonly attributes?: Readonly<Record<string, unknown>>;
+}
+
+/** Unmasked trace bundle passed into the session masker. */
+export interface RawTraceInput {
+  readonly traceId: string;
+  readonly commitSha?: string;
+  readonly spans: readonly RawTelemetrySpan[];
+  readonly logs: readonly RawTelemetryLog[];
+  readonly payloadMeta: ReplayPayloadMeta;
+}
+
+/** Machine-readable reason codes for fail-closed masking and replay refusals. */
+export type MaskerRefusalCode =
+  | 'REVEALED_PAYLOAD_REFUSED'
+  | 'MUTATION_REPLAY_REFUSED'
+  | 'DENY_BY_DEFAULT_REQUIRED';
+
+/** Error thrown when a masking policy or replay payload violates Rewind safety invariants. */
+export class MaskerRefusalError extends Error {
+  readonly code: MaskerRefusalCode;
+
+  /** Construct a fail-closed refusal error with an explicit invariant code. */
+  constructor(code: MaskerRefusalCode, message: string) {
+    super(message);
+    this.name = 'MaskerRefusalError';
+    this.code = code;
+  }
+}
+
+/** Configuration options for constructing an ephemeral session masker. */
+export interface SessionMaskerOptions {
+  readonly policy?: MaskPolicy;
+  readonly extraAllowlist?: readonly string[];
+}
+
+/** Ephemeral session-scoped PII scrubber and HMAC fingerprinter. */
+export interface SessionMasker {
+  readonly policy: MaskPolicy;
+  fingerprintValue(key: string, value: unknown): string | undefined;
+  maskField(key: string, value: unknown): MaskedField;
+  maskRecord(record: Readonly<Record<string, unknown>>): readonly MaskedField[];
+  maskSpan(raw: RawTelemetrySpan): TelemetrySpan;
+  maskLog(raw: RawTelemetryLog): TelemetryLog;
+  maskTrace(raw: RawTraceInput): NormalizedTrace;
+  assertSafePayloadMeta(meta: ReplayPayloadMeta): void;
+}

@@ -1,0 +1,28 @@
+services:
+  otel-lgtm:
+    # Optional: pin an immutable image digest for strict reproducibility, e.g.:
+    # image: grafana/otel-lgtm@sha256:<digest>
+    image: grafana/otel-lgtm:latest
+    container_name: rewind-otel-lgtm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${REWIND_GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:3100:3100"
+      - "127.0.0.1:3200:3200"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - otel-lgtm-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "(curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1 || wget -qO- http://127.0.0.1:3000/api/health >/dev/null 2>&1) && (curl -fsS http://127.0.0.1:3200/ready >/dev/null 2>&1 || wget -qO- http://127.0.0.1:3200/ready >/dev/null 2>&1)"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+volumes:
+  otel-lgtm-data:

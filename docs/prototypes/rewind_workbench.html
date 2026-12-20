@@ -1,0 +1,3088 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rewind — Execution Intelligence Workbench</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-app: #f7f7f5;
+      --bg-sidebar: #f1f1ee;
+      --bg-card: #ffffff;
+      --bg-subtle: #f4f4f1;
+      --border: #e2e2dd;
+      --border-strong: #cfcfc8;
+
+      --text: #18181b;
+      --text-secondary: #52525b;
+      --text-muted: #71717a;
+
+      --blue: #2563eb;
+      --blue-bg: #eff6ff;
+      --blue-border: #bfdbfe;
+
+      --violet: #7c3aed;
+      --violet-bg: #f5f3ff;
+      --violet-border: #ddd6fe;
+
+      --amber: #d97706;
+      --amber-bg: #fffbeb;
+      --amber-border: #fde68a;
+
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #a7f3d0;
+
+      --red: #dc2626;
+      --red-bg: #fef2f2;
+      --red-border: #fecaca;
+
+      --slate: #64748b;
+      --slate-bg: #f1f5f9;
+      --slate-border: #cbd5e1;
+
+      --stage-bg: #0d121a;
+      --stage-grid: rgba(148, 163, 184, 0.08);
+      --stage-panel: #131a25;
+      --stage-border: #243041;
+
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --radius: 7px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      background: var(--bg-app);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      background: transparent;
+      border: none;
+    }
+
+    .mono { font-family: var(--font-mono); }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #d4d4ce; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #a8a89f; }
+    .stage-scroll::-webkit-scrollbar-thumb { background: #2d3b4e; }
+
+    /* App Shell */
+    .app-shell {
+      display: flex;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      width: 228px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      z-index: 20;
+    }
+
+    .sidebar-top {
+      padding: 14px 12px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 0 4px;
+    }
+
+    .brand-badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      background: #18181b;
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      flex-shrink: 0;
+    }
+
+    .brand-name {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .repo-chip {
+      margin-top: 10px;
+      padding: 5px 8px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dot-green {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--emerald);
+      flex-shrink: 0;
+    }
+
+    .sidebar-nav {
+      flex: 1;
+      padding: 10px 8px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .nav-label {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      padding: 10px 10px 4px;
+    }
+
+    .nav-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      transition: background 0.12s, color 0.12s;
+      text-align: left;
+    }
+
+    .nav-btn:hover {
+      background: rgba(24, 24, 27, 0.045);
+      color: var(--text);
+    }
+
+    .nav-btn.active {
+      background: var(--bg-card);
+      color: var(--blue);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+      border: 1px solid var(--border);
+    }
+
+    .nav-btn-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .nav-icon {
+      width: 15px;
+      height: 15px;
+      opacity: 0.8;
+      flex-shrink: 0;
+    }
+
+    .nav-pill {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+    }
+
+    .nav-pill-blue {
+      background: var(--blue-bg);
+      border-color: var(--blue-border);
+      color: var(--blue);
+    }
+
+    .nav-pill-amber {
+      background: var(--amber-bg);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+
+    .sidebar-footer {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      background: #eaeae5;
+    }
+
+    .status-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 10.5px;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .status-k { color: var(--text-muted); }
+    .status-v { font-family: var(--font-mono); font-weight: 600; color: var(--text); }
+
+    /* Main Column */
+    .main-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* Top Utility Bar */
+    .topbar {
+      height: 50px;
+      flex-shrink: 0;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 30;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .breadcrumb {
+      font-size: 12px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .field-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 9px;
+      background: var(--bg-app);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text);
+      max-width: 310px;
+      transition: border-color 0.12s, background 0.12s;
+    }
+
+    .field-chip:hover {
+      border-color: var(--blue-border);
+      background: var(--blue-bg);
+    }
+
+    .field-chip span.truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      padding: 1px 4px;
+      border-radius: 3px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Segmented Control */
+    .seg {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      padding: 4px 9px;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      transition: all 0.12s;
+    }
+
+    .seg-btn:hover { color: var(--text); }
+
+    .seg-btn.active {
+      background: var(--bg-card);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    }
+
+    /* Buttons & Badges */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      white-space: nowrap;
+      transition: all 0.12s;
+    }
+
+    .btn:hover { background: var(--bg-subtle); border-color: var(--border-strong); }
+
+    .btn-primary {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover { background: #1d4ed8; border-color: #1d4ed8; }
+
+    .btn-sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
+
+    .btn-danger-ghost {
+      background: var(--red-bg);
+      border-color: var(--red-border);
+      color: var(--red);
+    }
+
+    .btn-danger-ghost:hover { background: #fee2e2; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1.5px 6px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      white-space: nowrap;
+      line-height: 1.4;
+    }
+
+    .b-blue    { background: var(--blue-bg);    color: var(--blue);    border-color: var(--blue-border); }
+    .b-violet  { background: var(--violet-bg);  color: var(--violet);  border-color: var(--violet-border); }
+    .b-amber   { background: var(--amber-bg);   color: var(--amber);   border-color: var(--amber-border); }
+    .b-emerald { background: var(--emerald-bg); color: var(--emerald); border-color: var(--emerald-border); }
+    .b-red     { background: var(--red-bg);     color: var(--red);     border-color: var(--red-border); }
+    .b-slate   { background: var(--slate-bg);   color: var(--slate);   border-color: var(--slate-border); }
+
+    /* Mode Sub-banner (Replay / Sandbox) */
+    .mode-banner {
+      display: none;
+      padding: 5px 16px;
+      font-size: 11.5px;
+      border-bottom: 1px solid var(--border);
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .mode-banner.show { display: flex; }
+    .mode-banner.replay { background: var(--amber-bg); border-bottom-color: var(--amber-border); color: #92400e; }
+    .mode-banner.sandbox { background: var(--blue-bg); border-bottom-color: var(--blue-border); color: #1e40af; }
+
+    /* Views container */
+    .views-host {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .view {
+      display: none;
+      height: 100%;
+      width: 100%;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .view.active { display: flex; }
+
+    /* Subheader bar inside views */
+    .subbar {
+      padding: 10px 16px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .subbar-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .subbar-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* =========================================================================
+       VIEW 1: VISUAL STAGE (DEFAULT)
+    ========================================================================= */
+    .stage-workspace {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 46% 54%;
+      overflow: hidden;
+    }
+
+    .stage-left {
+      overflow-y: auto;
+      padding: 14px 16px 24px;
+      background: var(--bg-app);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .step-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 3px solid transparent;
+      border-radius: var(--radius);
+      overflow: hidden;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+
+    .step-card.active {
+      border-color: var(--blue-border);
+      border-left: 3px solid var(--blue);
+      box-shadow: 0 2px 10px rgba(37, 99, 235, 0.06);
+    }
+
+    .step-card.error-active {
+      border-color: var(--red-border);
+      border-left: 3px solid var(--red);
+      box-shadow: 0 2px 10px rgba(220, 38, 38, 0.07);
+    }
+
+    .step-card-head {
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .step-card-head:hover { background: #fafaf8; }
+
+    .step-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .step-card.active .step-num {
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+    }
+
+    .step-card.error-active .step-num {
+      background: var(--red);
+      border-color: var(--red);
+      color: #fff;
+    }
+
+    .step-title {
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--text);
+    }
+
+    .step-file {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .step-card-body {
+      display: none;
+      border-top: 1px solid var(--border);
+      background: #fcfcfa;
+    }
+
+    .step-card.expanded .step-card-body { display: block; }
+
+    .code-lines {
+      padding: 8px 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.65;
+      overflow-x: auto;
+    }
+
+    .code-line {
+      display: flex;
+      padding: 0 12px 0 0;
+      white-space: pre;
+      border-left: 3px solid transparent;
+    }
+
+    .code-line.hl-blue {
+      background: rgba(37, 99, 235, 0.08);
+      border-left-color: var(--blue);
+    }
+
+    .code-line.hl-emerald {
+      background: rgba(5, 150, 105, 0.09);
+      border-left-color: var(--emerald);
+    }
+
+    .code-line.hl-amber {
+      background: rgba(217, 119, 6, 0.1);
+      border-left-color: var(--amber);
+    }
+
+    .code-line.hl-red {
+      background: rgba(220, 38, 38, 0.09);
+      border-left-color: var(--red);
+    }
+
+    .ln {
+      width: 40px;
+      text-align: right;
+      padding-right: 12px;
+      color: #a1a1aa;
+      user-select: none;
+      flex-shrink: 0;
+    }
+
+    .step-card-foot {
+      padding: 7px 12px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .link-btn {
+      color: var(--blue);
+      font-weight: 500;
+      font-size: 11px;
+    }
+    .link-btn:hover { text-decoration: underline; }
+
+    /* Right Dark Stage Canvas */
+    .stage-right {
+      background-color: var(--stage-bg);
+      background-image:
+        linear-gradient(to right, var(--stage-grid) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--stage-grid) 1px, transparent 1px);
+      background-size: 28px 28px;
+      color: #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 18px 20px;
+      gap: 14px;
+      position: relative;
+    }
+
+    .stage-canvas-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .stage-pill-dark {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid var(--stage-border);
+      color: #94a3b8;
+    }
+
+    .stage-svg-wrap {
+      flex: 1;
+      min-height: 290px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(19, 26, 37, 0.72);
+      border: 1px solid var(--stage-border);
+      border-radius: 10px;
+      padding: 10px;
+      overflow: hidden;
+    }
+
+    /* Animated SVG pulse */
+    @keyframes edgeDash {
+      to { stroke-dashoffset: -20; }
+    }
+    .edge-active {
+      stroke-dasharray: 6 4;
+      animation: edgeDash 0.8s linear infinite;
+    }
+
+    /* UI Verification Floating Browser Mock */
+    .browser-frame {
+      width: 100%;
+      max-width: 470px;
+      background: #ffffff;
+      color: #18181b;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 22px 50px rgba(0, 0, 0, 0.45);
+      border: 1px solid #cbd5e1;
+      margin: 0 auto;
+    }
+
+    .browser-chrome {
+      background: #f1f5f9;
+      border-bottom: 1px solid #e2e8f0;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .traffic-dots {
+      display: flex;
+      gap: 5px;
+    }
+    .traffic-dots span {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+    }
+
+    .browser-url {
+      flex: 1;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      padding: 2px 8px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: #64748b;
+    }
+
+    .browser-body {
+      padding: 18px 20px;
+      min-height: 205px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    @keyframes shimmer {
+      0% { background-position: -200% 0; }
+      100% { background-position: 200% 0; }
+    }
+    .skel {
+      background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+      background-size: 200% 100%;
+      animation: shimmer 1.2s infinite linear;
+      border-radius: 4px;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .spinner {
+      width: 22px;
+      height: 22px;
+      border: 2.5px solid #e2e8f0;
+      border-top-color: #2563eb;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+
+    .pref-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border: 1px solid #e2e8f0;
+      border-radius: 7px;
+      background: #fafafa;
+      margin-bottom: 8px;
+    }
+
+    .fake-switch {
+      width: 34px;
+      height: 18px;
+      border-radius: 999px;
+      background: #059669;
+      position: relative;
+      display: inline-block;
+    }
+    .fake-switch::after {
+      content: '';
+      position: absolute;
+      right: 2px;
+      top: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #fff;
+    }
+    .fake-switch.off { background: #cbd5e1; }
+    .fake-switch.off::after { right: auto; left: 2px; }
+
+    /* Web Vitals Filmstrip */
+    .filmstrip {
+      background: rgba(19, 26, 37, 0.9);
+      border: 1px solid var(--stage-border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+
+    .filmstrip-title {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: #94a3b8;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .filmstrip-bars {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+    }
+
+    .vital-chip {
+      padding: 6px 7px;
+      border-radius: 5px;
+      background: #0d121a;
+      border: 1px solid #243041;
+      text-align: left;
+      transition: border-color 0.12s;
+    }
+    .vital-chip:hover { border-color: #3b82f6; }
+    .vital-chip.active { border-color: #3b82f6; background: rgba(37, 99, 235, 0.16); }
+
+    .vital-k { font-family: var(--font-mono); font-size: 9.5px; color: #94a3b8; display: block; }
+    .vital-v { font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: #f1f5f9; }
+
+    /* Safety Property Callout */
+    .safety-box {
+      background: rgba(19, 26, 37, 0.92);
+      border: 1px solid var(--stage-border);
+      border-left: 3px solid #3b82f6;
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .safety-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .safety-label {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: #60a5fa;
+    }
+
+    .safety-text {
+      font-size: 12.5px;
+      color: #f1f5f9;
+      line-height: 1.45;
+    }
+
+    /* Bottom Step Scrubber Bar */
+    .scrubber-bar {
+      height: 62px;
+      flex-shrink: 0;
+      background: var(--bg-card);
+      border-top: 1px solid var(--border);
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .play-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: var(--blue);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+      transition: background 0.12s;
+    }
+    .play-btn:hover { background: #1d4ed8; }
+
+    .scrub-nav-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg-app);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+    .scrub-nav-btn:hover { background: var(--bg-subtle); color: var(--text); }
+
+    .scrub-track-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .scrub-track {
+      position: relative;
+      height: 18px;
+      display: flex;
+      align-items: center;
+    }
+
+    .scrub-rail {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: #e2e2dd;
+      border-radius: 2px;
+    }
+
+    .scrub-fill {
+      position: absolute;
+      left: 0;
+      height: 3px;
+      background: var(--blue);
+      border-radius: 2px;
+      transition: width 0.2s ease;
+    }
+
+    .scrub-dots {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .scrub-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--bg-card);
+      border: 2px solid #cbd5e1;
+      transition: all 0.15s;
+    }
+    .scrub-dot.done { border-color: var(--blue); background: var(--blue-bg); }
+    .scrub-dot.active {
+      border-color: var(--blue);
+      background: var(--blue);
+      transform: scale(1.2);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+    }
+
+    .scrub-caption {
+      font-size: 12px;
+      color: var(--text);
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .scrub-counter {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+
+    /* =========================================================================
+       TWO-COLUMN WORKBENCH (Step Through, Trace, PR Review)
+    ========================================================================= */
+    .split-2col {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 58% 42%;
+      overflow: hidden;
+    }
+
+    .pane-left {
+      overflow-y: auto;
+      padding: 14px 16px 32px;
+      background: var(--bg-app);
+      border-right: 1px solid var(--border);
+    }
+
+    .pane-right {
+      overflow-y: auto;
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Code Tree */
+    .tree-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .tree-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      border-bottom: 1px solid #f4f4f1;
+      border-left: 3px solid transparent;
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+
+    .tree-row:last-child { border-bottom: none; }
+    .tree-row:hover { background: #fafaf8; }
+    .tree-row.selected { background: var(--blue-bg); border-left-color: var(--blue); }
+    .tree-row.pr-edited { background: #fffdf5; }
+    .tree-row.pr-edited.selected { background: var(--amber-bg); border-left-color: var(--amber); }
+    .tree-row.dimmed { opacity: 0.45; }
+    .tree-row.not-taken { opacity: 0.58; background: #fafaf8; }
+
+    .tree-row.flag-fork {
+      background: var(--amber-bg);
+      border-left: 3px solid var(--amber);
+      border-top: 1px solid var(--amber-border);
+      border-bottom: 1px solid var(--amber-border);
+    }
+
+    .tree-main {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .tree-expr {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tree-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .file-ref {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .fold-pill {
+      margin: 4px 12px;
+      padding: 6px 10px;
+      background: var(--bg-subtle);
+      border: 1px dashed var(--border-strong);
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+    }
+    .fold-pill:hover { background: #e8e8e2; color: var(--text); }
+
+    /* Flag toggle switch */
+    .flag-toggle {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--amber);
+      background: #fff;
+      color: var(--amber);
+    }
+    .flag-toggle.off { border-color: var(--slate); color: var(--slate); }
+
+    /* Right Inspector Tabs */
+    .tabs-bar {
+      display: flex;
+      border-bottom: 1px solid var(--border);
+      background: #fafaf8;
+      padding: 0 12px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .tab-btn {
+      padding: 9px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      border-bottom: 2px solid transparent;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { color: var(--blue); border-bottom-color: var(--blue); font-weight: 600; }
+
+    .insp-body {
+      padding: 14px 16px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .info-card {
+      background: var(--bg-app);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 11px 12px;
+    }
+
+    .info-title {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
+    .data-table th, .data-table td {
+      padding: 5px 6px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    .data-table th { color: var(--text-muted); font-weight: 600; font-size: 10px; }
+    .data-table tr:last-child td { border-bottom: none; }
+
+    .diff-block {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow-x: auto;
+      background: #fff;
+      line-height: 1.6;
+    }
+    .dl { padding: 1px 10px; white-space: pre; }
+    .dl.add { background: var(--emerald-bg); color: #065f46; }
+    .dl.del { background: var(--red-bg); color: #991b1b; }
+    .dl.ctx { color: var(--text-secondary); }
+
+    /* Trace Hop Graph */
+    .hop-spine {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      position: relative;
+      padding-left: 20px;
+    }
+    .hop-spine::before {
+      content: '';
+      position: absolute;
+      left: 6px;
+      top: 12px;
+      bottom: 14px;
+      width: 1.5px;
+      background: var(--border-strong);
+    }
+    .hop-card {
+      position: relative;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 13px;
+    }
+    .hop-card.active-hop { border-color: var(--blue); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12); }
+    .hop-dot {
+      position: absolute;
+      left: -19px;
+      top: 15px;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--bg-card);
+      border: 2px solid var(--slate);
+    }
+    .hop-dot.blue { border-color: var(--blue); background: var(--blue-bg); }
+    .hop-dot.green { border-color: var(--emerald); background: var(--emerald-bg); }
+
+    .resolver-item {
+      margin-top: 8px;
+      padding: 8px 10px;
+      background: var(--bg-app);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .gql-pre {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.75;
+      background: #fcfcfa;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      overflow-x: auto;
+    }
+    .gql-dotted {
+      color: var(--blue);
+      font-weight: 600;
+      border-bottom: 1.5px dotted var(--blue);
+      cursor: pointer;
+      padding: 0 2px;
+      border-radius: 3px;
+    }
+    .gql-dotted:hover { background: var(--blue-bg); }
+
+    /* History Swimlane */
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .stat-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 13px;
+    }
+    .stat-num { font-size: 20px; font-weight: 700; line-height: 1.15; }
+    .stat-lbl { font-size: 11px; color: var(--text-secondary); margin-top: 3px; }
+
+    .swimlane-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+
+    /* Modals & Popovers */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(24, 24, 27, 0.35);
+      backdrop-filter: blur(2px);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 80px;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+
+    .modal-box {
+      width: 560px;
+      max-width: calc(100vw - 24px);
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.18);
+      overflow: hidden;
+    }
+
+    .popover {
+      position: fixed;
+      top: 56px;
+      right: 16px;
+      width: 340px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.14);
+      padding: 12px 14px;
+      z-index: 90;
+      display: none;
+    }
+    .popover.open { display: block; }
+
+    /* Toast */
+    .toast-host {
+      position: fixed;
+      bottom: 76px;
+      right: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 120;
+      pointer-events: none;
+    }
+    .toast {
+      background: #18181b;
+      color: #f4f4f5;
+      padding: 9px 13px;
+      border-radius: 7px;
+      font-size: 12px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+      max-width: 380px;
+      border-left: 3px solid var(--blue);
+    }
+    .toast.err { border-left-color: var(--red); }
+    .toast.ok { border-left-color: var(--emerald); }
+
+    /* Syntax colors */
+    .kw { color: #7c3aed; font-weight: 600; }
+    .fn { color: #2563eb; }
+    .str { color: #059669; }
+    .cm { color: #71717a; font-style: italic; }
+
+    @media (max-width: 1080px) {
+      .sidebar { width: 192px; }
+      .stage-workspace, .split-2col { grid-template-columns: 1fr; overflow-y: auto; }
+      .stage-left, .pane-left { border-right: none; border-bottom: 1px solid var(--border); overflow: visible; }
+      .stats-row { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- FIXED LEFT SIDEBAR -->
+    <aside class="sidebar">
+      <div>
+        <div class="sidebar-top">
+          <div class="brand">
+            <div class="brand-badge">RW</div>
+            <div>
+              <div class="brand-name">Rewind</div>
+              <div class="brand-sub">Execution Workbench</div>
+            </div>
+          </div>
+          <div class="repo-chip">
+            <span class="dot-green"></span>
+            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">sample-app · main@830e615</span>
+          </div>
+        </div>
+
+        <nav class="sidebar-nav">
+          <div class="nav-label">Investigate</div>
+          <button class="nav-btn" data-view="trace" onclick="switchView('trace')">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <span>Trace</span>
+            </span>
+            <span class="nav-pill">2 hops</span>
+          </button>
+
+          <div class="nav-label">Debug</div>
+          <button class="nav-btn" data-view="step" onclick="switchView('step')">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+              <span>Step through</span>
+            </span>
+            <span class="nav-pill nav-pill-blue">NEW</span>
+          </button>
+
+          <div class="nav-label">Verify</div>
+          <button class="nav-btn active" data-view="stage" onclick="switchView('stage')">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+              <span>Visual Stage</span>
+            </span>
+            <span class="nav-pill">5 steps</span>
+          </button>
+
+          <div class="nav-label">Docs &amp; Time</div>
+          <button class="nav-btn" data-view="history" onclick="switchView('history')">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+              <span>History &amp; Docs</span>
+            </span>
+            <span class="nav-pill">13</span>
+          </button>
+
+          <div class="nav-label">Review</div>
+          <button class="nav-btn" data-view="pr" onclick="switchView('pr')">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/></svg>
+              <span>PR Review #1234</span>
+            </span>
+            <span class="nav-pill nav-pill-amber">2</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="status-box">
+          <div class="status-row"><span class="status-k">Evidence</span><span class="status-v" style="color:var(--emerald);">Strict (Twin-Tested)</span></div>
+          <div class="status-row"><span class="status-k">PII Mask</span><span class="status-v">Default-Deny</span></div>
+          <div class="status-row"><span class="status-k">Stored PII</span><span class="status-v">0 bytes</span></div>
+          <div class="status-row"><span class="status-k">Adapter</span><span class="status-v">OTel · GraphQL Fed</span></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN COLUMN -->
+    <div class="main-col">
+      <!-- TOP UTILITY BAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="breadcrumb" id="topbar-crumb">Verify / Visual Stage /</span>
+          <button class="field-chip" onclick="openPalette()" title="Switch entry point (⌘K)">
+            <span class="truncate" id="active-field-chip">Account.eDeliveryPreferences</span>
+            <span class="kbd">⌘K</span>
+          </button>
+        </div>
+
+        <div class="topbar-right">
+          <div class="seg" role="group" aria-label="Execution Mode">
+            <button class="seg-btn active" data-mode="observed" onclick="setMode('observed')">Observed (Prod)</button>
+            <button class="seg-btn" data-mode="replay" onclick="setMode('replay')">Replay (Read-Only)</button>
+            <button class="seg-btn" data-mode="sandbox" onclick="setMode('sandbox')">Sandbox (Exact)</button>
+          </div>
+
+          <button class="btn" id="pii-btn" onclick="togglePiiPopover(event)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>PII: Masked</span>
+          </button>
+
+          <button class="btn btn-primary" onclick="shareLink()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+            <span>Share</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- MODE BANNER (Replay / Sandbox) -->
+      <div id="mode-banner" class="mode-banner">
+        <div id="mode-banner-text"></div>
+        <div id="mode-banner-actions"></div>
+      </div>
+
+      <!-- VIEWS HOST -->
+      <div class="views-host">
+
+        <!-- =================================================================
+             VIEW 1: VISUAL STAGE (DEFAULT ACTIVE)
+        ================================================================= -->
+        <section id="view-stage" class="view active">
+          <div class="subbar">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div class="subbar-title">
+                <span class="mono" style="font-size:13px;">Account.eDeliveryPreferences</span>
+                <span class="badge b-slate">5 steps</span>
+              </div>
+              <span class="subbar-meta">main@830e615 · Deterministic map</span>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div class="seg" role="group" aria-label="Stage Tab">
+                <button class="seg-btn" data-stagetab="arch" onclick="setStageTab('arch')">Architecture</button>
+                <button class="seg-btn active" data-stagetab="ui" onclick="setStageTab('ui')">UI verification</button>
+                <button class="seg-btn" data-stagetab="fsm" onclick="setStageTab('fsm')">State machine</button>
+              </div>
+              <select class="btn mono" id="scenario-select" style="padding:4px 8px; font-size:11px;" onchange="setScenario(this.value)">
+                <option value="happy">Happy Path (Flag ON)</option>
+                <option value="flag_off">Flag OFF (LEGACY)</option>
+                <option value="missing_customer">Missing CustomerId</option>
+                <option value="rejected">Profile Service Rejected</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="stage-workspace">
+            <!-- Left: Numbered Collapsible Code-Step Cards -->
+            <div class="stage-left" id="stage-cards-col"></div>
+
+            <!-- Right: High-Contrast Dark Stage -->
+            <div class="stage-right stage-scroll" id="stage-canvas-col"></div>
+          </div>
+
+          <!-- Bottom Anchor Scrubber Bar -->
+          <div class="scrubber-bar">
+            <button class="play-btn" id="btn-play" onclick="togglePlay()" title="Play / Pause walkthrough">
+              <svg id="play-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            </button>
+            <button class="scrub-nav-btn" onclick="stepScrub(-1)" title="Previous step (←)">‹</button>
+            <button class="scrub-nav-btn" onclick="stepScrub(1)" title="Next step (→)">›</button>
+
+            <div class="scrub-track-wrap">
+              <div class="scrub-track">
+                <div class="scrub-rail"></div>
+                <div class="scrub-fill" id="scrub-fill" style="width:0%;"></div>
+                <div class="scrub-dots" id="scrub-dots"></div>
+              </div>
+              <div class="scrub-caption" id="scrub-caption"></div>
+            </div>
+
+            <div class="scrub-counter" id="scrub-counter">1 / 5</div>
+          </div>
+        </section>
+
+        <!-- =================================================================
+             VIEW 2: STEP THROUGH (DEBUG)
+        ================================================================= -->
+        <section id="view-step" class="view">
+          <div class="subbar">
+            <div>
+              <div class="subbar-title">
+                <span>Step through <span class="mono" style="font-size:13px;">Account.eDeliveryPreferences</span></span>
+                <span class="badge b-emerald">Deploy window verified</span>
+              </div>
+              <div class="subbar-meta">svc-b · deployed 1ed78b0 verified in trace window [Oct 21 14:10 – Dec 3 15:00]</div>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <div class="seg">
+                <button class="seg-btn active" data-stepfilter="all" onclick="setStepFilter('all')">All</button>
+                <button class="seg-btn" data-stepfilter="evidenced" onclick="setStepFilter('evidenced')">Evidenced</button>
+                <button class="seg-btn" data-stepfilter="pr" onclick="setStepFilter('pr')">PR #1234</button>
+                <button class="seg-btn" data-stepfilter="canttell" onclick="setStepFilter('canttell')">Can't tell</button>
+              </div>
+              <button class="btn btn-sm" onclick="toggleAllFolds()">Fold / Expand</button>
+              <button class="btn btn-sm btn-primary" onclick="switchView('stage')">Open in Visual Stage</button>
+            </div>
+          </div>
+
+          <div class="split-2col">
+            <div class="pane-left">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-size:11px; color:var(--text-muted);">
+                <span class="mono">j / k step · Space fold service or toggle flag (Replay/Sandbox)</span>
+                <span class="mono" id="step-latency-pill">Trace total: 231ms</span>
+              </div>
+              <div class="tree-card" id="step-tree"></div>
+            </div>
+
+            <aside class="pane-right">
+              <div style="padding:10px 14px; border-bottom:1px solid var(--border); background:#fafaf8;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <span class="mono" style="font-weight:700; font-size:12px;" id="insp-title"></span>
+                  <span class="file-ref" id="insp-file"></span>
+                </div>
+                <div style="font-size:11px; color:var(--text-muted); margin-top:2px;" id="insp-sub"></div>
+              </div>
+              <div class="tabs-bar">
+                <button class="tab-btn active" data-insptab="evidence" onclick="setInspectorTab('evidence')">Evidence &amp; Data</button>
+                <button class="tab-btn" data-insptab="pr" onclick="setInspectorTab('pr')">PR &amp; Diff</button>
+                <button class="tab-btn" data-insptab="ai" onclick="setInspectorTab('ai')">AI Explain</button>
+              </div>
+              <div class="insp-body" id="insp-body"></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- =================================================================
+             VIEW 3: TRACE (INVESTIGATE)
+        ================================================================= -->
+        <section id="view-trace" class="view">
+          <div class="subbar">
+            <div>
+              <div class="subbar-title">
+                <span class="mono" style="font-size:13px;">Trace 4bf92f35...0e4736</span>
+                <span class="badge b-emerald">HTTP 200 · 231 ms</span>
+                <span class="badge b-slate">Sample data only</span>
+                <span class="badge b-slate">Masked</span>
+                <span class="badge b-blue">Map verified</span>
+              </div>
+              <div class="subbar-meta">query EDeliverySettings · servicing-web · prod · Dec 3, 2:02 PM</div>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:6px;">
+              <input id="trace-lookup-input" class="btn mono" style="width:230px; cursor:text; font-size:11px;" placeholder="Paste trace / corr ID / incident URL" />
+              <button class="btn btn-primary btn-sm" onclick="toast('Loaded trace 4bf92f35...0e4736 (identity fields stripped at ingest).', 'ok')">Lookup</button>
+            </div>
+          </div>
+
+          <div class="split-2col">
+            <div class="pane-left">
+              <div class="hop-spine" id="trace-hops">
+                <div class="hop-card" id="hop-caller">
+                  <span class="hop-dot"></span>
+                  <div style="display:flex; justify-content:space-between;">
+                    <div><span class="badge b-slate">CALLER</span> <strong style="margin-left:4px;">Servicing web</strong></div>
+                    <span class="file-ref">0 ms</span>
+                  </div>
+                  <div class="mono" style="font-size:11px; color:var(--text-secondary); margin-top:4px;">query EDeliverySettings · variables { loanNumber: [MASKED] }</div>
+                </div>
+
+                <div class="hop-card" id="hop-router">
+                  <span class="hop-dot"></span>
+                  <div style="display:flex; justify-content:space-between;">
+                    <div><span class="badge b-slate">GATEWAY</span> <strong style="margin-left:4px;">Cosmo Router</strong></div>
+                    <span class="file-ref">231 ms</span>
+                  </div>
+                  <div class="mono" style="font-size:11px; color:var(--text-secondary); margin-top:4px;">Query plan: 2 sequential fetches (Fetch 2 waits for Fetch 1)</div>
+                </div>
+
+                <div class="hop-card" id="hop-account">
+                  <span class="hop-dot blue"></span>
+                  <div style="display:flex; justify-content:space-between;">
+                    <div><span class="badge b-violet">FETCH 1</span> <strong style="margin-left:4px;">svc-a</strong> <span class="badge b-slate">2 resolvers</span></div>
+                    <span class="file-ref">46 ms</span>
+                  </div>
+                  <div class="resolver-item">
+                    <div>
+                      <div class="mono" style="font-weight:600; font-size:11.5px;">Query.accountByLoanNumber</div>
+                      <div style="font-size:11px; color:var(--text-muted);">25 branches · 5 clients · AccountResolver</div>
+                    </div>
+                    <div style="display:flex; gap:4px;">
+                      <button class="btn btn-sm btn-primary" onclick="jumpField('Query.accountByLoanNumber', 'step')">Step through</button>
+                      <button class="btn btn-sm" onclick="jumpField('Query.accountByLoanNumber', 'stage')">Visual Stage</button>
+                      <button class="btn btn-sm" onclick="jumpField('Query.accountByLoanNumber', 'history')">History</button>
+                    </div>
+                  </div>
+                  <div class="resolver-item">
+                    <div>
+                      <div class="mono" style="font-weight:600; font-size:11.5px;">Account.servicingSystem</div>
+                      <div style="font-size:11px; color:var(--text-muted);">2 branches · 0 clients · LoanManagementResolver</div>
+                    </div>
+                    <div style="display:flex; gap:4px;">
+                      <button class="btn btn-sm btn-primary" onclick="jumpField('Account.servicingSystem', 'step')">Step through</button>
+                      <button class="btn btn-sm" onclick="jumpField('Account.servicingSystem', 'stage')">Visual Stage</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="hop-card" id="hop-client">
+                  <span class="hop-dot blue"></span>
+                  <div style="display:flex; justify-content:space-between;">
+                    <div><span class="badge b-violet">FETCH 2</span> <strong style="margin-left:4px;">svc-b</strong> <span class="badge b-slate">1 resolver</span></div>
+                    <span class="file-ref">177 ms</span>
+                  </div>
+                  <div class="resolver-item" style="border-color:var(--blue-border); background:var(--blue-bg);">
+                    <div>
+                      <div class="mono" style="font-weight:600; font-size:11.5px;">Account.eDeliveryPreferences</div>
+                      <div style="font-size:11px; color:var(--text-secondary);">10 branches · 3 clients · PR #1234 touched</div>
+                    </div>
+                    <div style="display:flex; gap:4px;">
+                      <button class="btn btn-sm btn-primary" onclick="jumpField('Account.eDeliveryPreferences', 'step')">Step through</button>
+                      <button class="btn btn-sm" onclick="jumpField('Account.eDeliveryPreferences', 'stage')">Visual Stage</button>
+                      <button class="btn btn-sm" onclick="jumpField('Account.eDeliveryPreferences', 'history')">History</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="hop-card">
+                  <span class="hop-dot green"></span>
+                  <div style="display:flex; justify-content:space-between;">
+                    <div><span class="badge b-emerald">RESPONSE</span> <strong style="margin-left:4px;">HTTP 200 OK</strong></div>
+                    <span class="file-ref">231 ms</span>
+                  </div>
+                  <div style="font-size:11.5px; color:var(--text-secondary); margin-top:4px;">Response body omitted from trace storage. Use Replay (Read-Only) or HMAC Data Timeline in Step through.</div>
+                </div>
+              </div>
+            </div>
+
+            <aside class="pane-right">
+              <div class="insp-body">
+                <div class="info-card">
+                  <div class="info-title">
+                    <span>OPERATION (CLICK DOTTED FIELD)</span>
+                    <span class="badge b-blue">GraphQL Fed</span>
+                  </div>
+                  <pre class="gql-pre"><span class="kw">query</span> EDeliverySettings($loanNumber: String!) {
+  account: <span class="gql-dotted" onmouseenter="hlHop('hop-account',true)" onmouseleave="hlHop('hop-account',false)" onclick="jumpField('Query.accountByLoanNumber','step')">accountByLoanNumber</span>(loanNumber: $loanNumber) {
+    loanNumber
+    <span class="gql-dotted" onmouseenter="hlHop('hop-account',true)" onmouseleave="hlHop('hop-account',false)" onclick="jumpField('Account.servicingSystem','step')">servicingSystem</span> { code }
+    <span class="gql-dotted" onmouseenter="hlHop('hop-client',true)" onmouseleave="hlHop('hop-client',false)" onclick="jumpField('Account.eDeliveryPreferences','step')">eDeliveryPreferences</span> {
+      eDoc1098Status { code }
+      eDocAccountStatementStatus { code }
+    }
+  }
+}</pre>
+                </div>
+
+                <div class="info-card">
+                  <div class="info-title">
+                    <span>CORRELATED LOGS</span>
+                    <span class="badge b-slate">Identity fields stripped</span>
+                  </div>
+                  <table class="data-table">
+                    <thead><tr><th>Time</th><th>Lvl</th><th>Static Prefix</th></tr></thead>
+                    <tbody>
+                      <tr><td>14:02:11.04</td><td><span class="badge b-blue">INFO</span></td><td>Resolving e-delivery prefs</td></tr>
+                      <tr><td>14:02:11.09</td><td><span class="badge b-emerald">INFO</span></td><td>feature flag evaluated: true</td></tr>
+                      <tr><td>14:02:11.21</td><td><span class="badge b-blue">INFO</span></td><td>CustomerMaster HTTP 200 (114ms)</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- =================================================================
+             VIEW 4: HISTORY & DOCS (3-TIER SWIMLANE)
+        ================================================================= -->
+        <section id="view-history" class="view">
+          <div class="subbar">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div class="subbar-title">History of <span class="mono" style="font-size:13px;">Account.eDeliveryPreferences</span></div>
+              <span class="badge b-emerald">Living Doc · Zero drift (git-derived)</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <button class="btn btn-sm" onclick="toggleWeeklyDigest()">Weekly Digest</button>
+              <label style="font-size:11.5px; color:var(--text-secondary); display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+                <input type="checkbox" id="chk-outside" checked onchange="renderHistory()" />
+                Show merges outside path
+              </label>
+            </div>
+          </div>
+
+          <div style="flex:1; overflow-y:auto; padding:14px 16px 28px;">
+            <div id="digest-card" class="info-card" style="display:none; margin-bottom:12px; background:var(--blue-bg); border-color:var(--blue-border);">
+              <div class="info-title" style="color:var(--blue);">
+                <span>DETERMINISTIC WEEKLY DIGEST</span>
+                <span class="badge b-emerald">0 LLM tokens</span>
+              </div>
+              <div style="font-size:12.5px;">
+                <strong>Since Dec 1:</strong> 0 path-shape changes · <strong>1 logic edit</strong> (<span class="mono">PR #1234</span> — best-known CustomerId) · 3 merges touched files outside this path.
+              </div>
+            </div>
+
+            <div class="stats-row">
+              <div class="stat-card"><div class="stat-num">13</div><div class="stat-lbl">merges touched path since Apr 16</div></div>
+              <div class="stat-card"><div class="stat-num" style="color:var(--violet);">3</div><div class="stat-lbl">changed the shape of this path</div></div>
+              <div class="stat-card"><div class="stat-num" style="color:var(--amber);">2</div><div class="stat-lbl">edited logic inside it</div></div>
+              <div class="stat-card"><div class="stat-num" style="color:var(--slate);">7</div><div class="stat-lbl">touched files outside this path</div></div>
+            </div>
+
+            <div class="swimlane-card">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
+                <div class="mono" style="font-size:11px; color:var(--text-secondary);">
+                  COMPARE: <span class="badge b-slate">Oct 16 · ef72dce</span> → <span class="badge b-amber" id="hist-selected-chip">Oct 21 · 1ed78b0</span>
+                </div>
+                <div style="display:flex; gap:12px; font-size:11px; color:var(--text-secondary);">
+                  <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--violet);margin-right:4px;"></span>Changed path</span>
+                  <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--amber);margin-right:4px;"></span>Edited logic</span>
+                  <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#94a3b8;margin-right:4px;"></span>Outside path</span>
+                </div>
+              </div>
+              <div id="hist-swimlane-svg"></div>
+            </div>
+
+            <div class="split-2col" style="height:auto; overflow:visible; border:1px solid var(--border); border-radius:7px; background:var(--bg-card);">
+              <div style="padding:12px; border-right:1px solid var(--border);">
+                <div class="info-title">
+                  <span id="hist-path-heading">PATH AT OCT 21 · 1ed78b0</span>
+                  <span class="badge b-amber" id="hist-path-pill">Edited logic</span>
+                </div>
+                <div id="hist-tree-preview"></div>
+              </div>
+              <div style="padding:12px 14px;" id="hist-detail-col"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- =================================================================
+             VIEW 5: PR REVIEW #1234
+        ================================================================= -->
+        <section id="view-pr" class="view">
+          <div class="subbar">
+            <div>
+              <div class="subbar-title">
+                <span>PR #1234 · <span class="mono" style="font-size:12.5px;">fix(svc-b): select best-known CustomerId at e-delivery</span></span>
+              </div>
+              <div class="subbar-meta">main (ef72dce) → head (1ed78b0) · +12 / -6 logic lines · 0 path-shape changes · 2 test/doc files collapsed</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <div class="seg">
+                <button class="seg-btn active" data-prfilter="dim" onclick="setPrFilter('dim')">Dim untouched</button>
+                <button class="seg-btn" data-prfilter="changed" onclick="setPrFilter('changed')">Changed only</button>
+              </div>
+              <label style="font-size:11.5px; color:var(--text-secondary); display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+                <input type="checkbox" id="chk-collapse-noise" checked onchange="renderPrView()" />
+                Collapse tests &amp; docs
+              </label>
+            </div>
+          </div>
+
+          <!-- CI Ghost-Diff Strip -->
+          <div style="padding:8px 16px; background:#fafaf8; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+            <div style="font-size:12px;">
+              <strong>CI Ghost-Diff:</strong> 50 recorded read traces replayed (mocked egress) ·
+              <span class="badge b-emerald">48 unchanged path</span>
+              <span class="badge b-amber">2 path/output shifted</span>
+              <span style="color:var(--text-muted); font-size:11px;">(volatile timestamps &amp; UUIDs ignored)</span>
+            </div>
+            <button class="btn btn-sm" onclick="toggleGhostDiff()">Inspect 2 shifted traces</button>
+          </div>
+          <div id="ghost-diff-drawer" style="display:none; padding:10px 16px; background:var(--amber-bg); border-bottom:1px solid var(--amber-border); font-family:var(--font-mono); font-size:11px;">
+            <div>• <strong>Trace #tr_a91d:</strong> <span class="badge b-amber">customerId HMAC shifted</span> (old: stale first entry → new: isPreferredForBilling entry). Resolved downstream Profile Service 404!</div>
+            <div style="margin-top:4px;">• <strong>Trace #tr_b402:</strong> <span class="badge b-amber">customerId HMAC shifted</span> (old: unlinked → new: active flagged account). Zero unintended branch flips.</div>
+          </div>
+
+          <div class="split-2col">
+            <div class="pane-left">
+              <div class="tree-card" id="pr-tree"></div>
+              <div id="pr-noise-pill"></div>
+            </div>
+
+            <aside class="pane-right">
+              <div class="insp-body">
+                <div>
+                  <div class="info-title">
+                    <span>AGENT DECISION LOG</span>
+                    <span class="badge b-slate">2 entries</span>
+                  </div>
+                  <div id="pr-decisions" style="display:flex; flex-direction:column; gap:10px;"></div>
+                </div>
+
+                <div class="info-card">
+                  <div class="info-title">
+                    <span>SAFETY PROPERTIES VERIFICATION</span>
+                    <span class="badge b-amber">2 Verified · 1 Needs Review</span>
+                  </div>
+                  <div style="display:flex; flex-direction:column; gap:8px; font-size:12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                      <span><span class="badge b-emerald">✓</span> Throws UpstreamError on rejection</span>
+                      <button class="link-btn" onclick="openStateMachineStep(4)">State Machine →</button>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                      <span><span class="badge b-emerald">✓</span> Never returns unflagged stale CustomerId</span>
+                      <button class="link-btn" onclick="openStateMachineStep(3)">State Machine →</button>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                      <span><span class="badge b-amber">⚠</span> Optional logger never swallows errors</span>
+                      <button class="link-btn" onclick="openStateMachineStep(3)">Review →</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- PII POLICY POPOVER -->
+  <div id="pii-popover" class="popover">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <strong style="font-size:12.5px;">Default-Deny PII Policy</strong>
+      <button class="btn btn-sm" onclick="closePiiPopover()">✕</button>
+    </div>
+    <div class="mono" style="font-size:11px; background:var(--bg-app); border:1px solid var(--border); border-radius:6px; padding:8px; margin-bottom:8px;">
+      { key: "customerId", state: "present", display: "[MASKED]" }<br/>
+      { key: "loanNumber", state: "present", display: "•••• 4821" }<br/>
+      HMAC Session Key: <span style="color:var(--emerald);">ephem_9c4a (memory only)</span>
+    </div>
+    <div style="font-size:11.5px; color:var(--text-secondary); margin-bottom:10px;">
+      Captured payloads are masked at the server boundary and never stored in logs or spans.
+    </div>
+    <button class="btn btn-danger-ghost" style="width:100%; justify-content:center;" onclick="toast('Refused in Step-Through: revealed payloads cannot enter Step-Through or shared links — use session HMAC fingerprints or Sandbox mock data.', 'err'); closePiiPopover();">
+      Request Reveal
+    </button>
+  </div>
+
+  <!-- ⌘K FIELD SWITCHER MODAL -->
+  <div id="palette-modal" class="modal-backdrop" onclick="if(event.target===this) closePalette()">
+    <div class="modal-box">
+      <div style="display:flex; align-items:center; gap:8px; padding:11px 14px; border-bottom:1px solid var(--border);">
+        <span class="mono" style="color:var(--text-muted); font-size:12px;">⌘K</span>
+        <input id="palette-input" style="flex:1; border:none; outline:none; font-size:13px;" placeholder="Switch entry point, resolver, or mutation..." oninput="renderPalette()" />
+        <span class="kbd">ESC</span>
+      </div>
+      <div id="palette-list" style="max-height:360px; overflow-y:auto; padding:6px;"></div>
+    </div>
+  </div>
+
+  <!-- TOAST HOST -->
+  <div id="toast-host" class="toast-host"></div>
+
+  <script>
+    // =========================================================================
+    // STATE
+    // =========================================================================
+    const state = {
+      view: 'stage',            // 'stage' | 'step' | 'trace' | 'history' | 'pr'
+      mode: 'observed',         // 'observed' | 'replay' | 'sandbox'
+      activeField: 'Account.eDeliveryPreferences',
+      stageTab: 'ui',           // 'arch' | 'ui' | 'fsm'
+      stageStep: 1,             // 1..5
+      scenario: 'happy',        // 'happy' | 'flag_off' | 'missing_customer' | 'rejected'
+      playing: false,
+      playTimer: null,
+      flagOn: true,
+      stepFilter: 'all',        // 'all' | 'evidenced' | 'pr' | 'canttell'
+      selectedTreeId: 's-extract',
+      inspTab: 'evidence',      // 'evidence' | 'pr' | 'ai'
+      foldedServices: new Set(['s-svc-determine']),
+      breakpoints: new Set(['s-extract']),
+      aiCache: new Map(),
+      aiLoadingId: null,
+      selectedHistSha: '1ed78b0',
+      prFilter: 'dim',          // 'dim' | 'changed'
+      decisionStatus: { d2: 'pending' },
+      paletteIdx: 0
+    };
+
+    // =========================================================================
+    // VISUAL STAGE STEPS DATA
+    // =========================================================================
+    const STAGE_STEPS = [
+      {
+        num: 1,
+        title: 'Input Guard & Entry',
+        file: 'account.resolver.ts:27-35',
+        tag: 'Resolver',
+        tagClass: 'b-blue',
+        evidence: 'Evidenced',
+        evClass: 'b-emerald',
+        stepId: 's-resolver',
+        lines: [
+          { n: 27, t: '<span class="kw">async</span> <span class="fn">eDeliveryPreferences</span>(account) {' },
+          { n: 28, t: '  <span class="kw">if</span> (!account.loanNumber) {', hl: 'hl-blue' },
+          { n: 29, t: '    logger.warn(<span class="str">"No loan number available"</span>);' },
+          { n: 30, t: '    <span class="kw">return null</span>;' },
+          { n: 31, t: '  }' },
+          { n: 34, t: '  <span class="kw">return</span> <span class="kw">this</span>.billing.getEDeliveryPreferences(account);', hl: 'hl-emerald' },
+          { n: 35, t: '}' }
+        ],
+        caption: {
+          happy: 'Resolver confirms loanNumber is present (•••• 4821) and delegates to EDeliveryService.',
+          flag_off: 'Resolver confirms loanNumber is present and enters EDeliveryService.',
+          missing_customer: 'Resolver confirms loanNumber is present and enters EDeliveryService.',
+          rejected: 'Resolver confirms loanNumber is present and enters EDeliveryService.'
+        },
+        safety: {
+          text: 'Resolver must never call downstream billing services when account.loanNumber is empty or null.',
+          badge: '✓ Twin-Tested · Evidenced',
+          badgeClass: 'b-emerald'
+        }
+      },
+      {
+        num: 2,
+        title: 'Servicing & Feature Flag',
+        file: 'e-delivery.service.ts:61-86',
+        tag: 'Flag',
+        tagClass: 'b-amber',
+        evidence: 'Evidenced',
+        evClass: 'b-emerald',
+        stepId: 's-flag',
+        lines: [
+          { n: 69, t: '  <span class="kw">const</span> code = <span class="kw">await this</span>.determineServicingSystem(account);' },
+          { n: 78, t: '  <span class="kw">const</span> enabled = <span class="kw">await this</span>.flags.isfeatureFlagEnabled(ctx);', hl: 'hl-amber' },
+          { n: 81, t: '  <span class="kw">if</span> (isLegacyLoan(code) && !enabled) {', hl: 'hl-amber' },
+          { n: 83, t: '    logger.warn(<span class="str">"feature flag disabled for LEGACY loan"</span>);' },
+          { n: 85, t: '    <span class="kw">return null</span>;' },
+          { n: 86, t: '  }' }
+        ],
+        caption: {
+          happy: 'FeatureFlagService.isfeatureFlagEnabled evaluated ON — continuing to Profile Service V2 path.',
+          flag_off: 'FeatureFlagService.isfeatureFlagEnabled evaluated OFF on LEGACY loan — exiting early with null fallback (49ms).',
+          missing_customer: 'feature flag is ON — continuing to CustomerId resolution.',
+          rejected: 'feature flag is ON — continuing to CustomerId resolution.'
+        },
+        safety: {
+          text: 'When isLegacyLoan(code) is true and feature flag is OFF, service must return null without calling Profile Service.',
+          badge: '✓ Twin-Tested · Evidenced',
+          badgeClass: 'b-emerald'
+        }
+      },
+      {
+        num: 3,
+        title: 'Best-Known CustomerId',
+        file: 'e-delivery.service.ts:198-204',
+        tag: 'PR #1234 · +6/-2',
+        tagClass: 'b-amber',
+        evidence: 'Evidenced',
+        evClass: 'b-emerald',
+        stepId: 's-extract',
+        lines: [
+          { n: 198, t: '  <span class="cm">// PR #1234: replace bare .find() with flagged lookup</span>' },
+          { n: 199, t: '  <span class="kw">const</span> entry = <span class="fn">extractCustomerIdFromPerson</span>(person, acctId);', hl: 'hl-amber' },
+          { n: 201, t: '  <span class="kw">const</span> customerId = entry ? Number(entry.value) : <span class="kw">null</span>;', hl: 'hl-blue' },
+          { n: 203, t: '  <span class="kw">if</span> (!customerId) <span class="kw">return</span> { fallback: <span class="str">"UNLINKED"</span> };' },
+          { n: 204, t: '  <span class="kw">return</span> customerId;' }
+        ],
+        caption: {
+          happy: 'PR #1234 helper selects the isPreferredForType CustomerId instead of a stale first array entry.',
+          flag_off: 'Skipped on LEGACY Flag-OFF early exit.',
+          missing_customer: 'No flagged CustomerId found on person record — returning unlinked fallback state safely.',
+          rejected: 'Best-known CustomerId resolved successfully (HMAC mutated between hop 2 & 3).'
+        },
+        safety: {
+          text: 'Optional logger parameter added in PR #1234 must not silently swallow missing-identifier errors.',
+          badge: '⚠ Needs Human Review · Agent Choice',
+          badgeClass: 'b-amber'
+        }
+      },
+      {
+        num: 4,
+        title: 'Profile Service & ProfileApi',
+        file: 'e-delivery.service.ts:132-167',
+        tag: 'I/O · 114ms',
+        tagClass: 'b-violet',
+        evidence: 'Evidenced',
+        evClass: 'b-emerald',
+        stepId: 's-cm-call',
+        lines: [
+          { n: 132, t: '  <span class="kw">const</span> [customersSettled, personSettled] = <span class="kw">await</span> Promise.allSettled([' },
+          { n: 133, t: '    <span class="kw">this</span>.customerMaster.getByLoan(loanNumber),' },
+          { n: 134, t: '    <span class="kw">this</span>.profileApi.findPersonByCustomerId(customerId)' },
+          { n: 135, t: '  ]);' },
+          { n: 161, t: '  <span class="kw">if</span> (customersSettled.status === <span class="str">"rejected"</span>) {', hl: 'hl-red' },
+          { n: 167, t: '    <span class="kw">throw new</span> UpstreamError(<span class="str">"Profile Service unavailable"</span>);', hl: 'hl-red' },
+          { n: 168, t: '  }' }
+        ],
+        caption: {
+          happy: 'Parallel CustomerMaster (114ms) and ProfileApi calls both fulfilled with HTTP 200.',
+          flag_off: 'Skipped — external HTTP calls avoided when feature flag is OFF.',
+          missing_customer: 'ProfileApi returned unlinked state; Profile Service check skipped.',
+          rejected: 'customersSettled.status === "rejected" — throwing typed UpstreamError instead of stale settings!'
+        },
+        safety: {
+          text: 'If customersSettled.status === "rejected", the resolver must throw UpstreamError and never return stale unflagged settings.',
+          badge: '✓ Twin-Tested · Evidenced',
+          badgeClass: 'b-emerald'
+        }
+      },
+      {
+        num: 5,
+        title: 'Map GraphQL Response',
+        file: 'e-delivery.service.ts:178-190',
+        tag: 'Egress',
+        tagClass: 'b-emerald',
+        evidence: 'Evidenced',
+        evClass: 'b-emerald',
+        stepId: 's-return',
+        lines: [
+          { n: 178, t: '  <span class="kw">return</span> {', hl: 'hl-emerald' },
+          { n: 180, t: '    eDoc1098Status: <span class="fn">mapStatus</span>(data.tax1098),' },
+          { n: 182, t: '    eDocAccountStatementStatus: <span class="fn">mapStatus</span>(data.stmt),' },
+          { n: 189, t: '  };' },
+          { n: 190, t: '}' }
+        ],
+        caption: {
+          happy: 'Mapped 1098 Tax Form (eDoc ON) and Monthly Statement (eDoc ON) in 231ms total.',
+          flag_off: 'UI renders amber notice: eDoc unavailable while feature flag is OFF.',
+          missing_customer: 'UI renders unlinked fallback card prompting account verification.',
+          rejected: 'Gateway returns typed UpstreamError banner with retry button.'
+        },
+        safety: {
+          text: 'Returned preference DTO must contain masked/enum codes only — zero raw PII fields serialized.',
+          badge: '✓ Twin-Tested · Evidenced',
+          badgeClass: 'b-emerald'
+        }
+      }
+    ];
+
+    // =========================================================================
+    // STEP THROUGH TREE NODES
+    // =========================================================================
+    const TREE_NODES = [
+      { id: 's-resolver', indent: 0, kind: 'RESOLVER', cls: 'b-blue', expr: 'eDeliveryPreferences', file: 'account.resolver.ts:27', ev: 'Evidenced', pr: false,
+        rule: 'Uniquely matched subgraph entry span svc-b (177ms) inside verified deploy window.',
+        ai: 'GraphQL federation resolver entry point for Account.eDeliveryPreferences. Guards loanNumber before calling IDeliveryService.' },
+      { id: 's-if-loan', indent: 1, kind: 'IF', cls: 'b-amber', expr: '!account.loanNumber', file: 'account.resolver.ts:28', ev: 'Evidenced', pr: false,
+        flip: 'Flipped when account.loanNumber is empty or null → logs WARN and returns null.',
+        rule: 'Absence of WARN log prefix "No loan number available" confirms condition evaluated False.' },
+      { id: 's-call-svc', indent: 1, kind: 'CALL', cls: 'b-violet', expr: "EDeliveryService.getEDeliveryPreferences via 'IDeliveryService'", file: 'account.resolver.ts:34', ev: 'Evidenced', pr: false,
+        rule: 'DI token IDeliveryService deterministically resolved at commit 1ed78b0.' },
+      { id: 's-svc-determine', indent: 1, kind: 'SERVICE', cls: 'b-violet', expr: 'determineServicingSystem', file: 'e-delivery.service.ts:69', ev: 'Evidenced', collapsible: true,
+        pseudo: '▸ Map servicingSystem.code → check LEGACY/MSP → throw if unrecognized · 6 lines',
+        children: ['s-det-err'],
+        rule: 'Zero error logs with static prefix "Failed to determine servicing system" matched trace ID.' },
+      { id: 's-det-err', indent: 2, parent: 's-svc-determine', notTaken: true, kind: 'THROW', cls: 'b-red', expr: 'LOG ERROR "Failed to determine servicing system" → THROW error', file: 'e-delivery.service.ts:74', ev: 'Evidenced',
+        flip: 'Flipped when servicingSystem.code is missing or unmapped.', rule: 'Arm not taken.' },
+      { id: 's-flag', indent: 1, kind: 'FLAG', cls: 'b-amber', expr: 'FeatureFlagService.isfeatureFlagEnabled', file: 'e-delivery.service.ts:78', ev: 'Evidenced',
+        rule: 'Literal flag key "feature_flag_enabled" captured inline in response extensions.' },
+      // Flag ON Branch
+      { id: 's-svc-v2', indent: 2, branch: 'on', kind: 'SERVICE', cls: 'b-violet', expr: 'getEDeliveryPreferencesLegacy', file: 'e-delivery.service.ts:124', ev: 'Evidenced', pr: true, collapsible: true,
+        pseudo: '▸ Resolve best-known CustomerId → fetch Profile Service & ProfileApi → throw UpstreamError if rejected · 8 lines',
+        children: ['s-extract', 's-cm-call', 's-if-rej', 's-throw-up'],
+        rule: 'Matched via CustomerMaster HTTP hop (114ms) and commit 1ed78b0 deploy record.' },
+      { id: 's-extract', indent: 3, branch: 'on', parent: 's-svc-v2', kind: 'CALL', cls: 'b-blue', expr: 'extractCustomerIdFromPerson(person, accountId)', file: 'e-delivery.service.ts:199', ev: 'Evidenced', pr: true,
+        rule: 'PR #1234 shared helper replaced bare .find(). Ephemeral HMAC fingerprint mutated between hop 2 and hop 3.',
+        ai: 'Selects the CustomerId flagged isPreferredForType rather than the stale first entry, preventing downstream Profile Service 404 failures.' },
+      { id: 's-cm-call', indent: 3, branch: 'on', parent: 's-svc-v2', kind: 'CALL', cls: 'b-violet', expr: 'CustomerMasterAPI.getCustomersByLoanNumber', file: 'e-delivery.service.ts:133', ev: 'Evidenced',
+        rule: 'Uniquely matched OTel client span HTTP 200 (114ms).' },
+      { id: 's-if-rej', indent: 3, branch: 'on', parent: 's-svc-v2', kind: 'IF', cls: 'b-amber', expr: "customersSettled.status === 'rejected'", file: 'e-delivery.service.ts:161', ev: "Can't tell",
+        flip: 'Flipped when Profile Service returns 5xx or times out → throws UpstreamError.',
+        rule: "Can't tell: partial capture on retry hop prevents proving whether a transient failure occurred before HTTP 200." },
+      { id: 's-throw-up', indent: 4, branch: 'on', parent: 's-svc-v2', notTaken: true, kind: 'THROW', cls: 'b-red', expr: 'THROW UpstreamError("Unable to retrieve e-delivery preferences")', file: 'e-delivery.service.ts:167', ev: 'Evidenced',
+        flip: 'Flipped when customersSettled.status === "rejected".', rule: 'Arm not taken; final response HTTP 200.' },
+      // Flag OFF Branch
+      { id: 's-legacy-warn', indent: 2, branch: 'off', kind: 'LOG WARN', cls: 'b-amber', expr: '"feature flag disabled — cannot get e-delivery for LEGACY loan"', file: 'e-delivery.service.ts:83', ev: 'Inferred',
+        rule: 'Early return path skipping Profile Service (total latency drops 231ms → 49ms).' },
+      { id: 's-return', indent: 1, kind: 'RETURN', cls: 'b-emerald', expr: 'return { eDoc1098Status, eDocAccountStatementStatus }', file: 'e-delivery.service.ts:178', ev: 'Evidenced',
+        rule: 'Final serialized GraphQL DTO verified against response extensions.' }
+    ];
+
+    // =========================================================================
+    // HISTORY COMMITS
+    // =========================================================================
+    const HIST_COMMITS = [
+      { sha: '0f12d99', date: 'Apr 16', pr: '#1101', lane: 'changed', x: 10, label: 'Moved from svc-a', title: 'feat(svc-b): move eDeliveryPreferences from svc-a', why: 'Isolates client-facing billing preferences into svc-b subgraph.', diff: ['+ @ResolveField(() => EDeliveryPreferences)', '+ async eDeliveryPreferences(account) { ... }'], target: 's-resolver' },
+      { sha: '3c88a10', date: 'Jun 17', pr: '#1103', lane: 'edited', x: 30, label: 'Error logs pass err', title: 'fix(observability): pass structured err object to billing logs', why: 'Template-string interpolation was stripping stack traces from Splunk/Loki.', diff: ['- logger.error(`Failed: ${err}`);', '+ logger.error({ err }, "Failed to determine servicing system");'], target: 's-svc-determine' },
+      { sha: '7b21e88', date: 'Jul 30', pr: '#1104', lane: 'changed', x: 48, label: 'Throws → UpstreamError', title: 'refactor(svc-b): wrap rejections in typed UpstreamError', why: 'Replaces generic 500s with typed retryable UpstreamErrors.', diff: ['- throw customersSettled.reason;', '+ throw new UpstreamError("Unable to retrieve e-delivery preferences");'], target: 's-throw-up' },
+      { sha: '9d10b44', date: 'Aug 13', pr: '#1105', lane: 'changed', x: 60, label: 'Missing CustomerId → null', title: 'fix(svc-b): return null cleanly when CustomerId is missing', why: 'Avoids on-call noise for newly boarded loans without CustomerId.', diff: ['+ if (!customerId) return null;'], target: 's-extract' },
+      { sha: '4a91c02', date: 'Oct 2',  pr: '#1107', lane: 'changed', x: 72, label: 'ERP call removed', title: 'chore(svc-b): remove legacy ERP call for MSP loans', why: 'Retired ERP endpoint; shaved 42ms off p95 latency.', diff: ['- await this.erpClient.fetchLegacy(loanNumber);'], target: 's-cm-call' },
+      { sha: '1ed78b0', date: 'Oct 21', pr: '#1234', lane: 'edited', x: 84, label: 'Best-known CustomerId', title: 'fix(svc-b): select best-known CustomerId at e-delivery', why: 'Four call sites used bare ExternalIds.find() which returned a stale first record owning no active account. Replaced with extractCustomerIdFromPerson.', diff: ['- const id = ids.find(x => x.type === "CustomerId");', '+ const id = extractCustomerIdFromPerson(person, accountId);'], target: 's-extract' },
+      { sha: 'out-1', date: 'May 10', pr: '#1102', lane: 'outside', x: 20, label: 'README', title: 'docs(svc-b): update local env instructions', why: 'Docs only — code map hash unchanged.', diff: ['  No changes inside this path.'], target: 's-resolver' },
+      { sha: 'out-2', date: 'Sep 11', pr: '#1106', lane: 'outside', x: 66, label: 'Unit fixture', title: 'test(svc-b): add mock fixture', why: 'Test file only — production AST unchanged.', diff: ['  No changes inside this path.'], target: 's-resolver' },
+      { sha: 'out-3', date: 'Oct 16', pr: '#1108', lane: 'outside', x: 78, label: 'Dead export', title: 'chore(svc-b): drop unused CSV helper', why: 'Outside getEDeliveryPreferences call graph.', diff: ['  No changes inside this path.'], target: 's-resolver' }
+    ];
+
+    // =========================================================================
+    // ⌘K PALETTE DATA
+    // =========================================================================
+    const PALETTE_FIELDS = [
+      { name: 'Account.eDeliveryPreferences', svc: 'svc-b', branches: '10 br', clients: '3 clients', status: 'full', changed: 'Oct 21' },
+      { name: 'Query.accountByLoanNumber', svc: 'svc-a', branches: '25 br', clients: '5 clients', status: 'full', changed: 'Aug 19' },
+      { name: 'Account.servicingSystem', svc: 'svc-a', branches: '2 br', clients: '0 clients', status: 'full', changed: 'Sep 25' },
+      { name: 'Mutation.updateEDelivery', svc: 'svc-b', branches: '14 br', clients: '4 clients', status: 'full', changed: 'Oct 14' },
+      { name: 'MessageCenter.thread', svc: 'svc-c', branches: '22 br', clients: '5 clients', status: 'partial', changed: 'Jul 07' },
+      { name: 'Client.eDeliveryPreferences', svc: 'svc-b', branches: '9 br', clients: '3 clients', status: 'full', changed: 'Apr 16' }
+    ];
+
+    // =========================================================================
+    // CORE ACTIONS
+    // =========================================================================
+    function switchView(v) {
+      state.view = v;
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+      document.querySelectorAll('.view').forEach(el => el.classList.toggle('active', el.id === `view-${v}`));
+      const crumbs = {
+        trace: 'Investigate / Trace /',
+        step: 'Debug / Step through /',
+        stage: 'Verify / Visual Stage /',
+        history: 'Docs & Time / History /',
+        pr: 'Review / PR #1234 /'
+      };
+      document.getElementById('topbar-crumb').textContent = crumbs[v] || '';
+      if (v === 'stage') renderStage();
+      if (v === 'step') renderStepTree();
+      if (v === 'history') renderHistory();
+      if (v === 'pr') renderPrView();
+    }
+
+    function setMode(m) {
+      state.mode = m;
+      document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === m));
+      const banner = document.getElementById('mode-banner');
+      const text = document.getElementById('mode-banner-text');
+      const actions = document.getElementById('mode-banner-actions');
+
+      if (m === 'observed') {
+        banner.className = 'mode-banner';
+        state.flagOn = true;
+      } else if (m === 'replay') {
+        banner.className = 'mode-banner show replay';
+        text.innerHTML = '<strong>Replay (Read-Only)</strong> · <span class="mono">X-Replay-Mode: dry-run</span> · Feature Flag toggling unlocked. External egress stubbed.';
+        actions.innerHTML = `<button class="btn btn-sm btn-danger-ghost" onclick="toast('403 Blocked: Mutations are never replayed server-side.', 'err')">Try Mutation</button>`;
+      } else {
+        banner.className = 'mode-banner show sandbox';
+        text.innerHTML = '<strong>Sandbox (Exact)</strong> · Local mock stack profiler active · Feature Flag toggling &amp; row breakpoints enabled.';
+        actions.innerHTML = `<span class="badge b-blue">${state.breakpoints.size} breakpoint(s) set</span>`;
+      }
+      renderStepTree();
+    }
+
+    function jumpField(name, view) {
+      state.activeField = name;
+      document.getElementById('active-field-chip').textContent = name;
+      switchView(view);
+    }
+
+    function openStepInDebug(stepId) {
+      state.selectedTreeId = stepId;
+      state.foldedServices.delete('s-svc-v2');
+      state.foldedServices.delete('s-svc-determine');
+      switchView('step');
+    }
+
+    function openStateMachineStep(num) {
+      state.stageTab = 'fsm';
+      state.stageStep = num;
+      switchView('stage');
+    }
+
+    // =========================================================================
+    // VISUAL STAGE RENDERING
+    // =========================================================================
+    function setStageTab(t) {
+      state.stageTab = t;
+      document.querySelectorAll('[data-stagetab]').forEach(b => b.classList.toggle('active', b.dataset.stagetab === t));
+      renderStage();
+    }
+
+    function setScenario(s) {
+      state.scenario = s;
+      document.getElementById('scenario-select').value = s;
+      renderStage();
+    }
+
+    function goStageStep(n) {
+      state.stageStep = Math.max(1, Math.min(5, n));
+      renderStage();
+    }
+
+    function stepScrub(delta) {
+      let next = state.stageStep + delta;
+      if (next > 5) next = 1;
+      if (next < 1) next = 5;
+      goStageStep(next);
+    }
+
+    function togglePlay() {
+      state.playing = !state.playing;
+      const icon = document.getElementById('play-icon');
+      if (state.playing) {
+        icon.innerHTML = '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
+        state.playTimer = setInterval(() => stepScrub(1), 2200);
+      } else {
+        icon.innerHTML = '<path d="M8 5v14l11-7z"/>';
+        clearInterval(state.playTimer);
+        state.playTimer = null;
+      }
+    }
+
+    function renderStage() {
+      document.querySelectorAll('[data-stagetab]').forEach(b => b.classList.toggle('active', b.dataset.stagetab === state.stageTab));
+
+      // Left cards
+      const col = document.getElementById('stage-cards-col');
+      col.innerHTML = STAGE_STEPS.map(st => {
+        const isActive = st.num === state.stageStep;
+        const isErr = isActive && state.scenario === 'rejected' && st.num === 4;
+        return `
+          <div class="step-card ${isActive ? (isErr ? 'error-active expanded' : 'active expanded') : ''}">
+            <div class="step-card-head" onclick="goStageStep(${st.num})">
+              <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+                <span class="step-num">${st.num}</span>
+                <div style="min-width:0;">
+                  <div class="step-title">${st.title}</div>
+                  <div class="step-file">${st.file}</div>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                <span class="badge ${st.tagClass}">${st.tag}</span>
+                <span class="badge ${st.evClass}">${st.evidence}</span>
+              </div>
+            </div>
+            <div class="step-card-body">
+              <div class="code-lines">
+                ${st.lines.map(l => `<div class="code-line ${l.hl || ''}"><span class="ln">${l.n}</span><span>${l.t}</span></div>`).join('')}
+              </div>
+              <div class="step-card-foot">
+                <span>Deterministic AST node · verified on main@830e615</span>
+                <button class="link-btn" onclick="openStepInDebug('${st.stepId}')">Inspect in Step through →</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // Scrubber
+      const activeObj = STAGE_STEPS[state.stageStep - 1];
+      document.getElementById('scrub-fill').style.width = `${((state.stageStep - 1) / 4) * 100}%`;
+      document.getElementById('scrub-dots').innerHTML = STAGE_STEPS.map(s =>
+        `<button class="scrub-dot ${s.num < state.stageStep ? 'done' : ''} ${s.num === state.stageStep ? 'active' : ''}" onclick="goStageStep(${s.num})" title="Step ${s.num}: ${s.title}"></button>`
+      ).join('');
+      document.getElementById('scrub-caption').textContent = activeObj.caption[state.scenario];
+      document.getElementById('scrub-counter').textContent = `${state.stageStep} / 5`;
+
+      // Right dark stage canvas
+      const right = document.getElementById('stage-canvas-col');
+      if (state.stageTab === 'arch') {
+        right.innerHTML = renderArchStage(activeObj);
+      } else if (state.stageTab === 'ui') {
+        right.innerHTML = renderUiStage(activeObj);
+      } else {
+        right.innerHTML = renderFsmStage(activeObj);
+      }
+    }
+
+    function renderArchStage(st) {
+      const s = state.stageStep;
+      const err = state.scenario === 'rejected' && s >= 4;
+      const flagOff = state.scenario === 'flag_off';
+      const nFill = (active, isErr) => isErr ? '#3f151b' : (active ? '#172554' : '#131a25');
+      const nStroke = (active, isErr) => isErr ? '#ef4444' : (active ? '#3b82f6' : '#334155');
+      return `
+        <div class="stage-canvas-head">
+          <span class="stage-pill-dark">ARCHITECTURE · LIVE CODE-LINKED GRAPH</span>
+          <span class="stage-pill-dark">${flagOff ? 'Total: 49ms (Flag OFF)' : 'Total: 231ms (Flag ON)'}</span>
+        </div>
+        <div class="stage-svg-wrap">
+          <svg viewBox="0 0 640 320" width="100%" height="100%">
+            <defs>
+              <marker id="arrB" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#3b82f6"/></marker>
+              <marker id="arrG" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#475569"/></marker>
+              <marker id="arrR" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#ef4444"/></marker>
+            </defs>
+            <!-- Edges -->
+            <line x1="130" y1="68" x2="225" y2="68" stroke="${s===1?'#3b82f6':'#475569'}" stroke-width="2" class="${s===1?'edge-active':''}" marker-end="url(#${s===1?'arrB':'arrG'})"/>
+            <line x1="355" y1="68" x2="455" y2="68" stroke="${s===1?'#3b82f6':'#475569'}" stroke-width="2" class="${s===1?'edge-active':''}" marker-end="url(#${s===1?'arrB':'arrG'})"/>
+            <line x1="290" y1="98" x2="290" y2="152" stroke="${s>=2?'#3b82f6':'#475569'}" stroke-width="2" class="${s===2?'edge-active':''}" marker-end="url(#${s>=2?'arrB':'arrG'})"/>
+            <text x="300" y="130" fill="#94a3b8" font-size="10" font-family="JetBrains Mono">via IDeliveryService</text>
+
+            <!-- Downstream edges -->
+            <line x1="230" y1="204" x2="105" y2="246" stroke="${s===2?'#f59e0b':'#475569'}" stroke-width="2" class="${s===2?'edge-active':''}" marker-end="url(#arrG)"/>
+            <line x1="290" y1="204" x2="290" y2="246" stroke="${err?'#ef4444':(s===4&&!flagOff?'#3b82f6':'#475569')}" stroke-width="2" class="${s===4&&!flagOff?'edge-active':''}" marker-end="url(#${err?'arrR':'arrB'})"/>
+            <line x1="350" y1="204" x2="500" y2="246" stroke="${s===3||s===4?'#3b82f6':'#475569'}" stroke-width="2" class="${s===3?'edge-active':''}" marker-end="url(#arrG)"/>
+
+            <!-- Row 1 Nodes -->
+            <g style="cursor:pointer" onclick="switchView('step')">
+              <rect x="20" y="38" width="110" height="58" rx="8" fill="${nFill(s===1)}" stroke="${nStroke(s===1)}" stroke-width="1.8"/>
+              <text x="75" y="64" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">Servicing Web</text>
+              <text x="75" y="81" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="JetBrains Mono">CALLER</text>
+            </g>
+
+            <g style="cursor:pointer" onclick="switchView('step')">
+              <rect x="225" y="38" width="130" height="58" rx="8" fill="${nFill(s===1||s===5)}" stroke="${nStroke(s===1||s===5)}" stroke-width="1.8"/>
+              <text x="290" y="64" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">Cosmo Router</text>
+              <text x="290" y="81" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="JetBrains Mono">${flagOff?'49ms':'231ms'}</text>
+            </g>
+
+            <g style="cursor:pointer" onclick="switchView('step')">
+              <rect x="455" y="38" width="150" height="58" rx="8" fill="${nFill(s===1)}" stroke="${nStroke(s===1)}" stroke-width="1.8"/>
+              <text x="530" y="64" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">svc-a</text>
+              <text x="530" y="81" text-anchor="middle" fill="#60a5fa" font-size="10" font-family="JetBrains Mono">FETCH 1 · 46ms</text>
+            </g>
+
+            <!-- Row 2: svc-b -->
+            <g style="cursor:pointer" onclick="switchView('step')">
+              <rect x="200" y="152" width="180" height="52" rx="8" fill="${nFill(s>=2&&s<=5, err)}" stroke="${nStroke(s>=2&&s<=5, err)}" stroke-width="2"/>
+              <text x="290" y="176" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">svc-b</text>
+              <text x="290" y="193" text-anchor="middle" fill="#a78bfa" font-size="10" font-family="JetBrains Mono">FETCH 2 · ${flagOff?'3ms':'177ms'}</text>
+            </g>
+
+            <!-- Row 3: Downstreams -->
+            <g style="cursor:pointer" onclick="switchView('step')">
+              <rect x="25" y="246" width="160" height="54" rx="8" fill="${s===2?'#451a03':'#131a25'}" stroke="${s===2?'#f59e0b':'#334155'}" stroke-width="1.8"/>
+              <text x="105" y="270" text-anchor="middle" fill="#fef3c7" font-size="11.5" font-weight="600">FeatureFlagService</text>
+              <text x="105" y="287" text-anchor="middle" fill="#fbbf24" font-size="10" font-family="JetBrains Mono">${flagOff?'FLAG: OFF':'FLAG: ON'}</text>
+            </g>
+
+            <g style="cursor:pointer" onclick="switchView('step')">
+              <rect x="210" y="246" width="160" height="54" rx="8" fill="${nFill(s===4&&!flagOff, err)}" stroke="${nStroke(s===4&&!flagOff, err)}" stroke-width="1.8" opacity="${flagOff?'0.4':'1'}"/>
+              <text x="290" y="270" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="600">CustomerMasterAPI</text>
+              <text x="290" y="287" text-anchor="middle" fill="${err?'#fca5a5':'#94a3b8'}" font-size="10" font-family="JetBrains Mono">${err?'REJECTED':(flagOff?'SKIPPED':'HTTP 200 · 114ms')}</text>
+            </g>
+
+            <g style="cursor:pointer" onclick="switchView('step')">
+              <rect x="415" y="246" width="185" height="54" rx="8" fill="${nFill(s===3||s===4)}" stroke="${nStroke(s===3||s===4)}" stroke-width="1.8" opacity="${flagOff?'0.4':'1'}"/>
+              <text x="507" y="270" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="600">ProfileApiService</text>
+              <text x="507" y="287" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="JetBrains Mono">${state.scenario==='missing_customer'?'NO CUSTOMER_ID':'PR #1234 · 38ms'}</text>
+            </g>
+          </svg>
+        </div>
+        <div style="font-family:var(--font-mono); font-size:10.5px; color:#94a3b8; text-align:center;">
+          Click any node to open its deterministic call tree in Step through.
+        </div>
+      `;
+    }
+
+    function renderUiStage(st) {
+      const s = state.stageStep;
+      const sc = state.scenario;
+      let inner = '';
+      if (s === 1) {
+        inner = `
+          <div style="font-size:12px; color:#64748b; margin-bottom:10px; font-weight:600;">Loading billing settings...</div>
+          <div class="skel" style="height:18px; width:75%; margin-bottom:10px;"></div>
+          <div class="skel" style="height:40px; width:100%; margin-bottom:8px;"></div>
+          <div class="skel" style="height:40px; width:100%;"></div>
+        `;
+      } else if (s === 2) {
+        inner = `
+          <div style="display:flex; flex-direction:column; align-items:center; gap:10px; padding:18px 0;">
+            <div class="spinner"></div>
+            <div style="font-weight:600; font-size:13.5px;">Checking servicing system...</div>
+            <span class="badge ${sc==='flag_off'?'b-amber':'b-emerald'}">Flag: feature flag ${sc==='flag_off'?'OFF (LEGACY)':'ON'}</span>
+          </div>
+        `;
+      } else if (s === 3) {
+        inner = `
+          <div style="display:flex; flex-direction:column; align-items:center; gap:8px; padding:18px 0;">
+            <div class="spinner" style="border-top-color:#d97706;"></div>
+            <div style="font-weight:600; font-size:13.5px;">Verifying account identifier...</div>
+            <div class="mono" style="font-size:11px; background:#f8fafc; border:1px solid #e2e8f0; padding:4px 8px; border-radius:4px; color:#475569;">
+              customerId: ${sc==='missing_customer'?'[missing]':'hmac:a83f..19 (best-known)'}
+            </div>
+          </div>
+        `;
+      } else if (s === 4) {
+        if (sc === 'rejected') {
+          inner = `
+            <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:16px; text-align:center;">
+              <div style="color:#dc2626; font-weight:700; font-size:13.5px; margin-bottom:4px;">Unable to retrieve e-delivery preferences</div>
+              <div style="color:#991b1b; font-size:11.5px; margin-bottom:10px;">UpstreamError: Profile Service rejected request (503).</div>
+              <span class="badge b-red">THROWN at e-delivery.service.ts:167</span>
+            </div>
+          `;
+        } else {
+          inner = `
+            <div style="display:flex; flex-direction:column; align-items:center; gap:10px; padding:18px 0;">
+              <div class="spinner"></div>
+              <div style="font-weight:600; font-size:13.5px;">Syncing preferences with Profile Service...</div>
+              <span class="badge b-blue">Parallel: CustomerMaster + ProfileApi</span>
+            </div>
+          `;
+        }
+      } else {
+        if (sc === 'flag_off') {
+          inner = `
+            <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:14px;">
+              <div style="color:#b45309; font-weight:700; font-size:13px; margin-bottom:4px;">eDoc unavailable</div>
+              <div style="color:#92400e; font-size:11.5px;">E-delivery is unavailable for LEGACY loans while feature flag is OFF.</div>
+            </div>
+          `;
+        } else if (sc === 'missing_customer') {
+          inner = `
+            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:14px;">
+              <div style="font-weight:700; font-size:13px; margin-bottom:4px;">Account link required</div>
+              <div style="color:#475569; font-size:11.5px;">Partial fallback: no flagged CustomerId found on ProfileApi record.</div>
+            </div>
+          `;
+        } else if (sc === 'rejected') {
+          inner = `
+            <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:14px;">
+              <div style="color:#dc2626; font-weight:700; font-size:13px; margin-bottom:4px;">Something went wrong</div>
+              <div style="color:#991b1b; font-size:11.5px;">Gateway returned typed UpstreamError. No stale preferences shown.</div>
+            </div>
+          `;
+        } else {
+          inner = `
+            <div style="font-weight:700; font-size:14px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center;">
+              <span>eDoc Billing Settings</span>
+              <span class="mono" style="font-size:11px; color:#64748b;">Loan •••• 4821</span>
+            </div>
+            <div class="pref-row">
+              <div><div style="font-weight:600; font-size:12.5px;">1098 Tax Form</div><div style="font-size:11px; color:#059669;">eDoc ON</div></div>
+              <span class="fake-switch"></span>
+            </div>
+            <div class="pref-row" style="margin-bottom:0;">
+              <div><div style="font-weight:600; font-size:12.5px;">Monthly Statement</div><div style="font-size:11px; color:#059669;">eDoc ON</div></div>
+              <span class="fake-switch"></span>
+            </div>
+          `;
+        }
+      }
+
+      const vitals = [
+        { k: 'Trigger Click', v: '0ms', step: 1 },
+        { k: 'FCP', v: '140ms', step: 2 },
+        { k: 'GQL Fetch', v: sc==='flag_off'?'49ms':'231ms', step: 4 },
+        { k: 'LCP', v: sc==='flag_off'?'195ms':'385ms', step: 5 },
+        { k: 'INP', v: '28ms', step: 3 }
+      ];
+
+      return `
+        <div class="stage-canvas-head">
+          <span class="stage-pill-dark">UI VERIFICATION · SYNCED PREVIEW</span>
+          <span class="stage-pill-dark">Step ${s} / 5 · ${sc.replace('_', ' ').toUpperCase()}</span>
+        </div>
+        <div class="stage-svg-wrap" style="padding:20px;">
+          <div class="browser-frame">
+            <div class="browser-chrome">
+              <div class="traffic-dots">
+                <span style="background:#ef4444;"></span>
+                <span style="background:#f59e0b;"></span>
+                <span style="background:#22c55e;"></span>
+              </div>
+              <div class="browser-url">app.servicing.local/billing/eDoc</div>
+            </div>
+            <div class="browser-body">${inner}</div>
+          </div>
+        </div>
+        <div class="filmstrip">
+          <div class="filmstrip-title">
+            <span>FRONTEND RENDER &amp; WEB VITALS FILMSTRIP</span>
+            <span>Click to scrub step</span>
+          </div>
+          <div class="filmstrip-bars">
+            ${vitals.map(v => `
+              <button class="vital-chip ${v.step===s?'active':''}" onclick="goStageStep(${v.step})">
+                <span class="vital-k">${v.k}</span>
+                <span class="vital-v">${v.v}</span>
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFsmStage(st) {
+      const s = state.stageStep;
+      const sc = state.scenario;
+      const isErr = sc === 'rejected' && s >= 4;
+      const isNull = (sc === 'flag_off' && s >= 2) || (sc === 'missing_customer' && s >= 3);
+      const fill = (act, kind) => {
+        if (!act) return '#131a25';
+        if (kind === 'err') return '#450a0a';
+        if (kind === 'warn') return '#451a03';
+        return '#172554';
+      };
+      const stroke = (act, kind) => {
+        if (!act) return '#334155';
+        if (kind === 'err') return '#ef4444';
+        if (kind === 'warn') return '#f59e0b';
+        return '#3b82f6';
+      };
+      return `
+        <div class="stage-canvas-head">
+          <span class="stage-pill-dark">STATE MACHINE · GUARD INVARIANTS</span>
+          <span class="stage-pill-dark">Step ${s} / 5</span>
+        </div>
+        <div class="stage-svg-wrap" style="min-height:240px;">
+          <svg viewBox="0 0 640 240" width="100%" height="100%">
+            <defs>
+              <marker id="fsmA" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#64748b"/></marker>
+              <marker id="fsmB" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#3b82f6"/></marker>
+            </defs>
+            <!-- Main horizontal transitions -->
+            <line x1="125" y1="68" x2="175" y2="68" stroke="${s>=2?'#3b82f6':'#475569'}" stroke-width="2" marker-end="url(#${s>=2?'fsmB':'fsmA'})"/>
+            <line x1="295" y1="68" x2="345" y2="68" stroke="${s>=2?'#3b82f6':'#475569'}" stroke-width="2" marker-end="url(#${s>=2?'fsmB':'fsmA'})"/>
+            <line x1="455" y1="68" x2="505" y2="68" stroke="${s>=4&&!isNull?'#3b82f6':'#475569'}" stroke-width="2" marker-end="url(#${s>=4?'fsmB':'fsmA'})"/>
+            <!-- Guard branches down -->
+            <line x1="400" y1="96" x2="290" y2="165" stroke="${isNull?'#f59e0b':'#475569'}" stroke-width="1.8"/>
+            <text x="305" y="135" fill="#fbbf24" font-size="9.5" font-family="JetBrains Mono">flag===false / !customerId</text>
+            <line x1="560" y1="96" x2="520" y2="165" stroke="${isErr?'#ef4444':'#475569'}" stroke-width="1.8"/>
+            <text x="536" y="136" fill="#f87171" font-size="9.5" font-family="JetBrains Mono">rejected</text>
+
+            <!-- Top states -->
+            <rect x="20" y="42" width="105" height="52" rx="8" fill="${fill(s===1)}" stroke="${stroke(s===1)}" stroke-width="1.8"/>
+            <text x="72" y="72" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="600">Validated</text>
+
+            <rect x="175" y="42" width="120" height="52" rx="8" fill="${fill(s===2)}" stroke="${stroke(s===2)}" stroke-width="1.8"/>
+            <text x="235" y="72" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="600">Resolving</text>
+
+            <rect x="345" y="42" width="110" height="52" rx="8" fill="${fill(s===2||s===3)}" stroke="${stroke(s===2||s===3)}" stroke-width="1.8"/>
+            <text x="400" y="72" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="600">Flag Check</text>
+
+            <rect x="505" y="42" width="115" height="52" rx="8" fill="${fill(s===4&&!isErr&&!isNull)}" stroke="${stroke(s===4&&!isErr&&!isNull)}" stroke-width="1.8"/>
+            <text x="562" y="72" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="600">Fetching</text>
+
+            <!-- Terminal states -->
+            <rect x="65" y="165" width="125" height="48" rx="8" fill="${fill(s===5&&!isErr&&!isNull)}" stroke="${s===5&&!isErr&&!isNull?'#10b981':'#334155'}" stroke-width="1.8"/>
+            <text x="127" y="193" text-anchor="middle" fill="#a7f3d0" font-size="11.5" font-weight="600">Confirmed</text>
+
+            <rect x="230" y="165" width="140" height="48" rx="8" fill="${fill(isNull, 'warn')}" stroke="${stroke(isNull, 'warn')}" stroke-width="1.8"/>
+            <text x="300" y="193" text-anchor="middle" fill="#fde68a" font-size="11.5" font-weight="600">Null Fallback</text>
+
+            <rect x="440" y="165" width="150" height="48" rx="8" fill="${fill(isErr, 'err')}" stroke="${stroke(isErr, 'err')}" stroke-width="1.8"/>
+            <text x="515" y="193" text-anchor="middle" fill="#fecaca" font-size="11.5" font-weight="600">UpstreamError</text>
+          </svg>
+        </div>
+        <div class="safety-box">
+          <div class="safety-head">
+            <span class="safety-label">Proposed Safety Property</span>
+            <span class="badge ${st.safety.badgeClass}">${st.safety.badge}</span>
+          </div>
+          <div class="safety-text">${st.safety.text}</div>
+          <div style="margin-top:4px;">
+            <button class="btn btn-sm" style="background:#1e293b; border-color:#334155; color:#93c5fd;" onclick="setScenario('missing_customer'); goStageStep(3);">
+              Test 'Missing CustomerId' edge case →
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // STEP THROUGH VIEW
+    // =========================================================================
+    function setStepFilter(f) {
+      state.stepFilter = f;
+      document.querySelectorAll('[data-stepfilter]').forEach(b => b.classList.toggle('active', b.dataset.stepfilter === f));
+      renderStepTree();
+    }
+
+    function toggleAllFolds() {
+      if (state.foldedServices.size > 0) state.foldedServices.clear();
+      else state.foldedServices = new Set(['s-svc-determine', 's-svc-v2']);
+      renderStepTree();
+    }
+
+    function toggleFold(id, e) {
+      if (e) e.stopPropagation();
+      if (state.foldedServices.has(id)) state.foldedServices.delete(id);
+      else state.foldedServices.add(id);
+      renderStepTree();
+    }
+
+    function toggleBreakpoint(id, e) {
+      if (e) e.stopPropagation();
+      if (state.breakpoints.has(id)) state.breakpoints.delete(id);
+      else state.breakpoints.add(id);
+      if (state.mode === 'sandbox') setMode('sandbox');
+      renderStepTree();
+    }
+
+    function toggleFlag(e) {
+      if (e) e.stopPropagation();
+      if (state.mode === 'observed') {
+        toast('Switch to Replay (Read-Only) or Sandbox mode to toggle Feature Flags.', 'err');
+        return;
+      }
+      state.flagOn = !state.flagOn;
+      document.getElementById('step-latency-pill').textContent = state.flagOn ? 'Trace total: 231ms' : 'Trace total: 49ms (Flag OFF)';
+      renderStepTree();
+    }
+
+    function getVisibleTreeNodes() {
+      return TREE_NODES.filter(n => {
+        if (n.parent && state.foldedServices.has(n.parent)) return false;
+        if (state.stepFilter === 'evidenced' && n.ev !== 'Evidenced') return false;
+        if (state.stepFilter === 'pr' && !n.pr) return false;
+        if (state.stepFilter === 'canttell' && n.ev !== "Can't tell") return false;
+        return true;
+      });
+    }
+
+    function renderStepTree() {
+      const container = document.getElementById('step-tree');
+      const rows = getVisibleTreeNodes();
+      let html = '';
+      for (const n of rows) {
+        const isSel = n.id === state.selectedTreeId;
+        const pad = 12 + n.indent * 20;
+        const isFlagOffGhost = (n.branch === 'on' && !state.flagOn) || (n.branch === 'off' && state.flagOn) || n.notTaken;
+
+        if (n.kind === 'FLAG') {
+          html += `
+            <div class="tree-row flag-fork ${isSel ? 'selected' : ''}" style="padding-left:${pad}px;" onclick="selectTree('${n.id}')">
+              <div class="tree-main">
+                <span class="badge b-amber">FLAG</span>
+                <span class="tree-expr" style="font-weight:600; color:#92400e;">${n.expr}</span>
+              </div>
+              <div class="tree-right">
+                <button class="flag-toggle ${state.flagOn ? '' : 'off'}" onclick="toggleFlag(event)">${state.flagOn ? 'ON' : 'OFF'}</button>
+                <span class="file-ref">${n.file}</span>
+              </div>
+            </div>
+          `;
+          continue;
+        }
+
+        const isFolded = n.collapsible && state.foldedServices.has(n.id);
+        const evCls = n.ev === 'Evidenced' ? 'b-emerald' : (n.ev === 'Inferred' ? 'b-amber' : 'b-slate');
+        const bpDot = state.mode === 'sandbox'
+          ? `<button onclick="toggleBreakpoint('${n.id}', event)" title="Toggle Sandbox breakpoint" style="width:10px;height:10px;border-radius:50%;border:1.5px solid ${state.breakpoints.has(n.id)?'#dc2626':'#cbd5e1'};background:${state.breakpoints.has(n.id)?'#dc2626':'transparent'};flex-shrink:0;"></button>`
+          : '';
+
+        html += `
+          <div class="tree-row ${isSel ? 'selected' : ''} ${n.pr ? 'pr-edited' : ''} ${isFlagOffGhost ? 'not-taken' : ''}" style="padding-left:${pad}px;" onclick="selectTree('${n.id}')">
+            <div class="tree-main">
+              ${bpDot}
+              ${n.collapsible ? `<button onclick="toggleFold('${n.id}', event)" style="width:16px;font-size:11px;color:var(--text-secondary);">${isFolded ? '▸' : '▾'}</button>` : '<span style="width:16px;display:inline-block;"></span>'}
+              <span class="badge ${n.cls}">${n.kind}</span>
+              <span class="tree-expr">${n.expr}</span>
+              ${n.pr ? '<span class="badge b-amber">PR #1234</span>' : ''}
+              ${isFlagOffGhost ? '<span class="badge b-slate">Not taken</span>' : ''}
+            </div>
+            <div class="tree-right">
+              <span class="badge ${evCls}">${n.ev}</span>
+              <span class="file-ref">${n.file}</span>
+            </div>
+          </div>
+        `;
+        if (isFolded && n.pseudo) {
+          html += `<div class="fold-pill" style="margin-left:${pad + 20}px;" onclick="toggleFold('${n.id}', event)"><span>${n.pseudo}</span><span>expand</span></div>`;
+        }
+      }
+      container.innerHTML = html;
+      renderInspector();
+    }
+
+    function selectTree(id) {
+      state.selectedTreeId = id;
+      renderStepTree();
+    }
+
+    function setInspectorTab(t) {
+      state.inspTab = t;
+      document.querySelectorAll('[data-insptab]').forEach(b => b.classList.toggle('active', b.dataset.insptab === t));
+      renderInspector();
+    }
+
+    function generateAi(nodeId) {
+      state.aiLoadingId = nodeId;
+      renderInspector();
+      setTimeout(() => {
+        const n = TREE_NODES.find(x => x.id === nodeId);
+        state.aiCache.set(nodeId, n.ai || `Deterministic ${n.kind} node at ${n.file}. Evaluated strictly from compiler AST and PR #1234 commit metadata with zero trace data.`);
+        state.aiLoadingId = null;
+        renderInspector();
+      }, 320);
+    }
+
+    function renderInspector() {
+      const n = TREE_NODES.find(x => x.id === state.selectedTreeId) || TREE_NODES[0];
+      document.getElementById('insp-title').textContent = n.expr;
+      document.getElementById('insp-file').textContent = n.file;
+      document.getElementById('insp-sub').textContent = `${n.kind} · Commit 1ed78b0`;
+      const body = document.getElementById('insp-body');
+
+      if (state.inspTab === 'evidence') {
+        const evCls = n.ev === 'Evidenced' ? 'b-emerald' : (n.ev === 'Inferred' ? 'b-amber' : 'b-slate');
+        body.innerHTML = `
+          <div class="info-card">
+            <div class="info-title"><span>PROOF RULE</span><span class="badge ${evCls}">${n.ev}</span></div>
+            <div style="font-size:12px;">${n.rule}</div>
+            <div style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border); font-family:var(--font-mono); font-size:10.5px; color:var(--emerald);">
+              ✓ Removal twin → Can't tell &nbsp;|&nbsp; ✓ Corruption twin → Can't tell
+            </div>
+          </div>
+          ${n.flip ? `<div class="info-card" style="background:var(--amber-bg); border-color:var(--amber-border);"><div class="info-title" style="color:var(--amber);">PATH NOT TAKEN</div><div style="font-size:12px;">${n.flip}</div></div>` : ''}
+          <div class="info-card">
+            <div class="info-title"><span>DATA TIMELINE (F18 · HMAC)</span><span class="badge b-slate">0 PII</span></div>
+            <table class="data-table">
+              <thead><tr><th>Hop</th><th>customerId</th><th>State</th></tr></thead>
+              <tbody>
+                <tr><td>1. Request</td><td>hmac:a83f..19</td><td>present</td></tr>
+                <tr><td>2. svc-a</td><td>hmac:a83f..19</td><td style="color:var(--text-muted);">same as hop 1</td></tr>
+                <tr><td>3. svc-b</td><td style="color:var(--amber);font-weight:700;">hmac:f4c2..8b</td><td style="color:var(--amber);">changed 2→3</td></tr>
+                <tr><td>4. Response</td><td>hmac:f4c2..8b</td><td>present</td></tr>
+              </tbody>
+            </table>
+          </div>
+        `;
+      } else if (state.inspTab === 'pr') {
+        body.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong class="mono" style="font-size:11.5px;">PR #1234 · 1ed78b0</strong>
+            <span class="badge b-emerald">Human Prompt</span>
+          </div>
+          <div class="info-card">
+            <div class="info-title">WHY, FROM THE PR DESCRIPTION</div>
+            <div style="font-size:12px;">Four call sites resolved a borrower's CustomerId using a bare <code>.find()</code> that returned a stale first entry owning no active account. Replaced with <code>extractCustomerIdFromPerson</code>.</div>
+          </div>
+          <div class="diff-block">
+            <div class="dl ctx">  const ids = person?.ExternalIds ?? [];</div>
+            <div class="dl del">- const customerId = ids.find(i => i.type === 'CustomerId');</div>
+            <div class="dl add">+ const customerId = extractCustomerIdFromPerson(person, accountId);</div>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button class="btn btn-sm btn-primary" onclick="switchView('pr')">Open PR Review</button>
+            <button class="btn btn-sm" onclick="switchView('history')">History &amp; Docs</button>
+          </div>
+        `;
+      } else {
+        const cached = state.aiCache.get(n.id);
+        const loading = state.aiLoadingId === n.id;
+        body.innerHTML = `
+          <div class="info-card">
+            <div class="info-title"><span>CODE-ONLY AI EXPLAIN</span><span class="badge b-slate">Zero trace/PII</span></div>
+            <div class="mono" style="font-size:10.5px; color:var(--text-muted); margin-bottom:10px;">Cache key: ast:7f21c8 + sha:1ed78b0</div>
+            ${loading ? `<div class="mono" style="font-size:11.5px; color:var(--blue);">Running cold read-through LLM (320ms)...</div>` :
+              cached ? `<div style="margin-bottom:8px;"><span class="badge b-emerald">Cached · 8ms</span></div><div style="font-size:12.5px;">${cached}</div>` :
+              `<button class="btn btn-primary" onclick="generateAi('${n.id}')">Generate Explanation</button>`}
+          </div>
+        `;
+      }
+    }
+
+    // =========================================================================
+    // TRACE HELPERS
+    // =========================================================================
+    function hlHop(id, on) {
+      const el = document.getElementById(id);
+      if (el) el.classList.toggle('active-hop', on);
+    }
+
+    // =========================================================================
+    // HISTORY & DOCS SWIMLANE
+    // =========================================================================
+    function toggleWeeklyDigest() {
+      const el = document.getElementById('digest-card');
+      el.style.display = el.style.display === 'none' ? 'block' : 'none';
+    }
+
+    function selectHistCommit(sha) {
+      state.selectedHistSha = sha;
+      renderHistory();
+    }
+
+    function renderHistory() {
+      const showOut = document.getElementById('chk-outside').checked;
+      const sel = HIST_COMMITS.find(c => c.sha === state.selectedHistSha) || HIST_COMMITS[5];
+      document.getElementById('hist-selected-chip').textContent = `${sel.date} · ${sel.sha}`;
+      document.getElementById('hist-path-heading').textContent = `PATH AT ${sel.date.toUpperCase()} · ${sel.sha}`;
+      document.getElementById('hist-path-pill').textContent = sel.lane === 'changed' ? 'Changed path' : (sel.lane === 'edited' ? 'Edited logic' : 'Outside path');
+      document.getElementById('hist-path-pill').className = `badge ${sel.lane === 'changed' ? 'b-violet' : (sel.lane === 'edited' ? 'b-amber' : 'b-slate')}`;
+
+      const dots = HIST_COMMITS.filter(c => showOut || c.lane !== 'outside').map(c => {
+        const y = c.lane === 'changed' ? 32 : (c.lane === 'edited' ? 76 : 120);
+        const col = c.lane === 'changed' ? '#7c3aed' : (c.lane === 'edited' ? '#d97706' : '#94a3b8');
+        const cx = 40 + (c.x / 100) * 760;
+        const isSel = c.sha === sel.sha;
+        return `
+          <g style="cursor:pointer" onclick="selectHistCommit('${c.sha}')">
+            ${isSel ? `<circle cx="${cx}" cy="${y}" r="11" fill="none" stroke="#2563eb" stroke-width="2"/>` : ''}
+            <circle cx="${cx}" cy="${y}" r="6" fill="${col}" stroke="#fff" stroke-width="2"/>
+            ${c.lane !== 'outside' ? `<text x="${cx}" y="${y-11}" text-anchor="middle" fill="#52525b" font-size="9.5" font-family="Inter">${c.label}</text>` : ''}
+          </g>
+        `;
+      }).join('');
+
+      document.getElementById('hist-swimlane-svg').innerHTML = `
+        <svg viewBox="0 0 880 155" width="100%" height="155">
+          <rect x="30" y="10" width="820" height="44" fill="#fafafe" stroke="#e2e2dd"/>
+          <rect x="30" y="54" width="820" height="44" fill="#fffdf7" stroke="#e2e2dd"/>
+          <rect x="30" y="98" width="820" height="42" fill="#f8fafc" stroke="#e2e2dd"/>
+          <text x="842" y="25" text-anchor="end" fill="#7c3aed" font-size="9" font-weight="700" font-family="JetBrains Mono">CHANGED THE PATH</text>
+          <text x="842" y="69" text-anchor="end" fill="#d97706" font-size="9" font-weight="700" font-family="JetBrains Mono">EDITED LOGIC</text>
+          <text x="842" y="113" text-anchor="end" fill="#64748b" font-size="9" font-weight="700" font-family="JetBrains Mono">OUTSIDE PATH</text>
+          ${dots}
+          <line x1="780" y1="8" x2="780" y2="142" stroke="#18181b" stroke-dasharray="3 3"/>
+          <text x="774" y="152" text-anchor="end" fill="#18181b" font-size="9.5" font-family="JetBrains Mono">main today · 830e615</text>
+          <text x="40" y="152" fill="#71717a" font-size="9.5" font-family="JetBrains Mono">Apr</text>
+          <text x="230" y="152" fill="#71717a" font-size="9.5" font-family="JetBrains Mono">Jun</text>
+          <text x="420" y="152" fill="#71717a" font-size="9.5" font-family="JetBrains Mono">Aug</text>
+          <text x="610" y="152" fill="#71717a" font-size="9.5" font-family="JetBrains Mono">Oct</text>
+        </svg>
+      `;
+
+      document.getElementById('hist-tree-preview').innerHTML = TREE_NODES.slice(0, 9).map(n => `
+        <div class="tree-row ${n.id === sel.target ? 'pr-edited' : ''}" style="padding-left:${8 + n.indent * 16}px;" onclick="openStepInDebug('${n.id}')">
+          <div class="tree-main">
+            <span class="badge ${n.cls}">${n.kind}</span>
+            <span class="tree-expr">${n.expr}</span>
+            ${n.id === sel.target ? `<span class="badge b-amber">${sel.pr}</span>` : ''}
+          </div>
+          <span class="file-ref">${n.file}</span>
+        </div>
+      `).join('');
+
+      document.getElementById('hist-detail-col').innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <strong class="mono" style="font-size:12px;">${sel.sha} · ${sel.date} · ${sel.pr}</strong>
+        </div>
+        <div style="font-weight:600; font-size:13px; margin-bottom:10px;">${sel.title}</div>
+        <div class="info-card" style="margin-bottom:10px;">
+          <div class="info-title">WHY, FROM THE PR DESCRIPTION</div>
+          <div style="font-size:12px;">${sel.why}</div>
+        </div>
+        <div class="diff-block" style="margin-bottom:10px;">
+          ${sel.diff.map(l => `<div class="dl ${l.startsWith('+')?'add':(l.startsWith('-')?'del':'ctx')}">${l}</div>`).join('')}
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button class="btn btn-sm btn-primary" onclick="openStepInDebug('${sel.target}')">See in Step through</button>
+          <button class="btn btn-sm" onclick="switchView('stage')">Open in Visual Stage</button>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // PR REVIEW #1234
+    // =========================================================================
+    function setPrFilter(f) {
+      state.prFilter = f;
+      document.querySelectorAll('[data-prfilter]').forEach(b => b.classList.toggle('active', b.dataset.prfilter === f));
+      renderPrView();
+    }
+
+    function toggleGhostDiff() {
+      const d = document.getElementById('ghost-diff-drawer');
+      d.style.display = d.style.display === 'none' ? 'block' : 'none';
+    }
+
+    function setDecision(val) {
+      state.decisionStatus.d2 = val;
+      toast(val === 'approved' ? 'Approved autonomous logger edit.' : 'Flagged autonomous logger edit for change.', val === 'approved' ? 'ok' : 'err');
+      renderPrView();
+    }
+
+    function renderPrView() {
+      const collapseNoise = document.getElementById('chk-collapse-noise').checked;
+      const rows = state.prFilter === 'changed' ? TREE_NODES.filter(n => n.pr) : TREE_NODES;
+      document.getElementById('pr-tree').innerHTML = rows.map(n => `
+        <div class="tree-row ${n.pr ? 'pr-edited' : 'dimmed'}" style="padding-left:${12 + n.indent * 18}px;" onclick="openStepInDebug('${n.id}')">
+          <div class="tree-main">
+            <span class="badge ${n.cls}">${n.kind}</span>
+            <span class="tree-expr">${n.expr}</span>
+            ${n.pr ? '<span class="badge b-amber">edited in #1234</span>' : ''}
+          </div>
+          <span class="file-ref">${n.file}</span>
+        </div>
+      `).join('');
+
+      document.getElementById('pr-noise-pill').innerHTML = collapseNoise
+        ? `<div class="fold-pill" style="margin:8px 0 0;"><span>▸ 2 noisy files collapsed: e-delivery.spec.ts, README.md</span><span>hidden</span></div>`
+        : `<div class="tree-card" style="margin-top:8px; padding:8px 12px; font-family:var(--font-mono); font-size:11px; color:var(--text-secondary);">e-delivery.spec.ts (+48/-12) · README.md (+4/-1)</div>`;
+
+      const d2 = state.decisionStatus.d2;
+      document.getElementById('pr-decisions').innerHTML = `
+        <div class="info-card" style="border-left:3px solid var(--emerald);">
+          <div class="info-title">
+            <span class="badge b-emerald">Human Prompt</span>
+            <span class="mono">Issue #1231</span>
+          </div>
+          <div style="font-size:12px;">"Replace bare <code>.find()</code> with best-known CustomerId resolution across billing &amp; language preference sites."</div>
+        </div>
+
+        <div class="info-card" style="border-left:3px solid var(--red);">
+          <div class="info-title">
+            <span class="badge b-red">Autonomous Agent Choice</span>
+            <span class="mono">Unrequested edit</span>
+          </div>
+          <div style="font-size:12px; margin-bottom:8px;">Widened helper's <code>logger</code> parameter to optional. Confirm this cannot silently suppress error logging.</div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button class="btn btn-sm ${d2==='approved'?'btn-primary':''}" onclick="setDecision('approved')">Approve</button>
+            <button class="btn btn-sm ${d2==='flagged'?'btn-danger-ghost':''}" onclick="setDecision('flagged')">Flag for change</button>
+            ${d2 !== 'pending' ? `<span class="badge ${d2==='approved'?'b-emerald':'b-red'}">${d2}</span>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // POPOVER, TOAST, SHARE & ⌘K PALETTE
+    // =========================================================================
+    function togglePiiPopover(e) {
+      e.stopPropagation();
+      document.getElementById('pii-popover').classList.toggle('open');
+    }
+    function closePiiPopover() {
+      document.getElementById('pii-popover').classList.remove('open');
+    }
+
+    function shareLink() {
+      toast('Copied link with IDs only (traceId, commitSha, step) — 0 bytes of client data.', 'ok');
+    }
+
+    function toast(msg, kind = '') {
+      const host = document.getElementById('toast-host');
+      const el = document.createElement('div');
+      el.className = `toast ${kind}`;
+      el.textContent = msg;
+      host.appendChild(el);
+      setTimeout(() => el.remove(), 3400);
+    }
+
+    function openPalette() {
+      document.getElementById('palette-modal').classList.add('open');
+      const inp = document.getElementById('palette-input');
+      inp.value = '';
+      state.paletteIdx = 0;
+      renderPalette();
+      setTimeout(() => inp.focus(), 20);
+    }
+    function closePalette() {
+      document.getElementById('palette-modal').classList.remove('open');
+    }
+
+    function renderPalette() {
+      const q = document.getElementById('palette-input').value.trim().toLowerCase();
+      const filtered = PALETTE_FIELDS.filter(f => f.name.toLowerCase().includes(q) || f.svc.toLowerCase().includes(q));
+      if (state.paletteIdx >= filtered.length) state.paletteIdx = 0;
+      document.getElementById('palette-list').innerHTML = filtered.map((f, i) => `
+        <div onclick="jumpField('${f.name}', state.view); closePalette();"
+             style="padding:8px 10px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; background:${i===state.paletteIdx?'var(--blue-bg)':'transparent'};">
+          <div>
+            <div class="mono" style="font-size:12px; font-weight:600;">${f.name}</div>
+            <div style="font-size:11px; color:var(--text-muted);">${f.svc} · changed ${f.changed}</div>
+          </div>
+          <div style="display:flex; gap:5px;">
+            <span class="badge b-slate">${f.branches}</span>
+            <span class="badge b-slate">${f.clients}</span>
+            <span class="badge ${f.status==='full'?'b-emerald':'b-amber'}">${f.status}</span>
+          </div>
+        </div>
+      `).join('') || `<div style="padding:16px; text-align:center; color:var(--text-muted);">No matching entry points.</div>`;
+    }
+
+    // =========================================================================
+    // KEYBOARD SHORTCUTS
+    // =========================================================================
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#pii-popover') && !e.target.closest('#pii-btn')) closePiiPopover();
+    });
+
+    window.addEventListener('keydown', (e) => {
+      const pOpen = document.getElementById('palette-modal').classList.contains('open');
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        pOpen ? closePalette() : openPalette();
+        return;
+      }
+      if (e.key === '/' && !pOpen && !['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)) {
+        e.preventDefault();
+        openPalette();
+        return;
+      }
+      if (e.key === 'Escape') {
+        closePalette();
+        closePiiPopover();
+        return;
+      }
+      if (pOpen) {
+        const q = document.getElementById('palette-input').value.trim().toLowerCase();
+        const list = PALETTE_FIELDS.filter(f => f.name.toLowerCase().includes(q) || f.svc.toLowerCase().includes(q));
+        if (e.key === 'ArrowDown') { e.preventDefault(); state.paletteIdx = Math.min(list.length-1, state.paletteIdx+1); renderPalette(); }
+        if (e.key === 'ArrowUp') { e.preventDefault(); state.paletteIdx = Math.max(0, state.paletteIdx-1); renderPalette(); }
+        if (e.key === 'Enter' && list[state.paletteIdx]) { e.preventDefault(); jumpField(list[state.paletteIdx].name, state.view); closePalette(); }
+        return;
+      }
+      if (['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)) return;
+
+      if (state.view === 'stage') {
+        if (e.key === 'ArrowRight') { e.preventDefault(); stepScrub(1); }
+        if (e.key === 'ArrowLeft') { e.preventDefault(); stepScrub(-1); }
+      } else if (state.view === 'step') {
+        const rows = getVisibleTreeNodes();
+        const idx = rows.findIndex(r => r.id === state.selectedTreeId);
+        if (e.key === 'j') { e.preventDefault(); if (idx < rows.length - 1) selectTree(rows[idx + 1].id); }
+        if (e.key === 'k') { e.preventDefault(); if (idx > 0) selectTree(rows[idx - 1].id); }
+        if (e.key === ' ') {
+          const cur = rows[idx];
+          if (cur?.collapsible) { e.preventDefault(); toggleFold(cur.id); }
+          else if (cur?.kind === 'FLAG') { e.preventDefault(); toggleFlag(); }
+        }
+      }
+    });
+
+    // Initial render
+    renderStage();
+  </script>
+</body>
+</html>

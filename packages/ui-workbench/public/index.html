@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rewind — Execution Intelligence Workbench</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- FIXED LEFT SIDEBAR -->
+    <aside class="sidebar" aria-label="Workbench navigation">
+      <div>
+        <div class="sidebar-top">
+          <div class="brand">
+            <div class="brand-badge" aria-hidden="true">RW</div>
+            <div>
+              <div class="brand-name">Rewind</div>
+              <div class="brand-sub">Execution Workbench</div>
+            </div>
+          </div>
+
+          <div class="case-picker">
+            <label class="sr-only" for="case-select">Active workbench case</label>
+            <select id="case-select" class="case-select" aria-label="Active workbench case">
+              <option value="">Loading cases…</option>
+            </select>
+          </div>
+
+          <div class="repo-chip" id="repo-chip" title="Active repository and commit">
+            <span class="dot-green" aria-hidden="true"></span>
+            <span id="repo-chip-text" class="truncate mono">Loading…</span>
+          </div>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Workbench lenses">
+          <div class="nav-label">Investigate</div>
+          <button type="button" class="nav-btn active" data-lens="trace" aria-current="page">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              <span>Trace</span>
+            </span>
+            <span class="nav-pill tabular" id="nav-pill-trace">0 hops</span>
+          </button>
+
+          <div class="nav-label">Debug</div>
+          <button type="button" class="nav-btn" data-lens="step">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M9 18l6-6-6-6" />
+              </svg>
+              <span>Step-Through</span>
+            </span>
+            <span class="nav-pill nav-pill-blue tabular" id="nav-pill-step">0 steps</span>
+          </button>
+
+          <div class="nav-label">Living Docs</div>
+          <button type="button" class="nav-btn" data-lens="history">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+              <span>History &amp; Docs</span>
+            </span>
+            <span class="nav-pill tabular" id="nav-pill-history">0</span>
+          </button>
+
+          <div class="nav-label">Roadmap</div>
+          <button type="button" class="nav-btn nav-btn-roadmap" data-lens="stage">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M12 4v16" />
+              </svg>
+              <span>Visual Stage</span>
+            </span>
+            <span class="nav-pill nav-pill-amber">P4</span>
+          </button>
+
+          <button type="button" class="nav-btn nav-btn-roadmap" data-lens="pr">
+            <span class="nav-btn-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="18" cy="18" r="3" />
+                <circle cx="6" cy="6" r="3" />
+                <path d="M13 6h3a2 2 0 0 1 2 2v7" />
+                <path d="M6 9v12" />
+              </svg>
+              <span>PR Review</span>
+            </span>
+            <span class="nav-pill nav-pill-amber">P4</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="status-box">
+          <div class="status-row">
+            <span class="status-k">Evidence</span>
+            <span class="status-v status-ok">Strict (Twin-Tested)</span>
+          </div>
+          <div class="status-row">
+            <span class="status-k">PII Mask</span>
+            <span class="status-v">Default-Deny</span>
+          </div>
+          <div class="status-row">
+            <span class="status-k">Stored PII</span>
+            <span class="status-v tabular">0 bytes</span>
+          </div>
+        </div>
+        <p class="footer-note">Localhost only · Read-only replay · Zero PII</p>
+      </div>
+    </aside>
+
+    <!-- MAIN COLUMN -->
+    <div class="main-col">
+      <!-- TOP UTILITY BAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="breadcrumb" id="topbar-crumb">Investigate / Trace /</span>
+          <button type="button" class="field-chip" id="palette-trigger" title="Switch case or entry point (⌘K)">
+            <span class="truncate" id="active-entry-chip">Loading…</span>
+            <kbd class="kbd">⌘K</kbd>
+          </button>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" class="btn" id="pii-btn" popovertarget="pii-popover">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+            <span>Zero-PII · Masked</span>
+          </button>
+
+          <button type="button" class="btn btn-primary" id="share-btn">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+              <polyline points="16 6 12 2 8 6" />
+              <line x1="12" y1="2" x2="12" y2="15" />
+            </svg>
+            <span>Copy share link</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- VIEWS HOST -->
+      <main class="views-host" id="views-host">
+        <section id="view-trace" class="view active" aria-label="Trace Investigate lens"></section>
+        <section id="view-step" class="view" aria-label="Step-Through Debug lens" hidden></section>
+        <section id="view-history" class="view" aria-label="History and Living Docs lens" hidden></section>
+        <section id="view-stage" class="view" aria-label="Visual Stage P4 preview" hidden></section>
+        <section id="view-pr" class="view" aria-label="PR Review P4 preview" hidden></section>
+      </main>
+    </div>
+  </div>
+
+  <!-- NATIVE ZERO-PII POLICY POPOVER -->
+  <div id="pii-popover" popover="auto" class="popover" aria-labelledby="pii-popover-title">
+    <div class="popover-head">
+      <h2 id="pii-popover-title" class="popover-title">Zero-PII Security Guarantees</h2>
+      <button type="button" class="btn btn-sm" popovertarget="pii-popover" popovertargetaction="hide" aria-label="Close Zero-PII policy">✕</button>
+    </div>
+    <ol class="popover-list">
+      <li>
+        <strong>Default-deny masking at ingestion:</strong> Every telemetry field is represented as
+        <code class="mono">{ key, state, display }</code>; revealed payloads are refused (<code class="mono">403</code>).
+      </li>
+      <li>
+        <strong>Ephemeral session HMAC fingerprints:</strong> Keys live strictly in a memory closure with
+        <code class="mono">0 bytes</code> written to disk.
+      </li>
+      <li>
+        <strong>Read-only server &amp; IDs-only links:</strong> Mutations are rejected (<code class="mono">405</code>)
+        and share links encode only <code class="mono">#lens=&amp;case=&amp;step=</code>.
+      </li>
+    </ol>
+    <div class="popover-sample mono">
+      { key: "clientPayload", state: "masked", display: "[MASKED]" }
+    </div>
+  </div>
+
+  <!-- NATIVE COMMAND PALETTE MODAL DIALOG -->
+  <dialog id="palette-dialog" closedby="any" aria-labelledby="palette-title" class="palette-dialog">
+    <div class="palette-shell">
+      <h2 id="palette-title" class="sr-only">Switch case or entry point</h2>
+      <div class="palette-search-row">
+        <span class="mono palette-prefix" aria-hidden="true">⌘K</span>
+        <input
+          id="palette-input"
+          type="search"
+          class="palette-input"
+          placeholder="Filter cases, entry points, or symbols…"
+          autocomplete="off"
+          aria-label="Filter cases or entry points"
+          autofocus
+        />
+        <button type="button" class="btn btn-sm" id="palette-close-btn" aria-label="Close command palette">ESC</button>
+      </div>
+      <div id="palette-list" class="palette-list" role="listbox" aria-label="Matching cases and entry points"></div>
+    </div>
+  </dialog>
+
+  <!-- TOAST HOST -->
+  <div id="toast-host" class="toast-host" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

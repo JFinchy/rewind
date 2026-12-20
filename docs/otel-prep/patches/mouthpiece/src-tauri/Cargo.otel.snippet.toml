@@ -1,0 +1,30 @@
+# Merge into `/Users/jacobfinch/orca/projects/dev-whisper/src-tauri/Cargo.toml`.
+#
+# Opt-in Cargo feature (`otel` is OFF by default so release builds and normal
+# `cargo test` incur zero extra dependencies or compile-time overhead).
+#
+# Note on `rt-tokio`: Tauri v2's `tauri::async_runtime` runs on Tokio, so
+# `opentelemetry_sdk`'s `rt-tokio` batch exporter integrates natively without
+# spawning a second async runtime. Verify crate compatibility with
+# `cargo check --features otel` when applying.
+
+[features]
+default = []
+otel = [
+    "dep:tracing",
+    "dep:tracing-subscriber",
+    "dep:tracing-opentelemetry",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:opentelemetry-http",
+]
+
+[dependencies]
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+tracing-opentelemetry = { version = "0.28", optional = true }
+opentelemetry = { version = "0.27", optional = true }
+opentelemetry_sdk = { version = "0.27", features = ["rt-tokio"], optional = true }
+opentelemetry-otlp = { version = "0.27", features = ["http-proto", "reqwest-client"], optional = true }
+opentelemetry-http = { version = "0.27", optional = true }

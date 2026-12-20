@@ -1,0 +1,14 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "references": [
+    { "path": "../../../packages/core-model" },
+    { "path": "../../../packages/map-builder" }
+  ],
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/__tests__/**"]
+}

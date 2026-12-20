@@ -1,0 +1,123 @@
+# Architecture Decision Records (ADRs)
+
+---
+
+### ADR-001: Deterministic AST Code Maps over RAG / Vector Search
+- **Status:** Accepted
+- **Context:** Vector embeddings are probabilistic and hallucinate control-flow edges, middleware, and dynamic dispatch.
+- **Decision:** Build execution maps deterministically using the TypeScript Compiler API (reading commits via `git archive`), content-hashed and verified byte-identical across builds. Vector search is strictly optional for code discovery—never for execution evidence.
+- **Consequences:** Higher upfront parser work per language, but 100% trustworthy `Evidenced` / `Can't tell` branch proof and zero-drift Living Docs.
+
+---
+
+### ADR-002: Default-Deny PII Masking & Ephemeral Session HMAC Fingerprints
+- **Status:** Accepted
+- **Context:** Debugging production requests requires knowing *where* a value mutated across hops without storing or leaking raw PII.
+- **Decision:** Mask all fields by default (`{ key, state, display }`) on an explicit allowlist of non-identifying keys. Refuse revealed replays in Step-Through. Compute per-session in-memory HMAC fingerprints (key never written to disk) so the Data Timeline can prove *"changed between hop 2 and 3"* with 0 bytes of stored PII.
+- **Consequences:** Engineers cannot view raw client strings inside Step-Through or shared links; exact-value debugging is routed to local Sandbox mock runs.
+
+---
+
+### ADR-003: IPC-Boundary Scope for Rust (`tree-sitter-rust`) in v1
+- **Status:** Accepted
+- **Context:** `mouthpiece` is a Tauri v2 app (React/TS + Rust). Building a full Rust type-checker/borrow-aware analyzer in v1 would stall delivery.
+- **Decision:** Keep full AST branch mapping in TypeScript for v1, and scope `adapters/languages/tauri-rust` to `tree-sitter-rust` parsing of `#[tauri::command]` entry points, top-level branches, and `tracing::*` log macros linked to TS `invoke()` calls.
+- **Consequences:** Proves cross-language IPC tracing early without over-investing in Rust static analysis before core TypeScript phases stabilize.
+
+---
+
+### ADR-004: `grafana/otel-lgtm` (Tempo + Loki) as v1 Reference Adapters
+- **Status:** Accepted
+- **Context:** Validating Rewind against personal repos (`portfolio`, `better-eng`, `mouthpiece`) requires real OTel traces and correlated logs with minimal infra overhead.
+- **Decision:** Standardize on a single local `grafana/otel-lgtm` container exposing OTLP (`:4317`, `:4318`), Tempo (`:3200`), Loki (`:3100`), and Grafana (`:3000`), and implement `adapters/apm/tempo` and `adapters/logs/loki` as the first reference adapters.
+- **Consequences:** Zero-cost local validation with real telemetry; enterprise adapters (Dynatrace, Datadog, Splunk) follow the exact same interface later.
+
+---
+
+### ADR-005: `docs/prototypes/rewind_workbench.html` as Canonical UI Spec
+- **Status:** Accepted
+- **Context:** Keeping UI implementation aligned across multi-agent sessions (Claude Code, Gemini CLI) requires a concrete visual and interaction reference.
+- **Decision:** Commit the interactive HTML prototype to `docs/prototypes/rewind_workbench.html` as the authoritative spec for P3 (Trace, Step-Through, History) and P4 (Synchronized Visual Stage & PR Review Mode).
+- **Consequences:** Eliminates layout drift during P3/P4; any deliberate UI divergence must be recorded as a new ADR.
+
+---
+
+### ADR-006: Monorepo Toolchain & Canonical Determinism
+- **Status:** Accepted
+- **Context:** Phase P0 establishes the TypeScript monorepo toolchain and byte-identical determinism guarantees for `packages/core-model` and downstream mappers.
+- **Decision:** Use npm workspaces (`packages/*`, `adapters/*/*`), pin exact `typescript@5.9.3` across the workspace, and standardize on Vitest as the test runner. Enforce zero runtime dependencies and zero `node:*` imports in `packages/core-model`, and implement canonical JSON serialization with recursive UTF-16 code-unit key sorting and zero timestamps inside code maps.
+- **Consequences:** Byte-identical `CodeMap` builds across OS/Node environments, browser-safe core contracts, and strict compile-time checking (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`).
+
+---
+
+### ADR-007: Verified Starter Repo Stack Alignment
+- **Status:** Accepted
+- **Context:** Read-only discovery of the three starter validation repositories revealed exact stacks, entry points, and logging/IPC surfaces that differ from initial high-level assumptions.
+- **Decision:** Align P0.5–P4 adapter and instrumentation plans to verified repo details:
+  1. `better-eng` runs React 19 + Vite 6 + Express 4 (`tsx server.ts` with embedded Vite middleware) backed by `better-sqlite3` (local) and Firebase/Firestore v12 (cloud), with 11 merges on `main` and an existing `server/telemetry.ts` / `server/logger.ts`.
+  2. `mouthpiece` uses 137 `#[tauri::command]` / `#[tauri::command(async)]` handlers, ~159 `invoke()` calls, and a custom `applog!` ring buffer in `src-tauri/src/logging.rs` (meaning `tracing` + `tracing-opentelemetry` will be added additively in P0.5 without removing `applog!`).
+  3. `portfolio` is Next.js `16.1.6` App Router with `'use server'` Server Actions (`send-message.ts`), Resend v6 egress, Playwright suites, and a strictly linear 21-commit history (0 merges).
+- **Consequences:** Prevents wasted adapter assumptions in P0.5/P1 and ensures `history-differ` handles both multi-merge (`better-eng`, `mouthpiece`) and linear (`portfolio`) histories cleanly.
+
+---
+
+### ADR-008: P0 Feasibility & Epistemic Boundary Refinements
+- **Status:** Accepted
+- **Context:** P0 discovery and prototype verification surfaced concrete runtime constraints across the starter repos, `git archive` static analysis, telemetry redaction boundaries, and P4 provenance/frame mapping.
+- **Decision:** Adopt seven architectural and epistemic refinements across P0.5–P5:
+  1. **`better-eng` OTLP Proxy Placement:** Place the browser OTLP proxy in Express (`server.ts`) rather than a standalone Vite proxy.
+  2. **Validation Coverage Split:** Use `better-eng` (11 merges on `main`) and `mouthpiece` (17 merges on `main`) for multi-route and 3-tier merge validation; keep `portfolio` (0 merges, 1 Server Action `sendMessage` calling Resend) scoped to linear history and Server Action egress.
+  3. **`mouthpiece` `traceparent` Propagation:** Use Tauri v2 IPC headers (`invoke(cmd, args, { headers: { traceparent } })`) and a central wrapper around `tauri::generate_handler![...]` instead of changing 137 command payload signatures.
+  4. **`node_modules`-Free `map-builder` (P1):** Build code maps strictly over `git archive <sha>` without `node_modules` (intra-repo AST, `tsconfig.json` `paths`, and static imports), marking unresolvable external dispatch as `resolved: false`.
+  5. **Zero-PII Telemetry vs. Session HMAC Boundary:** During Tempo/Loki ingestion, fingerprint only fields present in telemetry and mark pre-redacted values `unobserved` (`fingerprint: null`); defer pre-storage sensitive-field HMAC tracking to the inline-capture / collector / Sandbox boundary (P5).
+  6. **In-Memory Branch Epistemic Strictness:** Pure in-memory branches without boundary edges or logs must emit `"Can't tell"` rather than relaxing twin-test requirements.
+  7. **P4 Frame Binding & `DecisionOrigin`:** Bind P4 UI Verification frames to client/UI boundary steps (sharing the active frame across internal server steps), and require explicit provenance metadata for PR Review `DecisionOrigin` (`human_prompt` vs `autonomous_agent_choice`), defaulting to `unknown`.
+- **Consequences:** Keeps P1 deterministic and `node_modules`-free, avoids invasive edits to target repo command signatures, preserves twin-test epistemic rigor, and prevents fabricated HMAC mutation claims or agent/human attribution guesses.
+
+---
+
+### ADR-009: Opt-In Local OTel Prep & Zero-Impact Target Instrumentation
+- **Status:** Accepted
+- **Context:** Phase P0.5 prepares local observability (`grafana/otel-lgtm`) and target-repo OTel wiring for `portfolio`, `better-eng`, and `mouthpiece` while respecting Rewind's read-only target-repo invariant and zero-PII guarantees.
+- **Decision:**
+  1. **Zero-Impact Target Repo Prep:** Store all target instrumentation as documentation guides and patch templates inside Rewind until a human explicitly approves applying them to any target repository; never modify external target repositories during P0.5.
+  2. **Opt-In Runtime Activation & Zero-PII Export:** Guard all target OTel hooks behind explicit opt-in controls (environment variables for TypeScript/Node apps, and an additive Cargo `otel` feature flag for `mouthpiece` Rust) and emit zero-PII span/log attributes (no raw request bodies, user emails, transcripts, or secrets).
+  3. **Loopback-Only `otel-lgtm` & Port Configurability:** Bind every `ops/otel-lgtm` service port strictly to `127.0.0.1` and parameterize the Grafana host port via `REWIND_GRAFANA_PORT` (default `3000`) to avoid local dev-server collisions.
+  4. **Tauri v2 IPC Header Propagation (`mouthpiece`):** Propagate W3C `traceparent` using Tauri v2 IPC headers (`invoke(cmd, args, { headers: { traceparent } })`) paired with a central wrapper around `tauri::generate_handler![...]` rather than altering existing Rust command payload signatures.
+- **Consequences:** Target repositories stay untouched and overhead-free when OTel is disabled, local telemetry never exposes ports beyond `127.0.0.1`, and `mouthpiece` gains end-to-end IPC tracing without breaking `dev:mock` or 137 command signatures.
+
+---
+
+### ADR-010: P1 Deterministic `node_modules`-Free TS Mapper, `tree-sitter-rust` IPC Adapter, File-Prefiltered 3-Tier History Differ & P3 Vanilla ES Modules UI
+- **Status:** Accepted
+- **Context:** Phase P1 requires deterministic `CodeMap` builds over read-only `git archive` snapshots (without `node_modules`), cross-language IPC linking for `mouthpiece` (`invoke()` to `#[tauri::command]`), and 3-tier `--first-parent` history classification across both merge-heavy (`better-eng`) and linear (`portfolio`) histories. Additionally, the UI framework choice for P3 (`packages/ui-workbench`) was confirmed to favor minimal dependencies and low token/complexity overhead.
+- **Decision:**
+  1. **`node_modules`-Free TypeScript Mapper (`adapters/languages/typescript`):** Parse `.ts`/`.tsx` ASTs via pinned `typescript@5.9.3` (`ts.createSourceFile`), resolve intra-repo relative and `tsconfig.json` `paths` aliases against archived files only, follow intra-repo helpers up to `maxHelperDepth = 3` with cycle guards, normalize `\r\n` -> `\n` before hashing, and mark dynamic/unresolvable dispatch `resolved: false`.
+  2. **Scoped `tree-sitter-rust` IPC Mapper (`adapters/languages/tauri-rust`):** Load `tree-sitter@0.25.1` + `tree-sitter-rust@0.24.0` prebuilds via `createRequire` in ESM; extract `#[tauri::command]` / `#[tauri::command(...)]` functions, `if`/`match` branches, and `tracing::*` / `applog!` / `panic!` / `Err` edges; link TS `ipc_invoke` edges to Rust `ipc_command` entry points deterministically in `@rewind/map-builder`.
+  3. **Line-Shift-Resilient, File-Prefiltered 3-Tier History Differ (`packages/history-differ`):** Match entry points across commits by `(kind, file, symbol)` fallback when line numbers shift, compare structural branch/boundary multiset signatures rather than line-embedded IDs, skip `beforeMap` rebuilds when `touchedFiles` has zero overlap with reachable files (`outside_path`), and cache `CodeMap`s per `commitSha`.
+  4. **P3 UI Framework (`packages/ui-workbench`):** Standardize on **Vanilla ES Modules** aligned directly with `docs/prototypes/rewind_workbench.html` and `@rewind/core-model` to keep build complexity, dependencies, and context overhead minimal.
+- **Consequences:** Byte-identical `CodeMap` builds across real commits (`portfolio`, `better-eng`, `mouthpiece`), fast `--first-parent` 3-tier classification without false `changed_path` churn on line shifts, and a lean zero-framework P3 workbench plan.
+
+---
+
+### ADR-011: P2 Pure Evidence Engine Rules, Twin-Test Contract & Mask-at-Ingestion Tempo/Loki Adapters
+- **Status:** Accepted
+- **Context:** Phase P2 implements `packages/evidence-engine`, `packages/masker`, `adapters/apm/tempo`, and `adapters/logs/loki` under Rewind's strict epistemic honesty, zero-PII storage, and adapter-isolation invariants.
+- **Decision:**
+  1. **Seven Evidenced Rules with Twin-Test Parity (`packages/evidence-engine`):** Require explicit `traceId` parity, `commitSha` parity, and `state === 'allowed'` telemetry evidence across all seven rules (`R1_ENTRY_SPAN_MATCH` through `R7_THROW_ERROR_EVENT`). Every rule ships with both a Removal Twin and a Corruption Twin returning `"Can't tell"`. Pure in-memory branches without boundary telemetry and conflicting multi-arm evidence also downgrade strictly to `"Can't tell"`.
+  2. **Default-Deny Closure-Scoped Session Masker (`packages/masker`):** Enforce `denyByDefault: true`, keep the 32-byte `crypto.randomBytes` HMAC key strictly inside a non-exported function closure, omit fingerprints on pre-redacted strings (`[redacted]`, `[masked]`, `<N chars>`) so `DataTimeline` classifies them as `'unobserved'`, and fail closed on `revealed: true` or non-sandbox `readOnly: false`.
+  3. **Mask-at-Ingestion APM/Log Adapters (`adapters/apm/tempo`, `adapters/logs/loki`):** Normalize hex/base64 OTLP trace/span IDs, validate hex `traceId`s before constructing LogQL queries, and scrub every span attribute, span status message, log body, and log attribute through `SessionMasker` before returning `NormalizedTrace` or `TelemetryLog[]`.
+  4. **Zero-Node Core Verification (`scripts/lint-adapter-isolation.mjs`):** Extend adapter-isolation linting to reject both `node:*` and bare Node builtin imports in `packages/core-*` and `packages/evidence-engine`.
+- **Consequences:** `stepThrough()` executes identically in browser or Node with zero runtime leakage of vendor details or raw PII, and every `Evidenced` claim is backed by automated removal/corruption twin tests.
+
+---
+
+### ADR-012: P3 Loopback Vanilla ES Modules Workbench & Code-Only Explain Caching
+- **Status:** Accepted
+- **Context:** Phase P3 introduces `packages/ui-workbench`, serving the Trace, Step-Through, and History & Living Docs lenses modeled on `docs/prototypes/rewind_workbench.html` while preserving Rewind's read-only replay, zero-PII, and code-only AI invariants.
+- **Decision:**
+  1. **Zero-Build Vanilla ES Modules UI (`packages/ui-workbench/public/`):** Port the light-mode workbench in pure Vanilla ES Modules with native `<dialog closedby="any">`, native `popover="auto"`, WAI-ARIA `tablist`/`tab`/`tabpanel`, zero inline event handlers, strict `escapeHtml()` template sanitization, and IDs-only URL hash sync (`#lens=...&case=...&step=...`).
+  2. **Loopback Read-Only HTTP Server (`packages/ui-workbench/src/server.ts`):** Bind strictly to loopback (`127.0.0.1` / `localhost` / `::1`), reject non-`GET`/`HEAD` requests with `405`, reject `?revealed=true` / `?unmasked=true` with `403`, enforce `realpathSync` containment on static files, and set a strict CSP (`object-src 'none'`, `connect-src 'self'`).
+  3. **Code-Only AI Explain Endpoint (`packages/ui-workbench/src/explain.ts`):** Accept only static `CodeMap` and `HistoryLedger` data (`traceBytesRead: 0`) and cache explanations in memory by `${node.astHash}:${codeMap.manifest.commitSha}`.
+  4. **Genuine Pipeline Showcase Cases (`packages/ui-workbench/src/data-provider.ts`):** Run built-in showcase fixtures and `--repo` loads through `buildCodeMapFromDirectory` / `buildCodeMap`, `createSessionMasker()`, `stepThrough()`, and core validators rather than hand-crafted mock `StepModel`s.
+- **Consequences:** Zero frontend bundler overhead, strict CSP compliance without inline handlers, and end-to-end verification that the UI displays genuine masked & twin-tested execution intelligence.

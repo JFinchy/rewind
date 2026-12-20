@@ -1,0 +1,463 @@
+import { createHmac, randomBytes } from 'node:crypto';
+import {
+  MASK_STATES,
+  assertStepThroughPayloadSafe,
+  canonicalizeJson,
+  type MaskPolicy,
+  type MaskState,
+  type MaskedField,
+  type NormalizedTrace,
+  type ReplayPayloadMeta,
+  type TelemetryLog,
+  type TelemetrySpan,
+} from '@rewind/core-model';
+import {
+  DEFAULT_SAFE_ALLOWLIST,
+  MaskerRefusalError,
+  type MaskerRefusalCode,
+  type RawTelemetryLog,
+  type RawTelemetrySpan,
+  type RawTraceInput,
+  type SessionMasker,
+  type SessionMaskerOptions,
+} from './types.js';
+
+const PRE_REDACTED_LITERALS = new Set<string>([
+  '[redacted]',
+  '[masked]',
+  '[pre-redacted]',
+  '[depth]',
+  '[absent]',
+]);
+
+const PRE_REDACTED_CHARS_RE = /^<\d+\s+chars?>$/i;
+const VALID_FINGERPRINT_RE = /^(?:hmac-sha256:)?[0-9a-f]{32,128}$/i;
+const MASK_STATE_SET = new Set<string>(MASK_STATES);
+
+interface MaskedFieldLike {
+  readonly key: string;
+  readonly state: MaskState;
+  readonly display: string;
+  readonly fingerprint?: unknown;
+}
+
+/** Compare two strings deterministically using UTF-16 code-unit order. */
+export function compareUtf16(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
+/** Return true when `str` represents an already-redacted or placeholder marker. */
+function isPreRedacted(str: string): boolean {
+  const trimmed = str.trim();
+  if (PRE_REDACTED_LITERALS.has(trimmed.toLowerCase())) {
+    return true;
+  }
+  return PRE_REDACTED_CHARS_RE.test(trimmed);
+}
+
+/** Return true when `value` is a plain object record rather than an array or primitive. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Type guard verifying `value` is a valid `MaskState`. */
+function isMaskState(value: unknown): value is MaskState {
+  return typeof value === 'string' && MASK_STATE_SET.has(value);
+}
+
+/** Type guard detecting previously serialized `MaskedField`-shaped records. */
+function isMaskedFieldLike(value: unknown): value is MaskedFieldLike {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value['key'] === 'string' &&
+    isMaskState(value['state']) &&
+    typeof value['display'] === 'string'
+  );
+}
+
+/** Return true when `value` is a valid, non-redacted hex or HMAC fingerprint string. */
+function isValidFingerprint(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !isPreRedacted(value) &&
+    VALID_FINGERPRINT_RE.test(value.trim())
+  );
+}
+
+/** Type guard for safe scalar primitive values allowed in cleartext when allowlisted. */
+function isPrimitiveScalar(
+  value: unknown,
+): value is string | number | boolean | bigint {
+  const kind = typeof value;
+  return (
+    kind === 'string' ||
+    kind === 'number' ||
+    kind === 'boolean' ||
+    kind === 'bigint'
+  );
+}
+
+/** Format a scalar primitive into a safe display string. */
+function safePrimitiveDisplay(
+  value: string | number | boolean | bigint,
+): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '[non-finite]';
+  }
+  return String(value);
+}
+
+/** Fallback deterministic serializer when `canonicalizeJson` rejects exotic values. */
+function safeJsonFallback(value: unknown): string {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? 'InvalidDate' : value.toISOString();
+  }
+  const seen = new WeakSet<object>();
+  try {
+    const serialized = JSON.stringify(value, (_k, v: unknown) => {
+      if (typeof v === 'bigint') {
+        return v.toString();
+      }
+      if (typeof v === 'number' && !Number.isFinite(v)) {
+        return String(v);
+      }
+      if (typeof v === 'object' && v !== null) {
+        if (seen.has(v)) {
+          return '[Circular]';
+        }
+        seen.add(v);
+      }
+      return v;
+    });
+    return serialized ?? String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
+/** Normalize an arbitrary telemetry value into a deterministic string for HMAC input. */
+function normalizeForHmac(value: unknown): string | undefined {
+  if (value === null || value === undefined || value === '') {
+    return undefined;
+  }
+  if (typeof value === 'string') {
+    return isPreRedacted(value) ? undefined : value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (typeof value === 'bigint') {
+    return value.toString();
+  }
+  if (typeof value === 'object') {
+    try {
+      return canonicalizeJson(value);
+    } catch {
+      return safeJsonFallback(value);
+    }
+  }
+  return String(value);
+}
+
+/** Build the deduplicated UTF-16 sorted allowlist and enforce `denyByDefault: true`. */
+function resolvePolicy(options?: SessionMaskerOptions): MaskPolicy {
+  if (
+    options?.policy !== undefined &&
+    (typeof options.policy !== 'object' ||
+      options.policy === null ||
+      Reflect.get(options.policy, 'denyByDefault') !== true)
+  ) {
+    throw new MaskerRefusalError(
+      'DENY_BY_DEFAULT_REQUIRED',
+      'MaskPolicy must enforce denyByDefault: true',
+    );
+  }
+
+  const baseAllowlist = options?.policy
+    ? options.policy.allowlist
+    : DEFAULT_SAFE_ALLOWLIST;
+  const combined = [...baseAllowlist, ...(options?.extraAllowlist ?? [])];
+  const deduped = Array.from(
+    new Set(combined.map((item) => item.trim()).filter((item) => item.length > 0)),
+  ).sort(compareUtf16);
+
+  return Object.freeze({
+    allowlist: Object.freeze(deduped),
+    denyByDefault: true,
+  });
+}
+
+/**
+ * Create an ephemeral, session-scoped PII scrubber and HMAC-SHA256 fingerprinter.
+ *
+ * The 32-byte HMAC key lives exclusively inside the function closure and is
+ * never persisted, logged, or exposed on the returned `SessionMasker`.
+ */
+export function createSessionMasker(
+  options?: SessionMaskerOptions,
+): SessionMasker {
+  const policy = resolvePolicy(options);
+  const allowlistLookup = new Set<string>(
+    policy.allowlist.map((entry) => entry.toLowerCase()),
+  );
+  const sessionKey = randomBytes(32);
+
+  function isAllowlisted(key: string): boolean {
+    return allowlistLookup.has(key.trim().toLowerCase());
+  }
+
+  function computeHmac(key: string, normalized: string): string {
+    const digest = createHmac('sha256', sessionKey)
+      .update(`${key}\u0000${normalized}`)
+      .digest('hex');
+    return `hmac-sha256:${digest}`;
+  }
+
+  function fingerprintValue(key: string, value: unknown): string | undefined {
+    if (value === null || value === undefined || value === '') {
+      return undefined;
+    }
+    if (typeof value === 'string' && isPreRedacted(value)) {
+      return undefined;
+    }
+    if (isMaskedFieldLike(value)) {
+      if (value.state === 'absent' || value.state === 'redacted_refused') {
+        return undefined;
+      }
+      if (value.state === 'masked' || isPreRedacted(value.display)) {
+        return isValidFingerprint(value.fingerprint)
+          ? value.fingerprint.trim()
+          : undefined;
+      }
+      if (value.display === '') {
+        return undefined;
+      }
+      return computeHmac(key, value.display);
+    }
+
+    const normalized = normalizeForHmac(value);
+    if (normalized === undefined) {
+      return undefined;
+    }
+    return computeHmac(key, normalized);
+  }
+
+  function remaskExistingField(key: string, field: MaskedFieldLike): MaskedField {
+    if (field.state === 'redacted_refused') {
+      return {
+        key,
+        state: 'redacted_refused',
+        display: '[redacted_refused]',
+      };
+    }
+    if (field.state === 'absent') {
+      return {
+        key,
+        state: 'absent',
+        display: '[absent]',
+      };
+    }
+    if (field.state === 'masked' || isPreRedacted(field.display)) {
+      if (isValidFingerprint(field.fingerprint)) {
+        return {
+          key,
+          state: 'masked',
+          display: '[pre-redacted]',
+          fingerprint: field.fingerprint.trim(),
+        };
+      }
+      return {
+        key,
+        state: 'masked',
+        display: '[pre-redacted]',
+      };
+    }
+
+    if (field.display === '') {
+      return {
+        key,
+        state: 'absent',
+        display: '[absent]',
+      };
+    }
+
+    const fingerprint = computeHmac(key, field.display);
+    if (isAllowlisted(key)) {
+      return {
+        key,
+        state: 'allowed',
+        display: field.display,
+        fingerprint,
+      };
+    }
+
+    return {
+      key,
+      state: 'masked',
+      display: '[masked]',
+      fingerprint,
+    };
+  }
+
+  function maskField(key: string, value: unknown): MaskedField {
+    if (value === null || value === undefined || value === '') {
+      return {
+        key,
+        state: 'absent',
+        display: '[absent]',
+      };
+    }
+
+    if (isMaskedFieldLike(value)) {
+      return remaskExistingField(key, value);
+    }
+
+    if (typeof value === 'string' && isPreRedacted(value)) {
+      return {
+        key,
+        state: 'masked',
+        display: '[pre-redacted]',
+      };
+    }
+
+    const fingerprint = fingerprintValue(key, value);
+
+    if (isAllowlisted(key) && isPrimitiveScalar(value)) {
+      const display = safePrimitiveDisplay(value);
+      return fingerprint !== undefined
+        ? { key, state: 'allowed', display, fingerprint }
+        : { key, state: 'allowed', display };
+    }
+
+    return fingerprint !== undefined
+      ? { key, state: 'masked', display: '[masked]', fingerprint }
+      : { key, state: 'masked', display: '[masked]' };
+  }
+
+  function maskRecord(
+    record: Readonly<Record<string, unknown>>,
+  ): readonly MaskedField[] {
+    const sortedKeys = Object.keys(record).sort(compareUtf16);
+    return sortedKeys.map((key) => maskField(key, record[key]));
+  }
+
+  function maskStatusMessage(rawMessage: string): string | undefined {
+    if (rawMessage === '') {
+      return undefined;
+    }
+    if (isPreRedacted(rawMessage)) {
+      return '[pre-redacted]';
+    }
+    if (isAllowlisted('status.message') || isAllowlisted('statusMessage')) {
+      return rawMessage;
+    }
+    return '[masked]';
+  }
+
+  function maskSpan(raw: RawTelemetrySpan): TelemetrySpan {
+    const attributes = maskRecord(raw.attributes ?? {});
+    const maskedStatus =
+      raw.statusMessage !== undefined
+        ? maskStatusMessage(raw.statusMessage)
+        : undefined;
+
+    return {
+      spanId: raw.spanId,
+      ...(raw.parentSpanId !== undefined
+        ? { parentSpanId: raw.parentSpanId }
+        : {}),
+      traceId: raw.traceId,
+      name: raw.name,
+      startTimeUnixNano: raw.startTimeUnixNano,
+      endTimeUnixNano: raw.endTimeUnixNano,
+      attributes,
+      statusCode: raw.statusCode,
+      ...(maskedStatus !== undefined ? { statusMessage: maskedStatus } : {}),
+    };
+  }
+
+  function maskLog(raw: RawTelemetryLog): TelemetryLog {
+    const body = maskField('body', raw.body);
+    const attributes = maskRecord(raw.attributes ?? {});
+
+    return {
+      logId: raw.logId,
+      ...(raw.traceId !== undefined ? { traceId: raw.traceId } : {}),
+      ...(raw.spanId !== undefined ? { spanId: raw.spanId } : {}),
+      timestampUnixNano: raw.timestampUnixNano,
+      severity: raw.severity,
+      body,
+      attributes,
+    };
+  }
+
+  function assertSafePayloadMeta(meta: ReplayPayloadMeta): void {
+    const result = assertStepThroughPayloadSafe(meta);
+    if (result.ok) {
+      return;
+    }
+    const hasRevealedError =
+      (typeof meta === 'object' &&
+        meta !== null &&
+        Reflect.get(meta, 'revealed') === true) ||
+      result.errors.some((err) => err.path === '$.revealed');
+    const hasReadOnlyError = result.errors.some(
+      (err) => err.path === '$.readOnly',
+    );
+    const code: MaskerRefusalCode = hasRevealedError
+      ? 'REVEALED_PAYLOAD_REFUSED'
+      : hasReadOnlyError
+        ? 'MUTATION_REPLAY_REFUSED'
+        : 'REVEALED_PAYLOAD_REFUSED';
+    const detail = result.errors.map((err) => err.message).join('; ');
+    throw new MaskerRefusalError(
+      code,
+      detail.length > 0 ? detail : 'Unsafe replay payload refused',
+    );
+  }
+
+  function maskTrace(raw: RawTraceInput): NormalizedTrace {
+    assertSafePayloadMeta(raw.payloadMeta);
+
+    const spans = raw.spans.map(maskSpan);
+    const logs = raw.logs.map(maskLog);
+
+    return {
+      traceId: raw.traceId,
+      ...(raw.commitSha !== undefined ? { commitSha: raw.commitSha } : {}),
+      spans,
+      logs,
+      payloadMeta: {
+        revealed: raw.payloadMeta.revealed,
+        readOnly: raw.payloadMeta.readOnly,
+        source: raw.payloadMeta.source,
+      },
+    };
+  }
+
+  return Object.freeze({
+    policy,
+    fingerprintValue,
+    maskField,
+    maskRecord,
+    maskSpan,
+    maskLog,
+    maskTrace,
+    assertSafePayloadMeta,
+  });
+}
