@@ -49,18 +49,23 @@ function deduplicateEvidence(
   return result;
 }
 
+interface EntryPointResolution {
+  readonly entryPoint: EntryPoint;
+  readonly ambiguousMatch: boolean;
+}
+
 function resolveEntryPoint(
   input: StepThroughInput,
   commitMismatch: boolean,
   warnings: string[],
-): EntryPoint {
+): EntryPointResolution {
   const { entryPoints } = input.map;
   if (input.entryPointId !== undefined) {
     const found = entryPoints.find((ep) => ep.id === input.entryPointId);
     if (found === undefined) {
       throw new Error(`EntryPoint not found: ${input.entryPointId}`);
     }
-    return found;
+    return { entryPoint: found, ambiguousMatch: false };
   }
 
   const firstEntry = entryPoints[0];
@@ -77,20 +82,20 @@ function resolveEntryPoint(
   }
 
   if (matched.length === 1 && matched[0] !== undefined) {
-    return matched[0];
+    return { entryPoint: matched[0], ambiguousMatch: false };
   }
 
   if (matched.length > 1 && matched[0] !== undefined) {
     warnings.push(
-      `Multiple entryPoints (${String(matched.length)}) matched trace spans; selected "${matched[0].id}"`,
+      `Multiple entryPoints (${String(matched.length)}) matched trace spans (${matched.map((e) => e.id).join(', ')}); R1 treated as ambiguous ("Can't tell")`,
     );
-    return matched[0];
+    return { entryPoint: matched[0], ambiguousMatch: true };
   }
 
   warnings.push(
     `No entryPoint evidenced by R1_ENTRY_SPAN_MATCH; falling back to "${firstEntry.id}"`,
   );
-  return firstEntry;
+  return { entryPoint: firstEntry, ambiguousMatch: false };
 }
 
 function findRootCodeNode(
@@ -116,37 +121,124 @@ function findRootCodeNode(
   );
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SIMPLE_IDENT = '[A-Za-z_$][A-Za-z0-9_$]*';
+const SIMPLE_MEMBER_CHAIN = `${SIMPLE_IDENT}(?:\\.${SIMPLE_IDENT})*`;
+const CALL_ARG = `(?:${SIMPLE_MEMBER_CHAIN}|'[^'\\n]*'|"[^"\\n]*"|\\d+)`;
+const CALL_SUFFIX = `(?:\\(\\s*(?:${CALL_ARG}(?:\\s*,\\s*${CALL_ARG})*)?\\s*\\))?`;
+const SIMPLE_FLAG_EXPR_RE = new RegExp(
+  `^${SIMPLE_MEMBER_CHAIN}${CALL_SUFFIX}$`,
+);
+const NON_FLAG_LITERALS = new Set([
+  'true',
+  'false',
+  'null',
+  'undefined',
+  'NaN',
+  'Infinity',
+]);
+const DISALLOWED_COMPOUND_RE = /(?:&&|\|\||[?><+\-*/;])/;
+
+function stripBalancedParens(raw: string): string {
+  let current = raw.trim();
+  while (current.startsWith('(') && current.endsWith(')')) {
+    let depth = 0;
+    let balanced = true;
+    for (let i = 0; i < current.length; i += 1) {
+      const ch = current[i];
+      if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0 && i < current.length - 1) {
+          balanced = false;
+          break;
+        }
+      }
+    }
+    if (!balanced || depth !== 0) {
+      break;
+    }
+    current = current.slice(1, -1).trim();
+  }
+  return current;
 }
 
-function isNegatedFlagCondition(
+function isSimpleFlagAtom(expr: string): boolean {
+  const stripped = stripBalancedParens(expr.replace(/\s+/g, ' ').trim());
+  if (stripped.length === 0 || NON_FLAG_LITERALS.has(stripped)) {
+    return false;
+  }
+  return SIMPLE_FLAG_EXPR_RE.test(stripped);
+}
+
+/**
+ * Classify a branch condition expression as `'positive'`, `'negated'`, or
+ * `'unknown'` (failing closed on compound or non-boolean expressions).
+ */
+export function classifyFlagBranchCondition(
   condition: string | undefined,
-  flagKey: string,
-): boolean {
+): 'positive' | 'negated' | 'unknown' {
   if (condition === undefined) {
-    return false;
+    return 'unknown';
   }
-  const expr = condition.trim();
-  if (expr.length === 0 || expr.includes('&&') || expr.includes('||')) {
-    return false;
+  const collapsed = stripBalancedParens(condition.replace(/\s+/g, ' ').trim());
+  if (collapsed.length === 0) {
+    return 'unknown';
   }
-  const escaped = escapeRegExp(flagKey);
-  if (
-    new RegExp(`^!\\s*\\(?\\s*(?:[A-Za-z0-9_$.]+\\.)?${escaped}\\s*\\)?$`).test(
-      expr,
+
+  // Strip quoted call arguments before checking for compound/arithmetic operators.
+  const withoutQuotedArgs = collapsed
+    .replace(/'(?:\\.|[^'\\])*'/g, '""')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+  if (DISALLOWED_COMPOUND_RE.test(withoutQuotedArgs)) {
+    return 'unknown';
+  }
+
+  if (collapsed.startsWith('!') && !collapsed.startsWith('!=')) {
+    const inner = stripBalancedParens(collapsed.slice(1));
+    return isSimpleFlagAtom(inner) ? 'negated' : 'unknown';
+  }
+
+  const neqTrueMatch = /^(.+?)\s*(?:!==|!=)\s*true$/.exec(collapsed);
+  if (neqTrueMatch?.[1] !== undefined) {
+    return isSimpleFlagAtom(neqTrueMatch[1]) ? 'negated' : 'unknown';
+  }
+
+  const neqFalseMatch = /^(.+?)\s*(?:!==|!=)\s*false$/.exec(collapsed);
+  if (neqFalseMatch?.[1] !== undefined) {
+    return isSimpleFlagAtom(neqFalseMatch[1]) ? 'positive' : 'unknown';
+  }
+
+  const eqFalseMatch = /^(.+?)\s*(?:===|==)\s*false$/.exec(collapsed);
+  if (eqFalseMatch?.[1] !== undefined && !eqFalseMatch[1].endsWith('!')) {
+    return isSimpleFlagAtom(eqFalseMatch[1]) ? 'negated' : 'unknown';
+  }
+
+  const eqTrueMatch = /^(.+?)\s*(?:===|==)\s*true$/.exec(collapsed);
+  if (eqTrueMatch?.[1] !== undefined && !eqTrueMatch[1].endsWith('!')) {
+    return isSimpleFlagAtom(eqTrueMatch[1]) ? 'positive' : 'unknown';
+  }
+
+  if (isSimpleFlagAtom(collapsed)) {
+    return 'positive';
+  }
+
+  return 'unknown';
+}
+
+function isTryBranchNode(
+  branchNode: CodeNode,
+  armNodes: readonly CodeNode[],
+): boolean {
+  if (branchNode.symbol === 'try') {
+    return true;
+  }
+  return (
+    armNodes.length > 0 &&
+    armNodes.every(
+      (arm) => arm.armLabel === 'catch' || arm.armLabel === 'finally',
     )
-  ) {
-    return true;
-  }
-  if (
-    new RegExp(
-      `^(?:[A-Za-z0-9_$.]+\\.)?${escaped}\\s*(?:===?\\s*false|!==?\\s*true)$`,
-    ).test(expr)
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 function computeFlipCondition(
@@ -154,8 +246,9 @@ function computeFlipCondition(
   armNode: CodeNode,
   flagEval: BranchFlagEvaluation | undefined,
 ): string {
-  if (flagEval !== undefined) {
-    const negated = isNegatedFlagCondition(branchNode.condition, flagEval.flagKey);
+  const polarity = classifyFlagBranchCondition(branchNode.condition);
+  if (flagEval !== undefined && polarity !== 'unknown') {
+    const negated = polarity === 'negated';
     if (armNode.armLabel === 'then') {
       return negated
         ? `${flagEval.flagKey} === false`
@@ -168,13 +261,23 @@ function computeFlipCondition(
     }
   }
 
-  const cond = branchNode.condition;
+  const cond = branchNode.condition?.trim();
   if (cond !== undefined && cond.length > 0) {
+    if (
+      armNode.armLabel === 'case' &&
+      armNode.condition !== undefined &&
+      armNode.condition.trim().length > 0
+    ) {
+      return `${cond} === ${armNode.condition.trim()}`;
+    }
     if (armNode.armLabel === 'then') {
       return cond;
     }
     if (armNode.armLabel === 'else') {
       return `!(${cond})`;
+    }
+    if (armNode.armLabel === 'default') {
+      return armNode.symbol;
     }
     return `!(${cond})`;
   }
@@ -206,16 +309,25 @@ export function stepThrough(input: StepThroughInput): StepModel {
     input.logs,
   );
 
-  const commitMismatch =
+  const mapManifestMismatch =
+    input.map.manifest.commitSha !== input.manifest.commitSha;
+  const traceManifestMismatch =
     input.trace.commitSha !== undefined &&
     input.trace.commitSha !== input.manifest.commitSha;
-  if (commitMismatch) {
+  const commitMismatch = mapManifestMismatch || traceManifestMismatch;
+  if (mapManifestMismatch) {
+    warnings.push(
+      `Commit SHA mismatch: map.manifest "${input.map.manifest.commitSha}" vs manifest "${input.manifest.commitSha}"`,
+    );
+  }
+  if (traceManifestMismatch) {
     warnings.push(
       `Commit SHA mismatch: trace "${input.trace.commitSha ?? ''}" vs manifest "${input.manifest.commitSha}"`,
     );
   }
 
-  const entryPoint = resolveEntryPoint(input, commitMismatch, warnings);
+  const entryResolution = resolveEntryPoint(input, commitMismatch, warnings);
+  const { entryPoint, ambiguousMatch } = entryResolution;
 
   const nodeById = new Map<string, CodeNode>();
   for (const node of input.map.nodes) {
@@ -234,9 +346,15 @@ export function stepThrough(input: StepThroughInput): StepModel {
     }
   }
 
-  const r1Result = evaluateEntrySpanMatch(entryPoint, input.trace, {
-    commitMismatch,
-  });
+  const r1Result: RuleEvaluationResult = ambiguousMatch
+    ? {
+        matched: false,
+        ruleId: 'R1_ENTRY_SPAN_MATCH',
+        reason: `Multiple entryPoints matched trace spans for "${entryPoint.label}"; entry match is ambiguous ("Can't tell")`,
+      }
+    : evaluateEntrySpanMatch(entryPoint, input.trace, {
+        commitMismatch,
+      });
 
   const edgeResultById = new Map<string, RuleEvaluationResult>();
   for (const edge of input.map.boundaryEdges) {
@@ -280,41 +398,6 @@ export function stepThrough(input: StepThroughInput): StepModel {
         : {}),
     });
   } else {
-    const hasDirectOrDescendantEvidence = (
-      nodeId: string,
-      visited: Set<string>,
-    ): boolean => {
-      if (visited.has(nodeId)) {
-        return false;
-      }
-      visited.add(nodeId);
-
-      if (nodeId === rootNode.id && r1Result.matched) {
-        return true;
-      }
-
-      const node = nodeById.get(nodeId);
-      if (node === undefined || node.kind === 'unresolved' || !node.resolved) {
-        return false;
-      }
-
-      const nodeEdges = edgesBySourceNodeId.get(nodeId) ?? [];
-      for (const edge of nodeEdges) {
-        const res = edgeResultById.get(edge.id);
-        if (res?.matched === true) {
-          return true;
-        }
-      }
-
-      for (const childId of node.childrenIds) {
-        if (hasDirectOrDescendantEvidence(childId, visited)) {
-          return true;
-        }
-      }
-
-      return false;
-    };
-
     const findBranchFlagEvaluation = (
       branchNode: CodeNode,
     ): BranchFlagEvaluation | undefined => {
@@ -367,6 +450,115 @@ export function stepThrough(input: StepThroughInput): StepModel {
         }
       }
       return first;
+    };
+
+    const hasDirectOrDescendantEvidence = (
+      nodeId: string,
+      visited: Set<string>,
+    ): boolean => {
+      if (visited.has(nodeId)) {
+        return false;
+      }
+      visited.add(nodeId);
+
+      if (nodeId === rootNode.id && r1Result.matched) {
+        return true;
+      }
+
+      const node = nodeById.get(nodeId);
+      if (node === undefined || node.kind === 'unresolved' || !node.resolved) {
+        return false;
+      }
+
+      const nodeEdges = edgesBySourceNodeId.get(nodeId) ?? [];
+
+      if (node.kind === 'branch') {
+        const nonArmChildIds: string[] = [];
+        const armNodes: CodeNode[] = [];
+        for (const childId of node.childrenIds) {
+          const child = nodeById.get(childId);
+          if (child === undefined) {
+            continue;
+          }
+          if (child.kind === 'branch_arm') {
+            armNodes.push(child);
+          } else {
+            nonArmChildIds.push(childId);
+          }
+        }
+
+        if (isTryBranchNode(node, armNodes)) {
+          for (const edge of nodeEdges) {
+            if (edgeResultById.get(edge.id)?.matched === true) {
+              return true;
+            }
+          }
+          for (const childId of node.childrenIds) {
+            if (hasDirectOrDescendantEvidence(childId, new Set(visited))) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        for (const edge of nodeEdges) {
+          if (
+            edge.kind !== 'feature_flag' &&
+            edgeResultById.get(edge.id)?.matched === true
+          ) {
+            return true;
+          }
+        }
+        for (const nonArmId of nonArmChildIds) {
+          if (hasDirectOrDescendantEvidence(nonArmId, new Set(visited))) {
+            return true;
+          }
+        }
+
+        const flagEval = findBranchFlagEvaluation(node);
+        const polarity = classifyFlagBranchCondition(node.condition);
+        const effectiveBranchTruthy =
+          flagEval !== undefined && polarity !== 'unknown'
+            ? polarity === 'negated'
+              ? !flagEval.flagBooleanValue
+              : flagEval.flagBooleanValue
+            : undefined;
+
+        let evidencedArmCount = 0;
+        for (const arm of armNodes) {
+          const descendant = hasDirectOrDescendantEvidence(
+            arm.id,
+            new Set(visited),
+          );
+          const flagMatch =
+            effectiveBranchTruthy !== undefined &&
+            ((effectiveBranchTruthy === true && arm.armLabel === 'then') ||
+              (effectiveBranchTruthy === false && arm.armLabel === 'else'));
+          if (descendant || flagMatch) {
+            evidencedArmCount += 1;
+          }
+        }
+
+        if (evidencedArmCount >= 2) {
+          return false;
+        }
+        return evidencedArmCount === 1;
+      }
+
+      for (const edge of nodeEdges) {
+        const res = edgeResultById.get(edge.id);
+        if (res?.matched === true) {
+          return true;
+        }
+      }
+
+      for (const childId of node.childrenIds) {
+        if (hasDirectOrDescendantEvidence(childId, visited)) {
+          return true;
+        }
+      }
+
+      return false;
     };
 
     const walkVisited = new Set<string>();
@@ -445,7 +637,6 @@ export function stepThrough(input: StepThroughInput): StepModel {
       }
 
       if (node.kind === 'branch') {
-        const flagEval = findBranchFlagEvaluation(node);
         const nonArmChildIds: string[] = [];
         const armNodes: CodeNode[] = [];
 
@@ -464,12 +655,113 @@ export function stepThrough(input: StepThroughInput): StepModel {
           }
         }
 
-        const flagNegated =
-          flagEval !== undefined &&
-          isNegatedFlagCondition(node.condition, flagEval.flagKey);
+        if (isTryBranchNode(node, armNodes)) {
+          const nonArmEvidenced = nonArmChildIds.some((cid) =>
+            hasDirectOrDescendantEvidence(cid, new Set([node.id])),
+          );
+          const tryArmEvaluations = armNodes.map((arm) => ({
+            arm,
+            descendantEvidenced: hasDirectOrDescendantEvidence(
+              arm.id,
+              new Set([node.id]),
+            ),
+          }));
+          const evidencedTryArms = tryArmEvaluations.filter(
+            (entry) => entry.descendantEvidenced,
+          );
+
+          let tryCertainty: Certainty;
+          let tryReason: string;
+          let tryEvidence: readonly EvidenceItem[];
+
+          if (insideConflictingBranch) {
+            tryCertainty = "Can't tell";
+            tryReason =
+              'Parent branch had conflicting telemetry across multiple arms';
+            tryEvidence = [];
+          } else if (
+            directEvidence.length > 0 ||
+            nonArmEvidenced ||
+            evidencedTryArms.length > 0
+          ) {
+            tryCertainty = 'Evidenced';
+            tryEvidence = deduplicateEvidence(directEvidence);
+            if (evidencedTryArms.length > 0) {
+              const armNames = evidencedTryArms
+                .map((e) => e.arm.armLabel ?? e.arm.symbol)
+                .join(', ');
+              tryReason = `Try block arm(s) "${armNames}" evidenced by descendant telemetry`;
+            } else if (nonArmEvidenced) {
+              tryReason = 'Try block evidenced by descendant telemetry';
+            } else {
+              tryReason = matchedSummaries.join('; ');
+            }
+          } else {
+            tryCertainty = "Can't tell";
+            tryReason = commitMismatch
+              ? 'Commit SHA mismatch invalidates branch telemetry evidence'
+              : 'No telemetry evidence observed in try/catch/finally block';
+            tryEvidence = deduplicateEvidence(directEvidence);
+          }
+
+          pushStep({
+            node,
+            depth,
+            certainty: tryCertainty,
+            certaintyReason: tryReason,
+            evidence: tryEvidence,
+            untakenArms: [],
+            boundaryEdges: nodeEdges,
+            ...(firstDurationMs !== undefined
+              ? { durationMs: firstDurationMs }
+              : {}),
+          });
+
+          for (const nonArmId of nonArmChildIds) {
+            visitNode(
+              nonArmId,
+              depth + 1,
+              tryCertainty,
+              insideConflictingBranch,
+            );
+          }
+
+          for (const entry of tryArmEvaluations) {
+            const armLabel = entry.arm.armLabel ?? entry.arm.symbol;
+            if (!insideConflictingBranch && entry.descendantEvidenced) {
+              visitNode(entry.arm.id, depth + 1, 'Evidenced', false, {
+                certainty: 'Evidenced',
+                reason: `Branch arm "${armLabel}" evidenced by descendant telemetry`,
+                evidence: [],
+                conflicting: false,
+              });
+            } else {
+              visitNode(
+                entry.arm.id,
+                depth + 1,
+                "Can't tell",
+                insideConflictingBranch,
+                {
+                  certainty: "Can't tell",
+                  reason: insideConflictingBranch
+                    ? 'Parent branch had conflicting telemetry across multiple arms'
+                    : commitMismatch
+                      ? 'Commit SHA mismatch invalidates branch arm evidence'
+                      : 'Branch arm execution cannot be determined from telemetry',
+                  evidence: [],
+                  conflicting: insideConflictingBranch,
+                },
+              );
+            }
+          }
+          return;
+        }
+
+        const flagEval = findBranchFlagEvaluation(node);
+        const polarity = classifyFlagBranchCondition(node.condition);
         const effectiveBranchTruthy =
-          flagEval !== undefined
-            ? flagNegated
+          flagEval !== undefined && polarity !== 'unknown'
+            ? polarity === 'negated'
               ? !flagEval.flagBooleanValue
               : flagEval.flagBooleanValue
             : undefined;

@@ -1,4 +1,4 @@
-//! Merge into `/Users/jacobfinch/orca/projects/dev-whisper/src-tauri/src/logging.rs`.
+//! Merge into `<path-to-mouthpiece>/src-tauri/src/logging.rs`.
 //!
 //! Additive bridge inside `emit()` / `applog!` under `#[cfg(feature = "otel")]`.
 //! Strictly respects `LOG_TRANSCRIPTS` (already enforced by `said()`): keep

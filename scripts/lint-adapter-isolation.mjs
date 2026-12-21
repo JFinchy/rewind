@@ -9,6 +9,7 @@
  */
 
 import fs from 'node:fs';
+import { builtinModules } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -62,6 +63,9 @@ function findCamelOrSnakeForbiddenTokens(line) {
   const hits = [];
   const identifiers = line.match(/[A-Za-z0-9_]+/g) ?? [];
   for (const ident of identifiers) {
+    if (FORBIDDEN_TOKEN_SET.has(ident.toLowerCase())) {
+      continue;
+    }
     const parts = ident
       .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
@@ -76,8 +80,19 @@ function findCamelOrSnakeForbiddenTokens(line) {
   return hits;
 }
 
-const NODE_BUILTIN_IMPORT_PATTERN =
-  /(?:from\s+|import\s*\(?\s*|require\s*\(\s*)['"](?:node:[^'"]+|fs|path|crypto|child_process|os|http|https|net|tls)['"]/;
+const BARE_NODE_BUILTINS = [
+  ...new Set(
+    builtinModules
+      .map((name) =>
+        name.startsWith('node:') ? name.slice('node:'.length) : name,
+      )
+      .filter((name) => name.length > 0 && !name.startsWith('_')),
+  ),
+].sort((a, b) => b.length - a.length);
+
+const NODE_BUILTIN_IMPORT_PATTERN = new RegExp(
+  `(?:from\\s+|import\\s*\\(?\\s*|require\\s*\\(\\s*)['"](?:node:[^'"]+|${BARE_NODE_BUILTINS.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})['"]`,
+);
 
 /**
  * Recursively collect files with matching extensions under `dir`.
@@ -134,18 +149,20 @@ if (fs.existsSync(PACKAGES_DIR)) {
 
       for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i] ?? '';
+        const lineViolations = new Set();
         FORBIDDEN_PATTERN.lastIndex = 0;
         const matches = [...line.matchAll(FORBIDDEN_PATTERN)];
         for (const match of matches) {
-          violations.push(
+          lineViolations.add(
             `${relPath}:${i + 1}: forbidden vendor/framework token "${match[0]}"`,
           );
         }
         for (const compoundHit of findCamelOrSnakeForbiddenTokens(line)) {
-          violations.push(
+          lineViolations.add(
             `${relPath}:${i + 1}: forbidden vendor/framework identifier "${compoundHit}"`,
           );
         }
+        violations.push(...lineViolations);
       }
     }
   }
@@ -180,7 +197,7 @@ if (fs.existsSync(PACKAGES_DIR)) {
     }
     const srcFiles = collectFiles(
       srcDir,
-      new Set(['.ts', '.tsx', '.js', '.mjs']),
+      new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs']),
     );
     for (const filePath of srcFiles) {
       const relPath = path.relative(ROOT_DIR, filePath);

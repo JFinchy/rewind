@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   SCHEMA_VERSION,
   validateHistoryLedger,
@@ -19,6 +20,42 @@ import {
 import { extractPrMetadata, readFirstParentHistory } from './git-log.js';
 
 const DEFAULT_MAX_COMMITS = 50;
+const TSCONFIG_FILE_RE = /(?:^|\/)tsconfig[^/]*\.json$/i;
+
+function shouldBypassFastPath(
+  afterSlice: EntryPointSlice,
+  touchedFiles: readonly string[],
+): boolean {
+  const hasIpcInvoke = afterSlice.boundaryEdges.some(
+    (edge) => edge.kind === 'ipc_invoke',
+  );
+  const reachableDirs = new Set<string>();
+  for (const rf of afterSlice.reachableFiles) {
+    const dir = path.posix.dirname(rf);
+    if (dir !== '.' && dir.length > 0) {
+      reachableDirs.add(`${dir}/`);
+    }
+  }
+
+  for (const file of touchedFiles) {
+    if (afterSlice.reachableFiles.has(file)) {
+      return true;
+    }
+    if (TSCONFIG_FILE_RE.test(file)) {
+      return true;
+    }
+    if (hasIpcInvoke && file.endsWith('.rs')) {
+      return true;
+    }
+    for (const dirPrefix of reachableDirs) {
+      if (file.startsWith(dirPrefix)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
 
 /** Configuration options for building a path-scoped `HistoryLedger`. */
 export interface BuildHistoryLedgerOptions {
@@ -113,7 +150,7 @@ export async function buildHistoryLedger(
       diff = classifySlicesDiff(null, afterSlice, commit.touchedFiles);
     } else if (
       afterSlice !== null &&
-      !commit.touchedFiles.some((file) => afterSlice.reachableFiles.has(file))
+      !shouldBypassFastPath(afterSlice, commit.touchedFiles)
     ) {
       // Fast-path pre-filter: zero overlap with reachable files means we can
       // classify as outside_path without rebuilding beforeMap.

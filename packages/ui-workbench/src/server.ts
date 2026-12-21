@@ -14,9 +14,11 @@ import {
   validateStepModel,
   validateVisualStage,
   type MaskedField,
+  type NormalizedTrace,
   type SafetyProperty,
   type StepModel,
   type TelemetryLog,
+  type TelemetrySpan,
 } from '@rewind/core-model';
 import { stepThrough } from '@rewind/evidence-engine';
 import { createSessionMasker } from '@rewind/masker';
@@ -39,10 +41,12 @@ import type {
   WorkbenchCaseSummary,
   WorkbenchServer,
   WorkbenchServerOptions,
+  WorkbenchTraceHop,
 } from './types.js';
 import {
   buildVisualStageForCase,
-  collectEvidencedItemIds,
+  collectEvidencedItemIdsByStepNumber,
+  isSafetyPropertyVerifiedEvidenced,
 } from './visual-stage.js';
 
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
@@ -53,8 +57,99 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 4310;
+const MAX_CACHED_LIVE_CASES = 20;
 const HEX_TRACE_ID_RE = /^[0-9a-f]{16,32}$/i;
 const REVEALED_QUERY_RE = /(?:^|[?&])(?:revealed|unmasked)=true(?:&|$)/i;
+
+/**
+ * Validate that a telemetry adapter base URL is a well-formed `http:` or `https:` URL.
+ */
+export function validateTelemetryBaseUrl(
+  rawUrl: string,
+  label: string,
+): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid ${label} URL: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(
+      `Invalid ${label} URL protocol "${parsed.protocol}": expected http: or https:`,
+    );
+  }
+  return rawUrl;
+}
+
+function parseNanoBigInt(raw: string): bigint | undefined {
+  try {
+    return BigInt(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function computeSpanDurationMs(span: TelemetrySpan): number {
+  const start = parseNanoBigInt(span.startTimeUnixNano);
+  const end = parseNanoBigInt(span.endTimeUnixNano);
+  if (start === undefined || end === undefined || end <= start) {
+    return 0;
+  }
+  return Math.round(Number(end - start) / 10_000) / 100;
+}
+
+function deriveLiveTraceDurationAndHops(trace: NormalizedTrace): {
+  readonly totalDurationMs: number;
+  readonly hops: readonly WorkbenchTraceHop[];
+} {
+  const sortedSpans = [...trace.spans].sort((a, b) => {
+    const aStart = parseNanoBigInt(a.startTimeUnixNano) ?? 0n;
+    const bStart = parseNanoBigInt(b.startTimeUnixNano) ?? 0n;
+    if (aStart < bStart) return -1;
+    if (aStart > bStart) return 1;
+    return a.spanId < b.spanId ? -1 : a.spanId > b.spanId ? 1 : 0;
+  });
+
+  let minStart: bigint | undefined;
+  let maxEnd: bigint | undefined;
+  for (const span of sortedSpans) {
+    const s = parseNanoBigInt(span.startTimeUnixNano);
+    const e = parseNanoBigInt(span.endTimeUnixNano);
+    if (s !== undefined && (minStart === undefined || s < minStart)) {
+      minStart = s;
+    }
+    if (e !== undefined && (maxEnd === undefined || e > maxEnd)) {
+      maxEnd = e;
+    }
+  }
+
+  const totalDurationMs =
+    minStart !== undefined && maxEnd !== undefined && maxEnd > minStart
+      ? Math.round(Number(maxEnd - minStart) / 10_000) / 100
+      : 0;
+
+  const hops: WorkbenchTraceHop[] = sortedSpans.map((span) => ({
+    id: `hop-${span.spanId}`,
+    badge:
+      span.statusCode === 'error'
+        ? 'ERR'
+        : span.parentSpanId === undefined
+          ? 'ROOT'
+          : 'SPAN',
+    badgeTone:
+      span.statusCode === 'error'
+        ? 'amber'
+        : span.parentSpanId === undefined
+          ? 'blue'
+          : 'violet',
+    title: span.name,
+    durationMs: computeSpanDurationMs(span),
+    detail: `Span ${span.spanId} (${span.statusCode})`,
+  }));
+
+  return { totalDurationMs, hops };
+}
 
 const SENSITIVE_PII_KEYS: ReadonlySet<string> = new Set([
   'email',
@@ -194,7 +289,9 @@ function validateRegisteredCase(workbenchCase: WorkbenchCase): void {
     );
   }
 
-  const evidencedIds = collectEvidencedItemIds(workbenchCase.stepModel);
+  const evidencedIdsByStepNumber = collectEvidencedItemIdsByStepNumber(
+    workbenchCase.stepModel,
+  );
   const checkSafetyList = (
     properties: readonly SafetyProperty[],
     sourceLabel: string,
@@ -203,12 +300,15 @@ function validateRegisteredCase(workbenchCase: WorkbenchCase): void {
       if (sp.status !== 'verified') {
         continue;
       }
-      const hasRealEvidence =
-        sp.evidenceRefs.length > 0 &&
-        sp.evidenceRefs.some((ref) => evidencedIds.has(ref));
-      if (!hasRealEvidence) {
+      if (
+        !isSafetyPropertyVerifiedEvidenced(
+          sp,
+          workbenchCase.stepModel,
+          evidencedIdsByStepNumber,
+        )
+      ) {
         throw new Error(
-          `Refused case "${workbenchCase.id}": verified SafetyProperty "${sp.id}" in ${sourceLabel} lacks a real EvidenceItem.id from an Evidenced step`,
+          `Refused case "${workbenchCase.id}": verified SafetyProperty "${sp.id}" in ${sourceLabel} lacks valid EvidenceItem.id refs scoped to existing Evidenced relatedStepNumbers`,
         );
       }
     }
@@ -332,6 +432,12 @@ export function createWorkbenchServer(
       `Refused non-loopback host "${host}": Rewind workbench must bind strictly to loopback (127.0.0.1, localhost, or ::1)`,
     );
   }
+  if (options?.tempoUrl !== undefined) {
+    validateTelemetryBaseUrl(options.tempoUrl, '--tempo');
+  }
+  if (options?.lokiUrl !== undefined) {
+    validateTelemetryBaseUrl(options.lokiUrl, '--loki');
+  }
 
   const configuredPort = options?.port ?? DEFAULT_PORT;
   let boundPort = configuredPort;
@@ -364,6 +470,25 @@ export function createWorkbenchServer(
 
   function registerCase(workbenchCase: WorkbenchCase): void {
     validateRegisteredCase(workbenchCase);
+    if (workbenchCase.source === 'live_otel') {
+      if (cases.has(workbenchCase.id)) {
+        cases.delete(workbenchCase.id);
+      }
+      const liveIds: string[] = [];
+      for (const [id, item] of cases.entries()) {
+        if (item.source === 'live_otel') {
+          liveIds.push(id);
+        }
+      }
+      while (liveIds.length >= MAX_CACHED_LIVE_CASES) {
+        const oldestId = liveIds.shift();
+        if (oldestId === undefined) {
+          break;
+        }
+        cases.delete(oldestId);
+        sandboxConfigs.delete(oldestId);
+      }
+    }
     cases.set(workbenchCase.id, workbenchCase);
     if (!sandboxConfigs.has(workbenchCase.id)) {
       const dataCfg = getSandboxConfigForCase(workbenchCase);
@@ -432,13 +557,20 @@ export function createWorkbenchServer(
         historyLedger: templateCase.historyLedger,
       });
 
+      const { totalDurationMs, hops } = deriveLiveTraceDurationAndHops(trace);
+      const { sandboxFlags: _omittedSandboxFlags, ...templateWithoutSandbox } =
+        templateCase;
       const liveCase: WorkbenchCase = {
-        ...templateCase,
+        ...templateWithoutSandbox,
         id: `live-${trace.traceId.slice(0, 12)}`,
         title: `${templateCase.appId} — Live Trace ${trace.traceId.slice(0, 8)}`,
         source: 'live_otel',
         traceId: trace.traceId,
-        statusLabel: 'Live OTel · Masked',
+        statusLabel: trace.spans.some((s) => s.statusCode === 'error')
+          ? 'Live OTel · Error · Masked'
+          : 'Live OTel · Masked',
+        totalDurationMs,
+        hops,
         stepModel,
         correlatedLogs: lokiLogs.length > 0 ? lokiLogs : trace.logs,
         visualStage,
@@ -469,7 +601,13 @@ export function createWorkbenchServer(
 
     const headOnly = method === 'HEAD';
     const rawUrl = req.url ?? '/';
-    const parsedUrl = new URL(rawUrl, `http://${host === '::1' ? '[::1]' : host}`);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl, `http://${host === '::1' ? '[::1]' : host}`);
+    } catch {
+      sendJson(res, 400, { error: 'Malformed request URL' }, headOnly);
+      return;
+    }
 
     let hasRevealedQueryParam = REVEALED_QUERY_RE.test(parsedUrl.search);
     if (!hasRevealedQueryParam) {

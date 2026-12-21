@@ -2,19 +2,23 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createMcpServer } from './server.js';
 
-interface ParsedMcpCliArgs {
+/** Parsed CLI options for the Rewind MCP server entrypoint. */
+export interface ParsedMcpCliArgs {
   readonly http: boolean;
   readonly host?: string;
   readonly port?: number;
   readonly auditLogPath?: string;
+  readonly allowedRepoRoots?: readonly string[];
   readonly help: boolean;
 }
 
-function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
+/** Parse Rewind MCP CLI arguments into validated options. */
+export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
   let http = false;
   let host: string | undefined;
   let port: number | undefined;
   let auditLogPath: string | undefined;
+  const allowedRepoRoots: string[] = [];
   let help = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -39,7 +43,11 @@ function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
       if (eqIdx < 0) {
         i += 1;
       }
-      if (nextValue === undefined || nextValue.length === 0) {
+      if (
+        nextValue === undefined ||
+        nextValue.length === 0 ||
+        (eqIdx < 0 && nextValue.startsWith('-'))
+      ) {
         throw new Error(`Missing value for CLI flag ${flag}`);
       }
       return nextValue;
@@ -51,6 +59,9 @@ function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
         break;
       case '--port': {
         const rawPort = consumeNext();
+        if (!/^\d+$/.test(rawPort)) {
+          throw new Error(`Invalid --port value: "${rawPort}"`);
+        }
         const parsed = Number(rawPort);
         if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
           throw new Error(`Invalid --port value: "${rawPort}"`);
@@ -61,6 +72,14 @@ function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
       case '--audit-log':
         auditLogPath = consumeNext();
         break;
+      case '--allowed-repo-root': {
+        const rawRoot = consumeNext().trim();
+        if (rawRoot.length === 0) {
+          throw new Error(`Missing value for CLI flag ${flag}`);
+        }
+        allowedRepoRoots.push(rawRoot);
+        break;
+      }
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -71,6 +90,7 @@ function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
     ...(host !== undefined ? { host } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(auditLogPath !== undefined ? { auditLogPath } : {}),
+    ...(allowedRepoRoots.length > 0 ? { allowedRepoRoots } : {}),
     help,
   };
 }
@@ -81,16 +101,18 @@ function printHelp(): void {
       'Rewind MCP Server (Auth-Gated, Loopback-Only, Zero-PII)',
       '',
       'Environment:',
-      '  REWIND_MCP_TOKEN    Required authentication token (>= 16 non-whitespace chars)',
+      '  REWIND_MCP_TOKEN               Required authentication token (>= 16 non-whitespace chars)',
+      '  REWIND_MCP_ALLOWED_REPO_ROOTS  Optional allowed repo root dirs (delimited by path.delimiter)',
       '',
       'Usage: rewind-mcp [options]',
       '',
       'Options:',
-      '  --http              Run HTTP JSON-RPC transport (default: stdio)',
-      '  --host <loopback>   Loopback host for HTTP mode (default: 127.0.0.1)',
-      '  --port <number>     Port for HTTP mode (default: 0)',
-      '  --audit-log <path>  Append sanitized AuditRecord JSONL lines to file',
-      '  --help, -h          Show this help message',
+      '  --http                         Run HTTP JSON-RPC transport (default: stdio)',
+      '  --host <loopback>              Loopback host for HTTP mode (default: 127.0.0.1)',
+      '  --port <number>                Port for HTTP mode (default: 0)',
+      '  --audit-log <path>             Append sanitized AuditRecord JSONL lines to file',
+      '  --allowed-repo-root <dir>      Restrict repoPath lookups to dir (repeatable)',
+      '  --help, -h                     Show this help message',
     ].join('\n'),
   );
 }
@@ -106,12 +128,28 @@ export async function runMcpCli(
     return;
   }
 
+  const envAllowedRootsRaw = env['REWIND_MCP_ALLOWED_REPO_ROOTS'];
+  const envAllowedRoots =
+    envAllowedRootsRaw !== undefined
+      ? envAllowedRootsRaw
+          .split(path.delimiter)
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0)
+      : [];
+  const allowedRepoRoots =
+    args.allowedRepoRoots !== undefined
+      ? args.allowedRepoRoots
+      : envAllowedRoots.length > 0
+        ? envAllowedRoots
+        : undefined;
+
   const authToken = env['REWIND_MCP_TOKEN'] ?? '';
   const server = createMcpServer({
     authToken,
     ...(args.auditLogPath !== undefined
       ? { auditLogPath: args.auditLogPath }
       : {}),
+    ...(allowedRepoRoots !== undefined ? { allowedRepoRoots } : {}),
   });
 
   const shutdown = (): void => {

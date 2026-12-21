@@ -59,12 +59,286 @@ const FORBIDDEN_TIMESTAMP_KEY_SET: ReadonlySet<string> = new Set(
   FORBIDDEN_MAP_TIMESTAMP_KEYS,
 );
 
+const SOURCE_LOCATION_KEYS: ReadonlySet<string> = new Set([
+  'file',
+  'line',
+  'endLine',
+  'column',
+  'endColumn',
+]);
+
+const MASKED_FIELD_KEYS: ReadonlySet<string> = new Set([
+  'key',
+  'state',
+  'display',
+  'fingerprint',
+]);
+
+const ENTRY_POINT_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'kind',
+  'symbol',
+  'label',
+  'file',
+  'line',
+  'endLine',
+  'commitSha',
+  'astHash',
+  'language',
+  'metadata',
+]);
+
+const BOUNDARY_EDGE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'kind',
+  'sourceNodeId',
+  'target',
+  'staticKey',
+  'resolved',
+  'unresolvedReason',
+  'location',
+  'metadata',
+]);
+
+const CODE_NODE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'kind',
+  'symbol',
+  'location',
+  'astHash',
+  'parentId',
+  'childrenIds',
+  'condition',
+  'armLabel',
+  'foldable',
+  'resolved',
+  'unresolvedReason',
+]);
+
+const CODE_MAP_MANIFEST_KEYS: ReadonlySet<string> = new Set([
+  'schemaVersion',
+  'appId',
+  'commitSha',
+  'compilerVersion',
+  'contentHash',
+  'languages',
+  'sourceFileCount',
+]);
+
+const CODE_MAP_KEYS: ReadonlySet<string> = new Set([
+  'manifest',
+  'entryPoints',
+  'nodes',
+  'boundaryEdges',
+]);
+
+const EVIDENCE_ITEM_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'source',
+  'sourceRef',
+  'summary',
+  'matchedFields',
+]);
+
+const UNTAKEN_ARM_KEYS: ReadonlySet<string> = new Set([
+  'nodeId',
+  'label',
+  'location',
+  'flipCondition',
+  'flagKey',
+  'reason',
+]);
+
+const EXECUTION_STEP_KEYS: ReadonlySet<string> = new Set([
+  'stepId',
+  'stepNumber',
+  'nodeId',
+  'kind',
+  'symbol',
+  'location',
+  'depth',
+  'certainty',
+  'certaintyReason',
+  'evidence',
+  'untakenArms',
+  'boundaryEdges',
+  'foldedPseudocode',
+  'durationMs',
+]);
+
+const DATA_TIMELINE_HOP_KEYS: ReadonlySet<string> = new Set([
+  'hopIndex',
+  'stepId',
+  'label',
+  'fingerprint',
+  'status',
+  'maskedValue',
+]);
+
+const DATA_TIMELINE_ENTRY_KEYS: ReadonlySet<string> = new Set([
+  'key',
+  'hops',
+  'mutatedBetweenHops',
+]);
+
+const CERTAINTY_SUMMARY_KEYS: ReadonlySet<string> = new Set([
+  'evidenced',
+  'inferred',
+  'cantTell',
+]);
+
+const STEP_MODEL_KEYS: ReadonlySet<string> = new Set([
+  'schemaVersion',
+  'traceId',
+  'commitSha',
+  'entryPointId',
+  'certaintySummary',
+  'steps',
+  'dataTimeline',
+  'warnings',
+]);
+
+const HISTORY_COMMIT_ENTRY_KEYS: ReadonlySet<string> = new Set([
+  'commitSha',
+  'parentSha',
+  'isMergeCommit',
+  'tier',
+  'title',
+  'authorDateIso',
+  'prNumber',
+  'prWhy',
+  'touchedNodeIds',
+  'touchedFiles',
+  'addedBranches',
+  'removedBranches',
+  'addedBoundaryEdges',
+  'removedBoundaryEdges',
+]);
+
+const HISTORY_TIER_COUNTS_KEYS: ReadonlySet<string> = new Set([
+  'changedPath',
+  'editedLogic',
+  'outsidePath',
+]);
+
+const HISTORY_LEDGER_KEYS: ReadonlySet<string> = new Set([
+  'schemaVersion',
+  'appId',
+  'entryPointId',
+  'headCommitSha',
+  'baseCommitSha',
+  'entries',
+  'tierCounts',
+]);
+
+const ARCHITECTURE_NODE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'kind',
+  'label',
+  'sublabel',
+]);
+
+const ARCHITECTURE_EDGE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'fromNodeId',
+  'toNodeId',
+  'label',
+  'kind',
+]);
+
+const ARCHITECTURE_GRAPH_KEYS: ReadonlySet<string> = new Set([
+  'nodes',
+  'edges',
+]);
+
+const WEB_VITALS_SNAPSHOT_KEYS: ReadonlySet<string> = new Set([
+  'lcpMs',
+  'inpMs',
+  'cls',
+  'ttfbMs',
+]);
+
+const VIEWPORT_KEYS: ReadonlySet<string> = new Set(['width', 'height']);
+
+const UI_VERIFICATION_FRAME_KEYS: ReadonlySet<string> = new Set([
+  'frameId',
+  'timestampOffsetMs',
+  'label',
+  'screenshotRef',
+  'viewport',
+  'webVitals',
+]);
+
+const STATE_MACHINE_TRANSITION_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'fromState',
+  'toState',
+  'event',
+  'guard',
+]);
+
+const STATE_MACHINE_MODEL_KEYS: ReadonlySet<string> = new Set([
+  'initialState',
+  'states',
+  'transitions',
+]);
+
+const SAFETY_PROPERTY_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'statement',
+  'status',
+  'relatedStepNumbers',
+  'evidenceRefs',
+]);
+
+const VISUAL_STAGE_STEP_KEYS: ReadonlySet<string> = new Set([
+  'stepNumber',
+  'executionStepId',
+  'caption',
+  'activeArchitectureNodeIds',
+  'activeArchitectureEdgeIds',
+  'uiFrameId',
+  'activeState',
+  'transitionId',
+]);
+
+const VISUAL_STAGE_KEYS: ReadonlySet<string> = new Set([
+  'schemaVersion',
+  'commitSha',
+  'entryPointId',
+  'availableModes',
+  'steps',
+  'architecture',
+  'uiFrames',
+  'stateMachine',
+  'safetyProperties',
+]);
+
+const REPLAY_PAYLOAD_META_KEYS: ReadonlySet<string> = new Set([
+  'revealed',
+  'readOnly',
+  'source',
+]);
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }
   const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+function checkNoUnknownKeys(
+  obj: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+  path: string,
+  errors: ValidationError[],
+): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.has(key)) {
+      pushError(errors, `${path}.${key}`, `Unknown property "${key}"`);
+    }
+  }
 }
 
 function pushError(
@@ -166,18 +440,20 @@ function checkOptionalInteger(
   path: string,
   errors: ValidationError[],
   min: number,
-): void {
+): number | undefined {
   const val = obj[key];
-  if (
-    val !== undefined &&
-    (typeof val !== 'number' || !Number.isInteger(val) || val < min)
-  ) {
+  if (val === undefined) {
+    return undefined;
+  }
+  if (typeof val !== 'number' || !Number.isInteger(val) || val < min) {
     pushError(
       errors,
       `${path}.${key}`,
       `Must be an integer >= ${String(min)} when provided`,
     );
+    return undefined;
   }
+  return val;
 }
 
 function checkNonNegativeNumber(
@@ -309,9 +585,13 @@ function validateSourceLocationInternal(
     pushError(errors, path, 'Must be an object');
     return;
   }
+  checkNoUnknownKeys(value, SOURCE_LOCATION_KEYS, path, errors);
   checkNonEmptyString(value, 'file', path, errors);
-  checkInteger(value, 'line', path, errors, 1);
-  checkOptionalInteger(value, 'endLine', path, errors, 1);
+  const line = checkInteger(value, 'line', path, errors, 1);
+  const endLine = checkOptionalInteger(value, 'endLine', path, errors, 1);
+  if (line !== undefined && endLine !== undefined && endLine < line) {
+    pushError(errors, `${path}.endLine`, 'Must be >= line');
+  }
   checkOptionalInteger(value, 'column', path, errors, 1);
   checkOptionalInteger(value, 'endColumn', path, errors, 1);
 }
@@ -325,6 +605,7 @@ function validateMaskedFieldInternal(
     pushError(errors, path, 'MaskedField must be an object');
     return;
   }
+  checkNoUnknownKeys(value, MASKED_FIELD_KEYS, path, errors);
   checkNonEmptyString(value, 'key', path, errors);
   checkEnum(value, 'state', MASK_STATES, path, errors);
   checkString(value, 'display', path, errors);
@@ -340,6 +621,7 @@ function validateEntryPointInternal(
     pushError(errors, path, 'EntryPoint must be an object');
     return;
   }
+  checkNoUnknownKeys(value, ENTRY_POINT_KEYS, path, errors);
   checkNonEmptyString(value, 'id', path, errors);
   checkEnum(value, 'kind', ENTRY_POINT_KINDS, path, errors);
   checkNonEmptyString(value, 'symbol', path, errors);
@@ -362,6 +644,7 @@ function validateBoundaryEdgeInternal(
     pushError(errors, path, 'BoundaryEdge must be an object');
     return;
   }
+  checkNoUnknownKeys(value, BOUNDARY_EDGE_KEYS, path, errors);
   checkNonEmptyString(value, 'id', path, errors);
   checkEnum(value, 'kind', BOUNDARY_EDGE_KINDS, path, errors);
   checkNonEmptyString(value, 'sourceNodeId', path, errors);
@@ -389,6 +672,7 @@ function validateCodeNodeInternal(
     pushError(errors, path, 'CodeNode must be an object');
     return;
   }
+  checkNoUnknownKeys(value, CODE_NODE_KEYS, path, errors);
   checkNonEmptyString(value, 'id', path, errors);
   checkEnum(value, 'kind', CODE_NODE_KINDS, path, errors);
   checkNonEmptyString(value, 'symbol', path, errors);
@@ -399,8 +683,11 @@ function validateCodeNodeInternal(
   );
   checkNonEmptyString(value, 'astHash', path, errors);
   const parentId = value['parentId'];
-  if (parentId !== null && typeof parentId !== 'string') {
-    pushError(errors, `${path}.parentId`, 'Must be a string or null');
+  if (
+    parentId !== null &&
+    (typeof parentId !== 'string' || parentId.length === 0)
+  ) {
+    pushError(errors, `${path}.parentId`, 'Must be a non-empty string or null');
   }
   checkStringArray(value, 'childrenIds', path, errors, true);
   checkOptionalString(value, 'condition', path, errors);
@@ -485,6 +772,7 @@ export function assertStepThroughPayloadSafe(
     pushError(errors, path, 'ReplayPayloadMeta must be an object');
     return makeResult<ReplayPayloadMeta>(meta, errors);
   }
+  checkNoUnknownKeys(meta, REPLAY_PAYLOAD_META_KEYS, path, errors);
   const revealed = checkBoolean(meta, 'revealed', path, errors);
   const readOnly = checkBoolean(meta, 'readOnly', path, errors);
   const source = checkEnum(meta, 'source', REPLAY_SOURCES, path, errors);
@@ -535,12 +823,14 @@ export function validateCodeMap(value: unknown): ValidationResult<CodeMap> {
     pushError(errors, path, 'CodeMap must be an object');
     return makeResult<CodeMap>(value, errors);
   }
+  checkNoUnknownKeys(value, CODE_MAP_KEYS, path, errors);
 
   const manifest = value['manifest'];
   if (!isPlainRecord(manifest)) {
     pushError(errors, `${path}.manifest`, 'Must be an object');
   } else {
     const mPath = `${path}.manifest`;
+    checkNoUnknownKeys(manifest, CODE_MAP_MANIFEST_KEYS, mPath, errors);
     checkSchemaVersion(manifest, mPath, errors);
     checkNonEmptyString(manifest, 'appId', mPath, errors);
     checkNonEmptyString(manifest, 'commitSha', mPath, errors);
@@ -600,6 +890,7 @@ export function validateStepModel(value: unknown): ValidationResult<StepModel> {
     pushError(errors, path, 'StepModel must be an object');
     return makeResult<StepModel>(value, errors);
   }
+  checkNoUnknownKeys(value, STEP_MODEL_KEYS, path, errors);
 
   checkSchemaVersion(value, path, errors);
   checkNonEmptyString(value, 'traceId', path, errors);
@@ -622,6 +913,7 @@ export function validateStepModel(value: unknown): ValidationResult<StepModel> {
         pushError(errors, sPath, 'ExecutionStep must be an object');
         continue;
       }
+      checkNoUnknownKeys(step, EXECUTION_STEP_KEYS, sPath, errors);
       checkNonEmptyString(step, 'stepId', sPath, errors);
       checkInteger(step, 'stepNumber', sPath, errors, 1);
       checkNonEmptyString(step, 'nodeId', sPath, errors);
@@ -662,6 +954,7 @@ export function validateStepModel(value: unknown): ValidationResult<StepModel> {
             pushError(errors, ePath, 'EvidenceItem must be an object');
             continue;
           }
+          checkNoUnknownKeys(ev, EVIDENCE_ITEM_KEYS, ePath, errors);
           checkNonEmptyString(ev, 'id', ePath, errors);
           checkEnum(ev, 'source', EVIDENCE_SOURCES, ePath, errors);
           checkNonEmptyString(ev, 'sourceRef', ePath, errors);
@@ -692,6 +985,7 @@ export function validateStepModel(value: unknown): ValidationResult<StepModel> {
             pushError(errors, uPath, 'UntakenArm must be an object');
             continue;
           }
+          checkNoUnknownKeys(arm, UNTAKEN_ARM_KEYS, uPath, errors);
           checkNonEmptyString(arm, 'nodeId', uPath, errors);
           checkNonEmptyString(arm, 'label', uPath, errors);
           validateSourceLocationInternal(
@@ -725,6 +1019,7 @@ export function validateStepModel(value: unknown): ValidationResult<StepModel> {
     pushError(errors, `${path}.certaintySummary`, 'Must be an object');
   } else {
     const cPath = `${path}.certaintySummary`;
+    checkNoUnknownKeys(summary, CERTAINTY_SUMMARY_KEYS, cPath, errors);
     const evidenced = checkInteger(summary, 'evidenced', cPath, errors, 0);
     const inferred = checkInteger(summary, 'inferred', cPath, errors, 0);
     const cantTell = checkInteger(summary, 'cantTell', cPath, errors, 0);
@@ -764,6 +1059,7 @@ export function validateStepModel(value: unknown): ValidationResult<StepModel> {
         pushError(errors, dPath, 'DataTimeline must be an object');
         continue;
       }
+      checkNoUnknownKeys(timeline, DATA_TIMELINE_ENTRY_KEYS, dPath, errors);
       checkNonEmptyString(timeline, 'key', dPath, errors);
       const hops = timeline['hops'];
       if (!Array.isArray(hops)) {
@@ -776,6 +1072,7 @@ export function validateStepModel(value: unknown): ValidationResult<StepModel> {
             pushError(errors, hPath, 'DataTimelineHop must be an object');
             continue;
           }
+          checkNoUnknownKeys(hop, DATA_TIMELINE_HOP_KEYS, hPath, errors);
           checkInteger(hop, 'hopIndex', hPath, errors, 0);
           checkNonEmptyString(hop, 'stepId', hPath, errors);
           checkNonEmptyString(hop, 'label', hPath, errors);
@@ -839,6 +1136,7 @@ export function validateHistoryLedger(
     pushError(errors, path, 'HistoryLedger must be an object');
     return makeResult<HistoryLedger>(value, errors);
   }
+  checkNoUnknownKeys(value, HISTORY_LEDGER_KEYS, path, errors);
 
   checkSchemaVersion(value, path, errors);
   checkNonEmptyString(value, 'appId', path, errors);
@@ -872,12 +1170,27 @@ export function validateHistoryLedger(
         pushError(errors, ePath, 'HistoryCommitEntry must be an object');
         continue;
       }
+      checkNoUnknownKeys(entry, HISTORY_COMMIT_ENTRY_KEYS, ePath, errors);
       checkNonEmptyString(entry, 'commitSha', ePath, errors);
       const parentSha = entry['parentSha'];
-      if (parentSha !== null && typeof parentSha !== 'string') {
-        pushError(errors, `${ePath}.parentSha`, 'Must be a string or null');
+      if (
+        parentSha !== null &&
+        (typeof parentSha !== 'string' || parentSha.length === 0)
+      ) {
+        pushError(
+          errors,
+          `${ePath}.parentSha`,
+          'Must be a non-empty string or null',
+        );
       }
-      checkBoolean(entry, 'isMergeCommit', ePath, errors);
+      const isMergeCommit = checkBoolean(entry, 'isMergeCommit', ePath, errors);
+      if (isMergeCommit === true && parentSha === null) {
+        pushError(
+          errors,
+          `${ePath}.parentSha`,
+          'Merge commit must have a non-null parentSha',
+        );
+      }
       const tier = checkEnum(entry, 'tier', HISTORY_TIERS, ePath, errors);
       if (tier === 'changed_path') {
         actualChangedPath += 1;
@@ -904,6 +1217,7 @@ export function validateHistoryLedger(
     pushError(errors, `${path}.tierCounts`, 'Must be an object');
   } else {
     const tPath = `${path}.tierCounts`;
+    checkNoUnknownKeys(tierCounts, HISTORY_TIER_COUNTS_KEYS, tPath, errors);
     const changedPath = checkInteger(tierCounts, 'changedPath', tPath, errors, 0);
     const editedLogic = checkInteger(tierCounts, 'editedLogic', tPath, errors, 0);
     const outsidePath = checkInteger(tierCounts, 'outsidePath', tPath, errors, 0);
@@ -945,6 +1259,7 @@ export function validateVisualStage(
     pushError(errors, path, 'VisualStage must be an object');
     return makeResult<VisualStage>(value, errors);
   }
+  checkNoUnknownKeys(value, VISUAL_STAGE_KEYS, path, errors);
 
   checkSchemaVersion(value, path, errors);
   checkNonEmptyString(value, 'commitSha', path, errors);
@@ -980,6 +1295,7 @@ export function validateVisualStage(
         pushError(errors, sPath, 'VisualStageStep must be an object');
         continue;
       }
+      checkNoUnknownKeys(step, VISUAL_STAGE_STEP_KEYS, sPath, errors);
       checkInteger(step, 'stepNumber', sPath, errors, 1);
       checkNonEmptyString(step, 'executionStepId', sPath, errors);
       checkString(step, 'caption', sPath, errors);
@@ -996,6 +1312,7 @@ export function validateVisualStage(
     pushError(errors, `${path}.architecture`, 'Must be an object');
   } else {
     const aPath = `${path}.architecture`;
+    checkNoUnknownKeys(arch, ARCHITECTURE_GRAPH_KEYS, aPath, errors);
     const nodes = arch['nodes'];
     if (!Array.isArray(nodes)) {
       pushError(errors, `${aPath}.nodes`, 'Must be an array');
@@ -1007,6 +1324,7 @@ export function validateVisualStage(
           pushError(errors, nPath, 'ArchitectureNode must be an object');
           continue;
         }
+        checkNoUnknownKeys(node, ARCHITECTURE_NODE_KEYS, nPath, errors);
         checkNonEmptyString(node, 'id', nPath, errors);
         checkEnum(node, 'kind', ARCHITECTURE_NODE_KINDS, nPath, errors);
         checkNonEmptyString(node, 'label', nPath, errors);
@@ -1025,6 +1343,7 @@ export function validateVisualStage(
           pushError(errors, ePath, 'ArchitectureEdge must be an object');
           continue;
         }
+        checkNoUnknownKeys(edge, ARCHITECTURE_EDGE_KEYS, ePath, errors);
         checkNonEmptyString(edge, 'id', ePath, errors);
         checkNonEmptyString(edge, 'fromNodeId', ePath, errors);
         checkNonEmptyString(edge, 'toNodeId', ePath, errors);
@@ -1045,6 +1364,7 @@ export function validateVisualStage(
         pushError(errors, fPath, 'UiVerificationFrame must be an object');
         continue;
       }
+      checkNoUnknownKeys(frame, UI_VERIFICATION_FRAME_KEYS, fPath, errors);
       checkNonEmptyString(frame, 'frameId', fPath, errors);
       checkNonNegativeNumber(frame, 'timestampOffsetMs', fPath, errors);
       checkNonEmptyString(frame, 'label', fPath, errors);
@@ -1055,6 +1375,7 @@ export function validateVisualStage(
         if (!isPlainRecord(viewport)) {
           pushError(errors, `${fPath}.viewport`, 'Must be an object');
         } else {
+          checkNoUnknownKeys(viewport, VIEWPORT_KEYS, `${fPath}.viewport`, errors);
           checkInteger(viewport, 'width', `${fPath}.viewport`, errors, 1);
           checkInteger(viewport, 'height', `${fPath}.viewport`, errors, 1);
         }
@@ -1066,6 +1387,7 @@ export function validateVisualStage(
           pushError(errors, `${fPath}.webVitals`, 'Must be an object');
         } else {
           const wPath = `${fPath}.webVitals`;
+          checkNoUnknownKeys(webVitals, WEB_VITALS_SNAPSHOT_KEYS, wPath, errors);
           checkOptionalNonNegativeNumber(webVitals, 'lcpMs', wPath, errors);
           checkOptionalNonNegativeNumber(webVitals, 'inpMs', wPath, errors);
           checkOptionalNonNegativeNumber(webVitals, 'cls', wPath, errors);
@@ -1080,6 +1402,7 @@ export function validateVisualStage(
     pushError(errors, `${path}.stateMachine`, 'Must be an object');
   } else {
     const smPath = `${path}.stateMachine`;
+    checkNoUnknownKeys(stateMachine, STATE_MACHINE_MODEL_KEYS, smPath, errors);
     checkString(stateMachine, 'initialState', smPath, errors);
     checkStringArray(stateMachine, 'states', smPath, errors);
     const transitions = stateMachine['transitions'];
@@ -1093,6 +1416,7 @@ export function validateVisualStage(
           pushError(errors, tPath, 'StateMachineTransition must be an object');
           continue;
         }
+        checkNoUnknownKeys(tr, STATE_MACHINE_TRANSITION_KEYS, tPath, errors);
         checkNonEmptyString(tr, 'id', tPath, errors);
         checkNonEmptyString(tr, 'fromState', tPath, errors);
         checkNonEmptyString(tr, 'toState', tPath, errors);
@@ -1113,6 +1437,7 @@ export function validateVisualStage(
         pushError(errors, spPath, 'SafetyProperty must be an object');
         continue;
       }
+      checkNoUnknownKeys(sp, SAFETY_PROPERTY_KEYS, spPath, errors);
       checkNonEmptyString(sp, 'id', spPath, errors);
       checkNonEmptyString(sp, 'statement', spPath, errors);
       checkEnum(sp, 'status', SAFETY_PROPERTY_STATUSES, spPath, errors);

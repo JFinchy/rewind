@@ -356,4 +356,102 @@ describe('SessionMasker PII scrubbing and HMAC fingerprinting', () => {
       'DENY_BY_DEFAULT_REQUIRED',
     );
   });
+
+  it('rejects extra keys on MaskedField-like objects, rejects raw hex fingerprints, and treats [redacted_refused] as pre-redacted', () => {
+    const masker = createSessionMasker();
+
+    // Extra keys must NOT pass isMaskedFieldLike (prevents smuggling/spoofing)
+    const smuggled = {
+      key: 'http.method',
+      state: 'allowed',
+      display: 'GET',
+      extraSecret: 'alice@example.org',
+    };
+    const maskedSmuggled = masker.maskField('http.method', smuggled);
+    expect(maskedSmuggled.state).toBe('masked');
+    expect(maskedSmuggled.display).toBe('[masked]');
+    expect(JSON.stringify(maskedSmuggled)).not.toContain('alice@example.org');
+
+    // Raw 64-char hex fingerprint without hmac-sha256: prefix must be rejected
+    const rawHexFpField = {
+      key: 'email',
+      state: 'masked',
+      display: '[pre-redacted]',
+      fingerprint: 'a'.repeat(64),
+    };
+    const remasked = masker.maskField('email', rawHexFpField);
+    expect(remasked.fingerprint).toBeUndefined();
+
+    // Valid hmac-sha256:64-hex fingerprint is preserved
+    const validFp = `hmac-sha256:${'b'.repeat(64)}`;
+    const preserved = masker.maskField('email', {
+      key: 'email',
+      state: 'masked',
+      display: '[pre-redacted]',
+      fingerprint: validFp,
+    });
+    expect(preserved.fingerprint).toBe(validFp);
+
+    // [redacted_refused] string literal is treated as pre-redacted
+    const refusedStr = masker.maskField('ssn', '[redacted_refused]');
+    expect(refusedStr).toEqual({
+      key: 'ssn',
+      state: 'masked',
+      display: '[pre-redacted]',
+    });
+    expect(masker.fingerprintValue('ssn', '[redacted_refused]')).toBeUndefined();
+  });
+
+  it('deterministically fingerprints DAGs, cycles, and exotic JS types without false [Circular]', () => {
+    const masker = createSessionMasker();
+
+    // Shared DAG reference should NOT collapse to [Circular]
+    const sharedA = { id: 1n };
+    const sharedB = { id: 2n };
+    const dag1 = { first: sharedA, second: sharedA };
+    const dag2 = { first: sharedA, second: sharedB };
+    const fpDag1 = masker.fingerprintValue('payload', dag1);
+    const fpDag2 = masker.fingerprintValue('payload', dag2);
+    expect(fpDag1).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
+    expect(fpDag1).not.toBe(fpDag2);
+
+    // Key ordering determinism inside exotic fallback objects
+    const orderedA = { z: 1n, a: new Date('2026-01-01T00:00:00.000Z') };
+    const orderedB = { a: new Date('2026-01-01T00:00:00.000Z'), z: 1n };
+    expect(masker.fingerprintValue('k', orderedA)).toBe(
+      masker.fingerprintValue('k', orderedB),
+    );
+
+    // True cycle is handled safely without throwing
+    const cyclic: Record<string, unknown> = { label: 'node' };
+    cyclic['self'] = cyclic;
+    expect(masker.fingerprintValue('k', cyclic)).toMatch(
+      /^hmac-sha256:[0-9a-f]{64}$/,
+    );
+
+    // Distinct tagged encodings for Date/Error/Map/Set/RegExp/bigint/non-finite numbers
+    const fpBigInt = masker.fingerprintValue('k', { v: 42n });
+    const fpNum = masker.fingerprintValue('k', { v: 42 });
+    const fpStr = masker.fingerprintValue('k', { v: '42' });
+    const fpDate = masker.fingerprintValue('k', new Date(0));
+    const fpDateStr = masker.fingerprintValue('k', '1970-01-01T00:00:00.000Z');
+    const fpErr = masker.fingerprintValue('k', new Error('boom'));
+    const fpObj = masker.fingerprintValue('k', { name: 'Error', message: 'boom' });
+    const fpNaN = masker.fingerprintValue('k', { v: Number.NaN });
+    const fpNaNStr = masker.fingerprintValue('k', { v: 'NaN' });
+    const fpInf = masker.fingerprintValue('k', { v: Number.POSITIVE_INFINITY });
+    const fpSet = masker.fingerprintValue('k', new Set(['b', 'a']));
+    const fpSetReordered = masker.fingerprintValue('k', new Set(['a', 'b']));
+    const fpMap = masker.fingerprintValue('k', new Map([['b', 2], ['a', 1]]));
+    const fpMapReordered = masker.fingerprintValue('k', new Map([['a', 1], ['b', 2]]));
+    const fpRegex = masker.fingerprintValue('k', /abc/gi);
+
+    expect(new Set([fpBigInt, fpNum, fpStr]).size).toBe(3);
+    expect(fpDate).not.toBe(fpDateStr);
+    expect(fpErr).not.toBe(fpObj);
+    expect(new Set([fpNaN, fpNaNStr, fpInf]).size).toBe(3);
+    expect(fpSet).toBe(fpSetReordered);
+    expect(fpMap).toBe(fpMapReordered);
+    expect(fpRegex).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
+  });
 });

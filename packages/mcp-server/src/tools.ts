@@ -3,6 +3,8 @@ import path from 'node:path';
 import {
   ReplayRefusalError,
   assertLoopbackSandboxTarget,
+  findGoverningBranches,
+  isNegatedFlagBranch,
   runSandboxFlagFork,
   type SandboxFlagArmTelemetry,
   type SandboxFlagState,
@@ -579,12 +581,21 @@ function deriveFlagArmTelemetry(
   }
 
   const edgesBySource = new Map<string, BoundaryEdge[]>();
+  const flagKeys = new Set<string>();
   for (const edge of codeMap.boundaryEdges) {
     const list = edgesBySource.get(edge.sourceNodeId);
     if (list !== undefined) {
       list.push(edge);
     } else {
       edgesBySource.set(edge.sourceNodeId, [edge]);
+    }
+    if (
+      edge.kind === 'feature_flag' &&
+      edge.staticKey !== null &&
+      edge.staticKey.length > 0 &&
+      !FORBIDDEN_PROTOTYPE_KEYS.has(edge.staticKey)
+    ) {
+      flagKeys.add(edge.staticKey);
     }
   }
 
@@ -593,33 +604,15 @@ function deriveFlagArmTelemetry(
     Record<string, SandboxFlagArmTelemetry>
   >;
 
-  for (const edge of codeMap.boundaryEdges) {
-    if (
-      edge.kind !== 'feature_flag' ||
-      edge.staticKey === null ||
-      edge.staticKey.length === 0 ||
-      FORBIDDEN_PROTOTYPE_KEYS.has(edge.staticKey)
-    ) {
-      continue;
-    }
-
-    const flagKey = edge.staticKey;
-    const sourceNode = nodeById.get(edge.sourceNodeId);
-    if (sourceNode === undefined) {
-      continue;
-    }
-
-    const governingBranches: CodeNode[] = [];
-    if (sourceNode.kind === 'branch') {
-      governingBranches.push(sourceNode);
-    } else if (sourceNode.parentId !== null) {
-      const parent = nodeById.get(sourceNode.parentId);
-      if (parent !== undefined && parent.kind === 'branch') {
-        governingBranches.push(parent);
-      }
-    }
+  for (const flagKey of flagKeys) {
+    const governingBranches = findGoverningBranches(
+      codeMap,
+      nodeById,
+      flagKey,
+    );
 
     for (const branch of governingBranches) {
+      const negated = isNegatedFlagBranch(branch, flagKey);
       for (const childId of branch.childrenIds) {
         const armNode = nodeById.get(childId);
         if (armNode === undefined || armNode.kind !== 'branch_arm') {
@@ -627,9 +620,13 @@ function deriveFlagArmTelemetry(
         }
         const armValue =
           armNode.armLabel === 'then'
-            ? 'true'
-            : armNode.armLabel === 'else'
+            ? negated
               ? 'false'
+              : 'true'
+            : armNode.armLabel === 'else'
+              ? negated
+                ? 'true'
+                : 'false'
               : armNode.armLabel;
         if (armValue === undefined || FORBIDDEN_PROTOTYPE_KEYS.has(armValue)) {
           continue;
@@ -1024,62 +1021,135 @@ export async function executeHistoryDigest(
   assertAllowedKeys(rawArgs, HISTORY_DIGEST_ALLOWED_KEYS, 'history_digest');
 
   const rawCaseId = rawArgs['caseId'];
+  let caseId: string | undefined;
+  if (rawCaseId !== undefined) {
+    if (typeof rawCaseId !== 'string' || rawCaseId.trim().length === 0) {
+      throw new McpToolError(
+        -32602,
+        'INVALID_PARAMS',
+        'error',
+        'history_digest.caseId must be a non-empty string',
+      );
+    }
+    caseId = rawCaseId.trim();
+  }
+
   const rawRepoPath = rawArgs['repoPath'];
+  let repoPathInput: string | undefined;
+  if (rawRepoPath !== undefined) {
+    if (typeof rawRepoPath !== 'string' || rawRepoPath.trim().length === 0) {
+      throw new McpToolError(
+        -32602,
+        'INVALID_PARAMS',
+        'error',
+        'history_digest.repoPath must be a non-empty string',
+      );
+    }
+    repoPathInput = rawRepoPath.trim();
+  }
+
+  if (caseId !== undefined && repoPathInput !== undefined) {
+    throw new McpToolError(
+      -32602,
+      'INVALID_PARAMS',
+      'error',
+      'history_digest cannot accept both caseId and repoPath',
+    );
+  }
+
+  if (caseId === undefined && repoPathInput === undefined) {
+    throw new McpToolError(
+      -32602,
+      'INVALID_PARAMS',
+      'error',
+      'history_digest requires either caseId or repoPath',
+    );
+  }
+
+  let ref = 'HEAD';
+  if (rawArgs['ref'] !== undefined) {
+    if (
+      typeof rawArgs['ref'] !== 'string' ||
+      rawArgs['ref'].trim().length === 0
+    ) {
+      throw new McpToolError(
+        -32602,
+        'INVALID_PARAMS',
+        'error',
+        'history_digest.ref must be a non-empty string',
+      );
+    }
+    const trimmedRef = rawArgs['ref'].trim();
+    if (trimmedRef.startsWith('-') || !SAFE_GIT_REF_RE.test(trimmedRef)) {
+      throw new McpToolError(
+        -32003,
+        'INVALID_GIT_REF',
+        'denied_policy',
+        'Refused: invalid or option-like git ref',
+      );
+    }
+    ref = trimmedRef;
+  }
+
+  let explicitAppId: string | undefined;
+  if (rawArgs['appId'] !== undefined) {
+    if (
+      typeof rawArgs['appId'] !== 'string' ||
+      rawArgs['appId'].trim().length === 0
+    ) {
+      throw new McpToolError(
+        -32602,
+        'INVALID_PARAMS',
+        'error',
+        'history_digest.appId must be a non-empty string',
+      );
+    }
+    explicitAppId = rawArgs['appId'].trim();
+  }
+
+  let explicitEntryPointId: string | undefined;
+  if (rawArgs['entryPointId'] !== undefined) {
+    if (
+      typeof rawArgs['entryPointId'] !== 'string' ||
+      rawArgs['entryPointId'].trim().length === 0
+    ) {
+      throw new McpToolError(
+        -32602,
+        'INVALID_PARAMS',
+        'error',
+        'history_digest.entryPointId must be a non-empty string',
+      );
+    }
+    explicitEntryPointId = rawArgs['entryPointId'].trim();
+  }
+
+  let maxCommits = 20;
+  if (rawArgs['maxCommits'] !== undefined) {
+    if (
+      typeof rawArgs['maxCommits'] !== 'number' ||
+      !Number.isInteger(rawArgs['maxCommits']) ||
+      rawArgs['maxCommits'] < 1 ||
+      rawArgs['maxCommits'] > MAX_HISTORY_COMMITS
+    ) {
+      throw new McpToolError(
+        -32602,
+        'INVALID_PARAMS',
+        'error',
+        `history_digest.maxCommits must be an integer between 1 and ${String(MAX_HISTORY_COMMITS)}`,
+      );
+    }
+    maxCommits = rawArgs['maxCommits'];
+  }
 
   let ledger: HistoryLedger;
 
-  if (typeof rawRepoPath === 'string' && rawRepoPath.trim().length > 0) {
-    const repoPath = path.resolve(rawRepoPath.trim());
+  if (repoPathInput !== undefined) {
+    const repoPath = path.resolve(repoPathInput);
     if (ctx.allowedRepoRoots !== undefined) {
       assertPathWithinAllowedRoots(repoPath, ctx.allowedRepoRoots);
     }
 
-    let ref = 'HEAD';
-    if (rawArgs['ref'] !== undefined) {
-      if (typeof rawArgs['ref'] !== 'string') {
-        throw new McpToolError(
-          -32602,
-          'INVALID_PARAMS',
-          'error',
-          'history_digest.ref must be a string',
-        );
-      }
-      const trimmedRef = rawArgs['ref'].trim();
-      if (trimmedRef.length > 0) {
-        if (trimmedRef.startsWith('-') || !SAFE_GIT_REF_RE.test(trimmedRef)) {
-          throw new McpToolError(
-            -32003,
-            'INVALID_GIT_REF',
-            'denied_policy',
-            'Refused: invalid or option-like git ref',
-          );
-        }
-        ref = trimmedRef;
-      }
-    }
-
-    const appId =
-      typeof rawArgs['appId'] === 'string' && rawArgs['appId'].trim().length > 0
-        ? rawArgs['appId'].trim()
-        : path.basename(repoPath) || 'app';
-
-    let maxCommits = 20;
-    if (rawArgs['maxCommits'] !== undefined) {
-      if (
-        typeof rawArgs['maxCommits'] !== 'number' ||
-        !Number.isInteger(rawArgs['maxCommits']) ||
-        rawArgs['maxCommits'] < 1 ||
-        rawArgs['maxCommits'] > MAX_HISTORY_COMMITS
-      ) {
-        throw new McpToolError(
-          -32602,
-          'INVALID_PARAMS',
-          'error',
-          `history_digest.maxCommits must be an integer between 1 and ${String(MAX_HISTORY_COMMITS)}`,
-        );
-      }
-      maxCommits = rawArgs['maxCommits'];
-    }
+    const appId = explicitAppId ?? (path.basename(repoPath) || 'app');
 
     const adapters: readonly LanguageAdapter[] = [
       createTypeScriptAdapter(),
@@ -1087,11 +1157,8 @@ export async function executeHistoryDigest(
     ];
 
     let entryPointId: string;
-    if (
-      typeof rawArgs['entryPointId'] === 'string' &&
-      rawArgs['entryPointId'].trim().length > 0
-    ) {
-      entryPointId = rawArgs['entryPointId'].trim();
+    if (explicitEntryPointId !== undefined) {
+      entryPointId = explicitEntryPointId;
     } else {
       const built = await buildCodeMap({
         repoPath,
@@ -1119,25 +1186,17 @@ export async function executeHistoryDigest(
       adapters,
       maxCommits,
     });
-  } else if (typeof rawCaseId === 'string' && rawCaseId.trim().length > 0) {
-    const caseId = rawCaseId.trim();
-    const foundCase = ctx.cases.get(caseId);
+  } else {
+    const foundCase = ctx.cases.get(caseId!);
     if (foundCase === undefined) {
       throw new McpToolError(
         -32004,
         'CASE_NOT_FOUND',
         'error',
-        `Case "${caseId}" not found`,
+        `Case "${caseId!}" not found`,
       );
     }
     ledger = foundCase.historyLedger;
-  } else {
-    throw new McpToolError(
-      -32602,
-      'INVALID_PARAMS',
-      'error',
-      'history_digest requires either caseId or repoPath',
-    );
   }
 
   return {

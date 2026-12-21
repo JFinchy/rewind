@@ -154,15 +154,15 @@ export function computeVisibleSteps(stepModel, codeMap, foldedNodeIds, stepFilte
       skipDepthAbove = null;
     }
 
+    if (stepFilter === 'evidenced' && step.certainty !== 'Evidenced') continue;
+    if (stepFilter === 'inferred' && step.certainty !== 'Inferred') continue;
+    if (stepFilter === 'cant_tell' && step.certainty !== "Can't tell") continue;
+
     const foldable = isFoldableStep(step, i, steps, nodeById);
     const isFolded = foldable && foldedNodeIds.has(step.nodeId);
     if (isFolded) {
       skipDepthAbove = step.depth;
     }
-
-    if (stepFilter === 'evidenced' && step.certainty !== 'Evidenced') continue;
-    if (stepFilter === 'inferred' && step.certainty !== 'Inferred') continue;
-    if (stepFilter === 'cant_tell' && step.certainty !== "Can't tell") continue;
 
     result.push({ step, foldable, isFolded });
   }
@@ -681,7 +681,7 @@ export function renderStepView(container, state) {
             const activeFlagVal = flagState?.value ?? (flagKey ? findFlagValueFromStep(step) : null);
             const isFlagOverridden = Boolean(flagState?.overridden);
             const flagForkBarHtml =
-              !isFolded && flagKey !== null
+              !isFolded && flagKey !== null && flagState !== undefined
                 ? `
                   <div class="flag-fork-bar" style="margin-left:${padLeft + 18}px; width:calc(100% - ${padLeft + 30}px);">
                     <span class="flag-fork-label mono">SANDBOX FORK · <strong>${escapeHtml(flagKey)}</strong>:</span>

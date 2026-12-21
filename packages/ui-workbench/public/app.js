@@ -44,6 +44,7 @@ const state = {
   stageMode: 'architecture',
   stagePlaying: false,
   stageTimerId: null,
+  stageFrameId: null,
   prFilter: 'dim',
   prCollapseNoise: true,
   prGhostOpen: false,
@@ -130,6 +131,41 @@ function stopStagePlayback() {
 }
 
 /**
+ * Aborts any in-flight sandbox fork request and invalidates pending callbacks.
+ */
+function cancelPendingSandboxFork() {
+  sandboxRequestSeq += 1;
+  if (sandboxAbortController !== null) {
+    sandboxAbortController.abort();
+    sandboxAbortController = null;
+  }
+}
+
+/**
+ * Validates and selects a stepId against the active case's effective StepModel,
+ * keeping state.stageStepNumber synchronized when a matching Visual Stage step exists.
+ * @param {string | null | undefined} stepId
+ * @returns {boolean}
+ */
+function selectStepId(stepId) {
+  if (!stepId) return false;
+  const activeCase = getActiveCase();
+  const steps = getEffectiveStepModel(activeCase)?.steps ?? [];
+  if (!steps.some((s) => s.stepId === stepId)) {
+    return false;
+  }
+  state.stepId = stepId;
+  const matchedStage = getStageSteps(activeCase).find(
+    (s) => s.executionStepId === stepId
+  );
+  if (matchedStage) {
+    state.stageStepNumber = matchedStage.stepNumber;
+    state.stageFrameId = null;
+  }
+  return true;
+}
+
+/**
  * Resolves the active VisualStage steps list safely.
  * @param {any} activeCase
  * @returns {readonly any[]}
@@ -156,6 +192,7 @@ function stepStageDelta(delta) {
   const nextStep = stageSteps[nextIdx];
   if (nextStep) {
     state.stageStepNumber = nextStep.stepNumber;
+    state.stageFrameId = null;
     if (nextStep.executionStepId) state.stepId = nextStep.executionStepId;
     renderActiveLens();
   }
@@ -197,6 +234,7 @@ function openStateMachineStep(stepNumber) {
   const matched =
     stageSteps.find((s) => s.stepNumber === stepNumber) ?? stageSteps[0];
   state.stageMode = 'state_machine';
+  state.stageFrameId = null;
   if (matched) {
     state.stageStepNumber = matched.stepNumber;
     if (matched.executionStepId) state.stepId = matched.executionStepId;
@@ -220,6 +258,7 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
     (state.stepId && stageSteps.find((s) => s.executionStepId === state.stepId)) ??
     stageSteps[0];
   state.stageStepNumber = matchedStage?.stepNumber ?? 1;
+  state.stageFrameId = null;
 
   const availableModes = activeCase.visualStage?.availableModes ?? [];
   if (availableModes.length > 0 && !availableModes.includes(state.stageMode)) {
@@ -250,11 +289,7 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
 async function loadCase(caseId, opts = {}) {
   if (!caseId) return null;
   stopStagePlayback();
-  sandboxRequestSeq += 1;
-  if (sandboxAbortController !== null) {
-    sandboxAbortController.abort();
-    sandboxAbortController = null;
-  }
+  cancelPendingSandboxFork();
   let loaded = !opts.force ? state.caseCache.get(caseId) : null;
   if (!loaded) {
     const data = await fetchJson(`/api/cases/${encodeURIComponent(caseId)}`);
@@ -459,6 +494,7 @@ function renderActiveLens() {
         stageStepNumber: state.stageStepNumber,
         stageMode: state.stageMode,
         stagePlaying: state.stagePlaying,
+        stageFrameId: state.stageFrameId,
       });
     }
   } else if (state.lens === 'pr') {
@@ -493,11 +529,7 @@ function switchLens(lens, opts = {}) {
   const activeCase = getActiveCase();
 
   if (opts.stepId) {
-    state.stepId = opts.stepId;
-    const matchedStage = getStageSteps(activeCase).find(
-      (s) => s.executionStepId === opts.stepId
-    );
-    if (matchedStage) state.stageStepNumber = matchedStage.stepNumber;
+    selectStepId(opts.stepId);
   } else if (opts.entryPointId && activeCase) {
     const steps = getEffectiveStepModel(activeCase)?.steps ?? [];
     const entry = (activeCase.codeMap?.entryPoints ?? []).find(
@@ -508,12 +540,10 @@ function switchLens(lens, opts = {}) {
       steps.find((s) => entry && s.symbol === entry.symbol) ??
       steps[0];
     if (matchingStep) {
-      state.stepId = matchingStep.stepId;
-      const matchedStage = getStageSteps(activeCase).find(
-        (s) => s.executionStepId === matchingStep.stepId
-      );
-      if (matchedStage) state.stageStepNumber = matchedStage.stepNumber;
+      selectStepId(matchingStep.stepId);
     }
+  } else if (lens === 'stage' && state.stepId) {
+    selectStepId(state.stepId);
   }
 
   renderActiveLens();
@@ -614,11 +644,7 @@ async function handleSandboxFork(flagKey, value) {
 function handleResetSandbox() {
   const activeCase = getActiveCase();
   if (!activeCase) return;
-  sandboxRequestSeq += 1;
-  if (sandboxAbortController !== null) {
-    sandboxAbortController.abort();
-    sandboxAbortController = null;
-  }
+  cancelPendingSandboxFork();
   state.sandboxOverrideByCase.delete(activeCase.id);
   const baseSteps = activeCase.stepModel?.steps ?? [];
   if (!state.stepId || !baseSteps.some((s) => s.stepId === state.stepId)) {
@@ -641,6 +667,7 @@ async function handleTraceLookup(query) {
       return;
     }
     stopStagePlayback();
+    cancelPendingSandboxFork();
     const foundCase = data.case;
     state.caseCache.set(foundCase.id, foundCase);
     if (!state.cases.some((c) => c.id === foundCase.id)) {
@@ -844,7 +871,7 @@ function bindEvents() {
   if (stepEl instanceof HTMLElement) {
     initStepView(stepEl, {
       onSelectStep: (stepId) => {
-        state.stepId = stepId;
+        selectStepId(stepId);
         renderActiveLens();
       },
       onSetFilter: (filter) => {
@@ -906,10 +933,15 @@ function bindEvents() {
     initStageView(stageEl, {
       onSelectStepNumber: (stepNumber) => {
         state.stageStepNumber = stepNumber;
+        state.stageFrameId = null;
         const matched = getStageSteps(getActiveCase()).find(
           (s) => s.stepNumber === stepNumber
         );
         if (matched?.executionStepId) state.stepId = matched.executionStepId;
+        renderActiveLens();
+      },
+      onPreviewFrame: (frameId) => {
+        state.stageFrameId = frameId;
         renderActiveLens();
       },
       onSetMode: (mode) => {
@@ -1011,7 +1043,7 @@ function bindEvents() {
           // Ignore unknown hash case ID
         }
       } else if (hash.stepId) {
-        state.stepId = hash.stepId;
+        selectStepId(hash.stepId);
       }
       if (hash.lens) {
         if (hash.lens !== 'stage') stopStagePlayback();
@@ -1031,6 +1063,10 @@ function bindEvents() {
       event.preventDefault();
       if (paletteOpen) closePalette();
       else openPalette();
+      return;
+    }
+
+    if (event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
 
@@ -1091,15 +1127,13 @@ function bindEvents() {
       if (event.key === 'j') {
         event.preventDefault();
         const next = idx < visible.length - 1 ? visible[idx + 1] : visible[0];
-        if (next) {
-          state.stepId = next.step.stepId;
+        if (next && selectStepId(next.step.stepId)) {
           renderActiveLens();
         }
       } else if (event.key === 'k') {
         event.preventDefault();
-        const prev = idx > 0 ? visible[idx - 1] : visible[0];
-        if (prev) {
-          state.stepId = prev.step.stepId;
+        const prev = idx > 0 ? visible[idx - 1] : visible[visible.length - 1];
+        if (prev && selectStepId(prev.step.stepId)) {
           renderActiveLens();
         }
       } else if (event.key === ' ') {

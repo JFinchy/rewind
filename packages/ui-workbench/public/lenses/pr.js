@@ -97,17 +97,17 @@ function computeVisiblePrRows(rows, foldedNodeIds, filter) {
       skipDepthAbove = null;
     }
 
+    if (filter === 'changed' && row.status !== 'changed') {
+      continue;
+    }
+
     const next = rows[i + 1];
     const hasChildren = Boolean(next && (next.depth ?? 0) > (row.depth ?? 0));
-    const foldable = Boolean(row.foldable || row.pseudocode || (row.kind === 'service' && hasChildren));
+    const foldable = Boolean(row.foldable || (row.kind === 'service' && hasChildren));
     const isFolded = foldable && foldedNodeIds.has(row.nodeId);
 
     if (isFolded) {
       skipDepthAbove = row.depth ?? 0;
-    }
-
-    if (filter === 'changed' && row.status !== 'changed') {
-      continue;
     }
 
     result.push({ row, foldable, isFolded });

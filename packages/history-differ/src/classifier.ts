@@ -92,13 +92,6 @@ function findEntryPointBySelector(
     if (kindFileSymbolMatches.length > 0) {
       return pickBestCandidate(kindFileSymbolMatches);
     }
-
-    const kindFileMatches = map.entryPoints.filter((ep) =>
-      selector.startsWith(`ep:${ep.kind}:${ep.file}:`),
-    );
-    if (kindFileMatches.length === 1) {
-      return kindFileMatches[0] ?? null;
-    }
   }
 
   return null;
@@ -270,6 +263,10 @@ function buildSliceFromEntryPoint(
   const boundarySignatures = new Map<string, number>();
   for (const edge of boundaryEdges) {
     reachableFiles.add(edge.location.file);
+    const linkedFile = edge.metadata?.['linkedFile'];
+    if (linkedFile !== undefined && linkedFile.length > 0) {
+      reachableFiles.add(linkedFile);
+    }
     const signature = JSON.stringify([
       edge.kind,
       edge.target,

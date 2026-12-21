@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildCaseFromGitRepo,
@@ -29,10 +30,41 @@ describe('ui-workbench server & code-only explain', () => {
     return server;
   }
 
-  it('rejects non-loopback host binding', () => {
+  it('rejects non-loopback host binding and invalid tempo/loki URLs', () => {
     expect(() => createWorkbenchServer({ host: '0.0.0.0', port: 0 })).toThrow(
       /loopback/i,
     );
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, tempoUrl: 'ftp://localhost:3200' }),
+    ).toThrow(/--tempo/i);
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, lokiUrl: 'not-a-valid-url' }),
+    ).toThrow(/--loki/i);
+  });
+
+  it('returns 400 Bad Request for malformed request URLs instead of throwing 500', async () => {
+    const srv = await bootServer();
+    const addr = srv.server.address();
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'GET',
+          path: 'http://[::1/bad',
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+    expect(status).toBe(400);
   });
 
   it('serves index.html, styles.css, and ES modules with strict CSP and blocks path traversal', async () => {
@@ -140,11 +172,108 @@ describe('ui-workbench server & code-only explain', () => {
     expect(secondJson.explanation).toEqual(firstJson.explanation);
   });
 
-  it.skipIf(!fs.existsSync('/Users/jacobfinch/orca/portfolio'))(
+  it('does not collide in /api/explain when two nodes share identical astHash at distinct locations', async () => {
+    const cases = await createBuiltinCases();
+    const baseCase = cases[0]!;
+    const sharedAstHash = 'identical-ast-hash-0001';
+    const nodeA = {
+      ...baseCase.codeMap.nodes[0]!,
+      id: 'node-dup-a',
+      symbol: 'validateInput',
+      astHash: sharedAstHash,
+      location: { file: 'src/a.ts', line: 12 },
+    };
+    const nodeB = {
+      ...baseCase.codeMap.nodes[0]!,
+      id: 'node-dup-b',
+      symbol: 'validateInput',
+      astHash: sharedAstHash,
+      location: { file: 'src/b.ts', line: 48 },
+    };
+    const customCase: WorkbenchCase = {
+      ...baseCase,
+      id: 'explain-distinct-loc-case',
+      codeMap: {
+        ...baseCase.codeMap,
+        nodes: [nodeA, nodeB, ...baseCase.codeMap.nodes.slice(1)],
+      },
+      historyLedger: {
+        ...baseCase.historyLedger,
+        tierCounts: {
+          changedPath: 0,
+          editedLogic: 2,
+          outsidePath: 0,
+        },
+        entries: [
+          {
+            commitSha: '1111111111111111111111111111111111111111',
+            parentSha: null,
+            isMergeCommit: false,
+            authorDateIso: '2026-12-20T00:00:00Z',
+            title: 'Touch src/a.ts validation',
+            prWhy: 'Added strict guard in a.ts',
+            tier: 'edited_logic',
+            touchedFiles: ['src/a.ts'],
+            touchedNodeIds: ['node-dup-a'],
+            addedBranches: 1,
+            removedBranches: 0,
+            addedBoundaryEdges: 0,
+            removedBoundaryEdges: 0,
+          },
+          {
+            commitSha: '2222222222222222222222222222222222222222',
+            parentSha: null,
+            isMergeCommit: false,
+            authorDateIso: '2026-12-20T00:01:00Z',
+            title: 'Touch src/b.ts validation',
+            prWhy: 'Added strict guard in b.ts',
+            tier: 'edited_logic',
+            touchedFiles: ['src/b.ts'],
+            touchedNodeIds: ['node-dup-b'],
+            addedBranches: 1,
+            removedBranches: 0,
+            addedBoundaryEdges: 0,
+            removedBoundaryEdges: 0,
+          },
+        ],
+      },
+    };
+
+    const srv = createWorkbenchServer({
+      host: '127.0.0.1',
+      port: 0,
+      initialCases: [customCase],
+    });
+    await srv.start();
+    activeServers.push(srv);
+    const base = srv.url();
+
+    const resA = await fetch(
+      `${base}/api/explain?caseId=${encodeURIComponent(customCase.id)}&nodeId=${encodeURIComponent(nodeA.id)}`,
+    );
+    expect(resA.status).toBe(200);
+    const expA = (await resA.json()) as ExplainResult;
+    expect(expA.explanation.location).toBe('src/a.ts:12');
+    expect(expA.explanation.historyWhy).toContain('Added strict guard in a.ts');
+    expect(expA.explanation.cacheKey).toBe(`${sharedAstHash}:${customCase.commitSha}`);
+
+    const resB = await fetch(
+      `${base}/api/explain?caseId=${encodeURIComponent(customCase.id)}&nodeId=${encodeURIComponent(nodeB.id)}`,
+    );
+    expect(resB.status).toBe(200);
+    const expB = (await resB.json()) as ExplainResult;
+    expect(expB.cached).toBe(false);
+    expect(expB.explanation.location).toBe('src/b.ts:48');
+    expect(expB.explanation.historyWhy).toContain('Added strict guard in b.ts');
+    expect(expB.explanation.cacheKey).toBe(`${sharedAstHash}:${customCase.commitSha}`);
+  });
+
+  const PORTFOLIO_REPO = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
+  it.skipIf(PORTFOLIO_REPO.length === 0 || !fs.existsSync(PORTFOLIO_REPO))(
     'builds a real read-only WorkbenchCase from portfolio @ 03954ff via git archive',
     async () => {
       const realCase = await buildCaseFromGitRepo({
-        repoPath: '/Users/jacobfinch/orca/portfolio',
+        repoPath: PORTFOLIO_REPO,
         ref: '03954ff',
         appId: 'portfolio',
         entryPointId: 'sendMessage',

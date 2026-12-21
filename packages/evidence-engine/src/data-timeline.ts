@@ -61,11 +61,16 @@ export function buildDataTimeline(
 ): DataTimeline[] {
   const rawHops: RawHop[] = [];
   const keySet = new Set<string>();
+  const seenSpanIds = new Set<string>();
 
   for (const span of trace.spans) {
     if (span.traceId !== trace.traceId) {
       continue;
     }
+    if (seenSpanIds.has(span.spanId)) {
+      continue;
+    }
+    seenSpanIds.add(span.spanId);
     const fieldsByKey = new Map<string, MaskedField>();
     for (const field of span.attributes) {
       keySet.add(field.key);
@@ -161,10 +166,17 @@ export function buildDataTimeline(
       const rawFp = observed?.fingerprint;
       const fingerprint =
         rawFp !== undefined && rawFp.length > 0 ? rawFp : null;
+      const isAbsent = observed === undefined || observed.state === 'absent';
 
       let status: DataMutationStatus;
       if (fingerprint === null) {
-        status = lastFingerprint !== null ? 'dropped' : 'unobserved';
+        if (isAbsent && lastFingerprint !== null) {
+          status = 'dropped';
+          lastFingerprint = null;
+          lastFingerprintHopIndex = null;
+        } else {
+          status = 'unobserved';
+        }
       } else if (lastFingerprint === null) {
         status = 'introduced';
         lastFingerprint = fingerprint;

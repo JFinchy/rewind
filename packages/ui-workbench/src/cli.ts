@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createWorkbenchServer } from './server.js';
+import { createWorkbenchServer, validateTelemetryBaseUrl } from './server.js';
 import type { BuildRepoCaseOptions, WorkbenchServerOptions } from './types.js';
 
 interface ParsedCliArgs {
@@ -71,10 +71,10 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         entry = consumeNext();
         break;
       case '--tempo':
-        tempo = consumeNext();
+        tempo = validateTelemetryBaseUrl(consumeNext(), '--tempo');
         break;
       case '--loki':
-        loki = consumeNext();
+        loki = validateTelemetryBaseUrl(consumeNext(), '--loki');
         break;
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);

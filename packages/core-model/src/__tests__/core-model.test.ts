@@ -632,4 +632,91 @@ describe('core-model contracts and validators', () => {
       expect(schema.required.length).toBeGreaterThan(0);
     }
   });
+
+  it('rejects unknown keys on MaskedField (rawValue) and CodeMap (buildTime)', () => {
+    const stepModel = buildStepModelFixture();
+    const leakedStepModel = {
+      ...stepModel,
+      steps: [
+        {
+          ...stepModel.steps[0]!,
+          evidence: [
+            {
+              ...stepModel.steps[0]!.evidence[0]!,
+              matchedFields: [
+                {
+                  key: 'customer.email',
+                  state: 'masked',
+                  display: '[masked:string:len=19]',
+                  rawValue: 'alice@example.com',
+                },
+              ],
+            },
+          ],
+        },
+        stepModel.steps[1]!,
+        stepModel.steps[2]!,
+      ],
+    };
+    const leakedRes = validateStepModel(leakedStepModel);
+    expect(leakedRes.ok).toBe(false);
+    if (!leakedRes.ok) {
+      expect(
+        leakedRes.errors.some((e) => e.path.endsWith('.rawValue')),
+      ).toBe(true);
+    }
+
+    const codeMapWithExtra = {
+      ...buildCodeMapFixture(),
+      buildTime: '12ms',
+    };
+    const codeMapRes = validateCodeMap(codeMapWithExtra);
+    expect(codeMapRes.ok).toBe(false);
+    if (!codeMapRes.ok) {
+      expect(
+        codeMapRes.errors.some((e) => e.path === '$.buildTime'),
+      ).toBe(true);
+    }
+  });
+
+  it('rejects SourceLocation with endLine < line and invalid nullable parent references', () => {
+    const badLocationEdge = {
+      ...buildBoundaryEdgesFixture()[0]!,
+      location: { file: 'src/services/billing.ts', line: 25, endLine: 10 },
+    };
+    const locRes = validateBoundaryEdge(badLocationEdge);
+    expect(locRes.ok).toBe(false);
+    if (!locRes.ok) {
+      expect(locRes.errors.some((e) => e.path.endsWith('.endLine'))).toBe(true);
+    }
+
+    const codeMap = buildCodeMapFixture();
+    const badParentIdMap = {
+      ...codeMap,
+      nodes: [
+        { ...codeMap.nodes[0]!, parentId: '' },
+        ...codeMap.nodes.slice(1),
+      ],
+    };
+    expect(validateCodeMap(badParentIdMap).ok).toBe(false);
+
+    const ledger = buildHistoryLedgerFixture();
+    const badMergeLedger = {
+      ...ledger,
+      entries: [
+        { ...ledger.entries[0]!, parentSha: null, isMergeCommit: true },
+        ...ledger.entries.slice(1),
+      ],
+    };
+    expect(validateHistoryLedger(badMergeLedger).ok).toBe(false);
+
+    const emptyParentLedger = {
+      ...ledger,
+      entries: [
+        { ...ledger.entries[0]!, parentSha: '' },
+        ...ledger.entries.slice(1),
+      ],
+    };
+    expect(validateHistoryLedger(emptyParentLedger).ok).toBe(false);
+  });
 });

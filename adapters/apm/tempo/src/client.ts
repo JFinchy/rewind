@@ -3,8 +3,17 @@ import type { RawTelemetrySpan, SessionMasker } from '@rewind/masker';
 
 const DEFAULT_TEMPO_BASE_URL = 'http://127.0.0.1:3200';
 const DEFAULT_TIMEOUT_MS = 10_000;
-const SAFE_HEX_ID_RE = /^[0-9a-f]{16,32}$/i;
-const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const SAFE_HEX_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
+const BASE64_OR_URL_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const ALL_ZERO_ID_RE = /^0+$/;
+const NANO_DIGITS_RE = /^\d+$/;
+const SAFE_TAG_TOKEN_RE = /^[^\s\u0000-\u001f\u007f="]+$/;
+const UNSAFE_OBJECT_KEYS = new Set<string>([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 /** Configuration options for creating a Grafana Tempo trace adapter. */
 export interface TempoAdapterConfig {
@@ -59,6 +68,160 @@ function compareUtf16(a: string, b: string): number {
   return 0;
 }
 
+function compareNano(a: string, b: string): number {
+  const biA = NANO_DIGITS_RE.test(a) ? BigInt(a) : 0n;
+  const biB = NANO_DIGITS_RE.test(b) ? BigInt(b) : 0n;
+  if (biA < biB) {
+    return -1;
+  }
+  if (biA > biB) {
+    return 1;
+  }
+  return 0;
+}
+
+function createNullRecord<T = unknown>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
+function validateBaseUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid Tempo baseUrl: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(
+      `Unsupported Tempo baseUrl protocol "${parsed.protocol}"; expected http: or https:`,
+    );
+  }
+  if (
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  ) {
+    throw new Error(
+      'Invalid Tempo baseUrl: credentials, query strings, and fragments are not permitted',
+    );
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
+function sanitizeErrorSnippet(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+}
+
+async function readBoundedText(
+  response: Response,
+  maxBytes = MAX_RESPONSE_BYTES,
+): Promise<string> {
+  const contentLengthHeader = response.headers?.get?.('content-length');
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new Error(
+        `Tempo HTTP response (${String(declaredBytes)} bytes) exceeds ${String(maxBytes)} byte limit`,
+      );
+    }
+  }
+
+  if (response.body !== null && response.body !== undefined) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value !== undefined) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error(
+              `Tempo HTTP response exceeded ${String(maxBytes)} byte limit`,
+            );
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+
+  const text = await response.text();
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    throw new Error(
+      `Tempo HTTP response exceeded ${String(maxBytes)} byte limit`,
+    );
+  }
+  return text;
+}
+
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+  return JSON.parse(text) as unknown;
+}
+
+async function readSanitizedErrorSnippet(response: Response): Promise<string> {
+  try {
+    if (response.body !== null && response.body !== undefined) {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      const maxSnippetBytes = 2048;
+      try {
+        while (total < maxSnippetBytes) {
+          const { done, value } = await reader.read();
+          if (done || value === undefined) {
+            break;
+          }
+          const remaining = maxSnippetBytes - total;
+          const slice =
+            value.byteLength > remaining
+              ? value.subarray(0, remaining)
+              : value;
+          chunks.push(slice);
+          total += slice.byteLength;
+          if (value.byteLength >= remaining) {
+            await reader.cancel().catch(() => undefined);
+            break;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return sanitizeErrorSnippet(new TextDecoder().decode(merged));
+    }
+    const text = await response.text();
+    return sanitizeErrorSnippet(text);
+  } catch {
+    return '';
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
@@ -78,19 +241,23 @@ function asNonEmptyString(value: unknown): string | undefined {
 function normalizeNanoString(value: unknown): string {
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : '0';
+    if (NANO_DIGITS_RE.test(trimmed)) {
+      return BigInt(trimmed).toString();
+    }
+    return '0';
   }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(Math.trunc(value));
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return BigInt(Math.trunc(value)).toString();
   }
-  if (typeof value === 'bigint') {
+  if (typeof value === 'bigint' && value >= 0n) {
     return value.toString();
   }
   return '0';
 }
 
 /**
- * Normalize a hex or base64-encoded OTLP trace/span identifier into lowercase hex.
+ * Normalize a hex or base64/base64url-encoded OTLP trace/span identifier into
+ * lowercase hex, rejecting invalid lengths and all-zero IDs.
  */
 function normalizeOtlpId(value: unknown): string | undefined {
   const raw = asNonEmptyString(value);
@@ -98,19 +265,32 @@ function normalizeOtlpId(value: unknown): string | undefined {
     return undefined;
   }
   if (SAFE_HEX_ID_RE.test(raw)) {
-    return raw.toLowerCase();
+    const lower = raw.toLowerCase();
+    return ALL_ZERO_ID_RE.test(lower) ? undefined : lower;
   }
-  if (BASE64_RE.test(raw)) {
+  if (BASE64_OR_URL_RE.test(raw)) {
+    const standardB64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+    if (standardB64.length % 4 === 1) {
+      return undefined;
+    }
     try {
-      const buf = Buffer.from(raw, 'base64');
-      if (buf.length === 16 || buf.length === 8) {
-        return buf.toString('hex');
+      const buf = Buffer.from(standardB64, 'base64');
+      if (buf.length !== 16 && buf.length !== 8) {
+        return undefined;
       }
+      if (
+        standardB64.replace(/=+$/, '') !==
+        buf.toString('base64').replace(/=+$/, '')
+      ) {
+        return undefined;
+      }
+      const hex = buf.toString('hex');
+      return ALL_ZERO_ID_RE.test(hex) ? undefined : hex;
     } catch {
-      return raw;
+      return undefined;
     }
   }
-  return raw;
+  return undefined;
 }
 
 /** Decode an OTLP `AnyValue` union object into a plain JS value. */
@@ -162,14 +342,14 @@ function decodeOtlpAnyValue(value: unknown): unknown {
   }
   if (isPlainRecord(value['kvlistValue'])) {
     const entries = value['kvlistValue']['values'];
-    const result: Record<string, unknown> = {};
+    const result = createNullRecord();
     if (Array.isArray(entries)) {
       for (const entry of entries) {
         if (!isPlainRecord(entry)) {
           continue;
         }
         const key = asNonEmptyString(entry['key']);
-        if (key !== undefined) {
+        if (key !== undefined && !UNSAFE_OBJECT_KEYS.has(key)) {
           result[key] = decodeOtlpAnyValue(entry['value']);
         }
       }
@@ -180,7 +360,7 @@ function decodeOtlpAnyValue(value: unknown): unknown {
 }
 
 function decodeOtlpAttributes(rawAttrs: unknown): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
+  const result = createNullRecord();
   if (!Array.isArray(rawAttrs)) {
     return result;
   }
@@ -189,7 +369,7 @@ function decodeOtlpAttributes(rawAttrs: unknown): Record<string, unknown> {
       continue;
     }
     const key = asNonEmptyString(item['key']);
-    if (key === undefined) {
+    if (key === undefined || UNSAFE_OBJECT_KEYS.has(key)) {
       continue;
     }
     const decoded = decodeOtlpAnyValue(item['value']);
@@ -234,7 +414,7 @@ export function parseOtlpTrace(
   masker.assertSafePayloadMeta(payloadMeta);
 
   const rawSpans: RawTelemetrySpan[] = [];
-  let discoveredCommitSha: string | undefined;
+  const discoveredCommitShas = new Set<string>();
 
   const batches: unknown[] = [];
   if (isPlainRecord(rawJson)) {
@@ -254,10 +434,11 @@ export function parseOtlpTrace(
       : undefined;
     const resourceAttrs = decodeOtlpAttributes(resource?.['attributes']);
 
-    if (discoveredCommitSha === undefined) {
-      discoveredCommitSha =
-        asNonEmptyString(resourceAttrs['commit.sha']) ??
-        asNonEmptyString(resourceAttrs['vcs.commit.sha']);
+    const resourceCommitSha =
+      asNonEmptyString(resourceAttrs['commit.sha']) ??
+      asNonEmptyString(resourceAttrs['vcs.commit.sha']);
+    if (resourceCommitSha !== undefined) {
+      discoveredCommitShas.add(resourceCommitSha);
     }
 
     const scopeContainers: unknown[] = [];
@@ -290,22 +471,26 @@ export function parseOtlpTrace(
           continue;
         }
 
-        const rawParentId = normalizeOtlpId(rawSpan['parentSpanId']);
-        const parentSpanId =
-          rawParentId !== undefined && !/^0+$/.test(rawParentId)
-            ? rawParentId
-            : undefined;
+        const parentSpanId = normalizeOtlpId(rawSpan['parentSpanId']);
 
         const spanAttrs = decodeOtlpAttributes(rawSpan['attributes']);
-        const mergedAttrs: Record<string, unknown> = {
-          ...resourceAttrs,
-          ...spanAttrs,
-        };
+        const mergedAttrs = createNullRecord();
+        for (const [k, v] of Object.entries(resourceAttrs)) {
+          if (!UNSAFE_OBJECT_KEYS.has(k)) {
+            mergedAttrs[k] = v;
+          }
+        }
+        for (const [k, v] of Object.entries(spanAttrs)) {
+          if (!UNSAFE_OBJECT_KEYS.has(k)) {
+            mergedAttrs[k] = v;
+          }
+        }
 
-        if (discoveredCommitSha === undefined) {
-          discoveredCommitSha =
-            asNonEmptyString(mergedAttrs['commit.sha']) ??
-            asNonEmptyString(mergedAttrs['vcs.commit.sha']);
+        const spanCommitSha =
+          asNonEmptyString(mergedAttrs['commit.sha']) ??
+          asNonEmptyString(mergedAttrs['vcs.commit.sha']);
+        if (spanCommitSha !== undefined) {
+          discoveredCommitShas.add(spanCommitSha);
         }
 
         const statusCode = mapOtlpStatusCode(rawSpan['status']);
@@ -335,7 +520,7 @@ export function parseOtlpTrace(
 
   rawSpans.sort(
     (a, b) =>
-      compareUtf16(a.startTimeUnixNano, b.startTimeUnixNano) ||
+      compareNano(a.startTimeUnixNano, b.startTimeUnixNano) ||
       compareUtf16(a.spanId, b.spanId),
   );
 
@@ -345,6 +530,10 @@ export function parseOtlpTrace(
       : undefined) ??
     rawSpans[0]?.traceId ??
     '';
+  const discoveredCommitSha =
+    discoveredCommitShas.size === 1
+      ? Array.from(discoveredCommitShas)[0]
+      : undefined;
   const resolvedCommitSha =
     asNonEmptyString(options?.commitSha) ?? discoveredCommitSha;
 
@@ -406,27 +595,25 @@ function parseTempoSearchResponse(rawJson: unknown): TempoTraceSummary[] {
  * returned telemetry through `config.masker`.
  */
 export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
-  const baseUrl = (config.baseUrl ?? DEFAULT_TEMPO_BASE_URL).replace(
-    /\/+$/,
-    '',
-  );
+  const baseUrl = validateBaseUrl(config.baseUrl ?? DEFAULT_TEMPO_BASE_URL);
   const fetchFn = config.fetchImpl ?? globalThis.fetch;
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('Tempo timeoutMs must be a finite positive number');
+  }
   const { masker } = config;
 
   function buildRequestInit(): RequestInit {
-    if (timeoutMs > 0) {
-      return {
-        method: 'GET',
-        signal: AbortSignal.timeout(timeoutMs),
-      };
-    }
-    return { method: 'GET' };
+    return {
+      method: 'GET',
+      signal: AbortSignal.timeout(timeoutMs),
+    };
   }
 
   async function checkReady(): Promise<boolean> {
     try {
       const response = await fetchFn(`${baseUrl}/ready`, buildRequestInit());
+      await response.body?.cancel?.().catch(() => undefined);
       return response.ok;
     } catch {
       return false;
@@ -442,19 +629,19 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
     }
     if (!SAFE_HEX_ID_RE.test(traceId)) {
       throw new Error(
-        'Invalid traceId for Tempo fetchTrace: expected 16-32 hexadecimal characters',
+        'Invalid traceId for Tempo fetchTrace: expected 16 or 32 hexadecimal characters',
       );
     }
     const normalizedTraceId = traceId.toLowerCase();
     const url = `${baseUrl}/api/traces/${encodeURIComponent(normalizedTraceId)}`;
     const response = await fetchFn(url, buildRequestInit());
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
+      const snippet = await readSanitizedErrorSnippet(response);
       throw new Error(
-        `Tempo fetchTrace(${normalizedTraceId}) failed with HTTP ${String(response.status)}: ${text.slice(0, 200)}`,
+        `Tempo fetchTrace(${normalizedTraceId}) failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
       );
     }
-    const rawJson: unknown = await response.json();
+    const rawJson = await readBoundedJson(response);
     return parseOtlpTrace(rawJson, masker, {
       traceId: normalizedTraceId,
       ...(opts?.commitSha !== undefined ? { commitSha: opts.commitSha } : {}),
@@ -470,7 +657,10 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
     const query = new URLSearchParams();
     const tagPairs: string[] = [];
 
-    if (params?.serviceName !== undefined && params.serviceName.length > 0) {
+    if (params?.serviceName !== undefined) {
+      if (!SAFE_TAG_TOKEN_RE.test(params.serviceName)) {
+        throw new Error('Invalid Tempo search serviceName');
+      }
       tagPairs.push(`service.name=${params.serviceName}`);
     }
     if (params?.tags !== undefined) {
@@ -478,6 +668,9 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
       for (const key of sortedTagKeys) {
         const val = params.tags[key];
         if (val !== undefined) {
+          if (!SAFE_TAG_TOKEN_RE.test(key) || !SAFE_TAG_TOKEN_RE.test(val)) {
+            throw new Error(`Invalid Tempo search tag key/value for "${key}"`);
+          }
           tagPairs.push(`${key}=${val}`);
         }
       }
@@ -486,12 +679,29 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
       query.set('tags', tagPairs.join(' '));
     }
     if (params?.limit !== undefined) {
+      if (
+        !Number.isFinite(params.limit) ||
+        !Number.isInteger(params.limit) ||
+        params.limit <= 0
+      ) {
+        throw new Error('Tempo searchTraces limit must be a positive integer');
+      }
       query.set('limit', String(params.limit));
     }
     if (params?.startEpochSec !== undefined) {
+      if (!Number.isFinite(params.startEpochSec) || params.startEpochSec <= 0) {
+        throw new Error(
+          'Tempo searchTraces startEpochSec must be a finite positive number',
+        );
+      }
       query.set('start', String(params.startEpochSec));
     }
     if (params?.endEpochSec !== undefined) {
+      if (!Number.isFinite(params.endEpochSec) || params.endEpochSec <= 0) {
+        throw new Error(
+          'Tempo searchTraces endEpochSec must be a finite positive number',
+        );
+      }
       query.set('end', String(params.endEpochSec));
     }
 
@@ -500,13 +710,13 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
       qs.length > 0 ? `${baseUrl}/api/search?${qs}` : `${baseUrl}/api/search`;
     const response = await fetchFn(url, buildRequestInit());
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
+      const snippet = await readSanitizedErrorSnippet(response);
       throw new Error(
-        `Tempo searchTraces failed with HTTP ${String(response.status)}: ${text.slice(0, 200)}`,
+        `Tempo searchTraces failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
       );
     }
 
-    const rawJson: unknown = await response.json();
+    const rawJson = await readBoundedJson(response);
     return parseTempoSearchResponse(rawJson);
   }
 

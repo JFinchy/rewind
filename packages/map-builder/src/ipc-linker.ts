@@ -15,6 +15,19 @@ function sortStringRecord(
   return sorted;
 }
 
+function appendEntryPoint(
+  index: Map<string, EntryPoint[]>,
+  key: string,
+  ep: EntryPoint,
+): void {
+  const existing = index.get(key);
+  if (existing !== undefined) {
+    existing.push(ep);
+  } else {
+    index.set(key, [ep]);
+  }
+}
+
 /**
  * Resolve cross-language `ipc_invoke` boundary edges against discovered
  * `ipc_command` entry points by deterministic `label` or `symbol` matching.
@@ -27,16 +40,12 @@ export function linkCrossLanguageIpc(
     .filter((ep) => ep.kind === 'ipc_command')
     .sort((a, b) => compareUtf16(a.id, b.id));
 
-  const byLabel = new Map<string, EntryPoint>();
-  const bySymbol = new Map<string, EntryPoint>();
+  const byLabel = new Map<string, EntryPoint[]>();
+  const bySymbol = new Map<string, EntryPoint[]>();
 
   for (const cmd of ipcCommands) {
-    if (!byLabel.has(cmd.label)) {
-      byLabel.set(cmd.label, cmd);
-    }
-    if (!bySymbol.has(cmd.symbol)) {
-      bySymbol.set(cmd.symbol, cmd);
-    }
+    appendEntryPoint(byLabel, cmd.label, cmd);
+    appendEntryPoint(bySymbol, cmd.symbol, cmd);
   }
 
   return boundaryEdges.map((edge) => {
@@ -44,11 +53,37 @@ export function linkCrossLanguageIpc(
       return edge;
     }
 
-    const target = byLabel.get(edge.staticKey) ?? bySymbol.get(edge.staticKey);
-    if (target === undefined) {
+    const matchedById = new Map<string, EntryPoint>();
+    for (const cmd of byLabel.get(edge.staticKey) ?? []) {
+      matchedById.set(cmd.id, cmd);
+    }
+    for (const cmd of bySymbol.get(edge.staticKey) ?? []) {
+      matchedById.set(cmd.id, cmd);
+    }
+    const matches = [...matchedById.values()].sort((a, b) =>
+      compareUtf16(a.id, b.id),
+    );
+
+    if (matches.length > 1) {
+      return {
+        ...edge,
+        resolved: false,
+        unresolvedReason: `Ambiguous ipc_command target (${String(matches.length)} matches)`,
+      };
+    }
+
+    if (matches.length === 0) {
+      if (ipcCommands.length > 0) {
+        return {
+          ...edge,
+          resolved: false,
+          unresolvedReason: 'Unlinked ipc_command target',
+        };
+      }
       return edge;
     }
 
+    const target = matches[0]!;
     const metadata = sortStringRecord({
       ...(edge.metadata ?? {}),
       linkedEntryPointId: target.id,

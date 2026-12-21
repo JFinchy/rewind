@@ -36,7 +36,11 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function isNegatedFlagBranch(branch: CodeNode, flagKey: string): boolean {
+/**
+ * Return `true` when `branch` tests the negated boolean polarity of `flagKey`
+ * (e.g., `!flagKey`, `flagKey === false`, or `flagKey !== true`).
+ */
+export function isNegatedFlagBranch(branch: CodeNode, flagKey: string): boolean {
   const escaped = escapeRegExp(flagKey);
   const expr = (branch.condition ?? branch.symbol).trim();
   if (expr.includes('&&') || expr.includes('||')) {
@@ -150,7 +154,10 @@ function findBaseFlagValue(
   return 'unset';
 }
 
-function findGoverningBranches(
+/**
+ * Collect all `branch` nodes in `codeMap` that govern the given `flagKey`.
+ */
+export function findGoverningBranches(
   codeMap: CodeMap,
   nodeById: ReadonlyMap<string, CodeNode>,
   flagKey: string,
@@ -169,7 +176,7 @@ function findGoverningBranches(
       branches.set(sourceNode.id, sourceNode);
       continue;
     }
-    if (sourceNode.kind === 'flag' && sourceNode.parentId !== null) {
+    if (sourceNode.parentId !== null) {
       const parent = nodeById.get(sourceNode.parentId);
       if (parent !== undefined && parent.kind === 'branch') {
         branches.set(parent.id, parent);
@@ -368,8 +375,8 @@ export function runSandboxFlagFork(
   input: SandboxForkInput,
 ): SandboxForkResult {
   if (
-    input.revealed === true ||
-    input.baseTrace.payloadMeta.revealed === true
+    (input.revealed !== undefined && input.revealed !== false) ||
+    input.baseTrace.payloadMeta.revealed !== false
   ) {
     throw new ReplayRefusalError(
       'REVEALED_REPLAY_REFUSED',

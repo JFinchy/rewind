@@ -10,10 +10,10 @@ import {
 import { createTypeScriptAdapter } from '@rewind/adapter-typescript';
 import { buildCodeMap } from '../builder.js';
 
-const PORTFOLIO_PATH = '/Users/jacobfinch/orca/portfolio';
+const PORTFOLIO_PATH = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
 const PORTFOLIO_REF = '03954ff';
 
-const BETTER_ENG_PATH = '/Users/jacobfinch/orca/better-eng';
+const BETTER_ENG_PATH = process.env['REWIND_BETTER_ENG_REPO'] ?? '';
 const BETTER_ENG_REF = 'effb09f';
 
 function runGit(repoPath: string, args: readonly string[]): string {

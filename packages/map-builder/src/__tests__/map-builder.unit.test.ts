@@ -9,7 +9,10 @@ import {
   hashAstText,
   parseTsConfigJson,
 } from '@rewind/adapter-typescript';
-import { buildCodeMapFromDirectory } from '../builder.js';
+import {
+  buildCodeMapFromDirectory,
+  createSafeFileReader,
+} from '../builder.js';
 import { linkCrossLanguageIpc } from '../ipc-linker.js';
 import type { LanguageAdapter } from '../types.js';
 
@@ -72,8 +75,79 @@ describe('map-builder & typescript adapter units', () => {
       'linkedFile',
       'zKey',
     ]);
+    expect(linked[1]?.resolved).toBe(false);
+    expect(linked[1]?.unresolvedReason).toBe('Unlinked ipc_command target');
     expect(linked[1]?.metadata).toBeUndefined();
     expect(linked[2]?.resolved).toBe(false);
+  });
+
+  it('marks ambiguous ipc_command multi-matches as unresolved without linkedEntryPointId', () => {
+    const entryPoints: EntryPoint[] = [
+      {
+        id: 'ep:ipc:a',
+        kind: 'ipc_command',
+        symbol: 'save_note',
+        label: 'save_note',
+        file: 'src-tauri/src/a.rs',
+        line: 10,
+        commitSha: 'abc123',
+        astHash: 'sha256:aaa',
+        language: 'rust',
+      },
+      {
+        id: 'ep:ipc:b',
+        kind: 'ipc_command',
+        symbol: 'save_note',
+        label: 'save_note',
+        file: 'src-tauri/src/b.rs',
+        line: 20,
+        commitSha: 'abc123',
+        astHash: 'sha256:bbb',
+        language: 'rust',
+      },
+    ];
+    const edges: BoundaryEdge[] = [
+      {
+        id: 'edge:ambig',
+        kind: 'ipc_invoke',
+        sourceNodeId: 'node:1',
+        target: 'save_note',
+        staticKey: 'save_note',
+        resolved: true,
+        location: { file: 'src/App.tsx', line: 5 },
+      },
+    ];
+
+    const linked = linkCrossLanguageIpc(entryPoints, edges);
+    expect(linked[0]?.resolved).toBe(false);
+    expect(linked[0]?.unresolvedReason).toBe(
+      'Ambiguous ipc_command target (2 matches)',
+    );
+    expect(linked[0]?.metadata?.['linkedEntryPointId']).toBeUndefined();
+  });
+
+  it('refuses reading symlinks pointing outside rootDir in createSafeFileReader', () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-safe-root-'));
+    const outsideDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'rewind-outside-dir-'),
+    );
+    try {
+      const insideFile = path.join(rootDir, 'inside.txt');
+      const outsideFile = path.join(outsideDir, 'secret.txt');
+      fs.writeFileSync(insideFile, 'ok', 'utf8');
+      fs.writeFileSync(outsideFile, 'secret', 'utf8');
+      fs.symlinkSync(outsideFile, path.join(rootDir, 'escape-link.txt'));
+
+      const readFile = createSafeFileReader(rootDir);
+      expect(readFile('inside.txt')).toBe('ok');
+      expect(() => readFile('escape-link.txt')).toThrow(/outside rootDir/i);
+      expect(() => readFile('../outside/secret.txt')).toThrow(
+        /outside rootDir/i,
+      );
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it('merges multiple language adapters deterministically regardless of adapter array order', async () => {

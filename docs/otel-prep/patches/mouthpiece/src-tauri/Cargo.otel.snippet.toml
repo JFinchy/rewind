@@ -1,4 +1,4 @@
-# Merge into `/Users/jacobfinch/orca/projects/dev-whisper/src-tauri/Cargo.toml`.
+# Merge into `<path-to-mouthpiece>/src-tauri/Cargo.toml`.
 #
 # Opt-in Cargo feature (`otel` is OFF by default so release builds and normal
 # `cargo test` incur zero extra dependencies or compile-time overhead).

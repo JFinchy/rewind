@@ -12,7 +12,11 @@ export {
   type AuthResult,
   type TokenAuthenticator,
 } from './auth.js';
-export { runMcpCli } from './cli.js';
+export {
+  parseCliArgs,
+  runMcpCli,
+  type ParsedMcpCliArgs,
+} from './cli.js';
 export {
   createMcpServer,
   type JsonRpcErrorObject,

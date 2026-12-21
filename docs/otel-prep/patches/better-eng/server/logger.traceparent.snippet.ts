@@ -1,11 +1,11 @@
 /**
- * Merge into `/Users/jacobfinch/orca/better-eng/server/logger.ts`.
+ * Merge into `<path-to-better-eng>/server/logger.ts`.
  *
  * Adds W3C `traceparent` parsing alongside `parseCloudTrace()`, attaches the
  * active OTel `traceId` / `spanId` from `@opentelemetry/api` `trace.getActiveSpan()`,
  * and preserves `redact()` on every emitted log field.
  */
-import { trace } from '@opentelemetry/api';
+import { isSpanContextValid, trace } from '@opentelemetry/api';
 import type { NextFunction, Request, Response } from 'express';
 
 const ZERO_TRACE_ID = '00000000000000000000000000000000';
@@ -45,14 +45,19 @@ export function buildCorrelatedLogEntry(
   scrubFn: (s: string) => string,
 ): Record<string, unknown> {
   const activeSpanContext = trace.getActiveSpan()?.spanContext();
+  const redactedRest = redactFn(rest);
+  const safeRest =
+    typeof redactedRest === 'object' && redactedRest !== null && !Array.isArray(redactedRest)
+      ? (redactedRest as Record<string, unknown>)
+      : {};
   const entry: Record<string, unknown> = {
+    ...safeRest,
     severity,
     message: scrubFn(message),
     time: new Date().toISOString(),
-    ...(redactFn(rest) as Record<string, unknown>),
   };
 
-  if (activeSpanContext) {
+  if (activeSpanContext && isSpanContextValid(activeSpanContext)) {
     entry.traceId = activeSpanContext.traceId;
     entry.spanId = activeSpanContext.spanId;
   }
@@ -64,7 +69,11 @@ export function buildCorrelatedLogEntry(
  *
  *   const cloudTraceId = parseCloudTrace(req.headers['x-cloud-trace-context'] as string | undefined);
  *   const w3c = parseTraceparent(req.headers['traceparent'] as string | undefined);
- *   const activeTraceId = trace.getActiveSpan()?.spanContext().traceId;
+ *   const activeSpanContext = trace.getActiveSpan()?.spanContext();
+ *   const activeTraceId =
+ *     activeSpanContext && isSpanContextValid(activeSpanContext)
+ *       ? activeSpanContext.traceId
+ *       : undefined;
  *   const traceId = cloudTraceId || w3c?.traceId || activeTraceId;
  *   req.traceId = traceId;
  *   req.requestId = traceId || crypto.randomUUID();
@@ -79,11 +88,16 @@ export function resolveRequestTraceId(
       : undefined;
   const traceparentHeader =
     typeof req.headers['traceparent'] === 'string' ? req.headers['traceparent'] : undefined;
+  const activeSpanContext = trace.getActiveSpan()?.spanContext();
+  const activeTraceId =
+    activeSpanContext && isSpanContextValid(activeSpanContext)
+      ? activeSpanContext.traceId
+      : undefined;
 
   return (
     parseCloudTraceFn(cloudTraceHeader) ||
     parseTraceparent(traceparentHeader)?.traceId ||
-    trace.getActiveSpan()?.spanContext().traceId
+    activeTraceId
   );
 }
 

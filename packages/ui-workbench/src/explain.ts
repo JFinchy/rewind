@@ -9,7 +9,7 @@ import type { CodeOnlyExplanation, ExplainResult } from './types.js';
 
 /**
  * Create an in-memory cache for static code-only explanations keyed by
- * `${astHash}:${commitSha}`.
+ * `${nodeId}:${astHash}:${commitSha}`.
  */
 export function createExplainCache(): Map<string, CodeOnlyExplanation> {
   return new Map<string, CodeOnlyExplanation>();
@@ -187,7 +187,8 @@ export function buildCodeOnlyExplanation(
   }
 
   const cacheKey = `${node.astHash}:${codeMap.manifest.commitSha}`;
-  const existing = cache.get(cacheKey);
+  const mapKey = `${node.id}:${cacheKey}`;
+  const existing = cache.get(mapKey);
   if (existing !== undefined) {
     const explanation: CodeOnlyExplanation =
       existing.stepId === stepId ? existing : { ...existing, stepId };
@@ -232,6 +233,6 @@ export function buildCodeOnlyExplanation(
     traceBytesRead: 0,
   };
 
-  cache.set(cacheKey, explanation);
+  cache.set(mapKey, explanation);
   return { explanation, cached: false };
 }

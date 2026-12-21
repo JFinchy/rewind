@@ -408,7 +408,6 @@ function analyzeGraphQlDocument(operation: string): GraphQlAnalysis {
       hasQueryOrShorthand = true;
       if (!consumeBalanced('{', '}')) {
         validSyntax = false;
-        break;
       }
       continue;
     }
@@ -446,21 +445,20 @@ function analyzeGraphQlDocument(operation: string): GraphQlAnalysis {
         if (isPunct(tokens[idx], '(')) {
           if (!consumeBalanced('(', ')')) {
             validSyntax = false;
-            break;
+            continue;
           }
         }
         if (!consumeDirectives()) {
           validSyntax = false;
-          break;
+          continue;
         }
         if (!isPunct(tokens[idx], '{')) {
           validSyntax = false;
-          break;
+          continue;
         }
         hasQueryOrShorthand = true;
         if (!consumeBalanced('{', '}')) {
           validSyntax = false;
-          break;
         }
         continue;
       }
@@ -469,40 +467,40 @@ function analyzeGraphQlDocument(operation: string): GraphQlAnalysis {
         idx += 1;
         if (!isName(tokens[idx]) || isName(tokens[idx], 'on')) {
           validSyntax = false;
-          break;
+          continue;
         }
         idx += 1;
         if (!isName(tokens[idx], 'on')) {
           validSyntax = false;
-          break;
+          continue;
         }
         idx += 1;
         if (!isName(tokens[idx])) {
           validSyntax = false;
-          break;
+          continue;
         }
         idx += 1;
         if (!consumeDirectives()) {
           validSyntax = false;
-          break;
+          continue;
         }
         if (!isPunct(tokens[idx], '{')) {
           validSyntax = false;
-          break;
+          continue;
         }
         if (!consumeBalanced('{', '}')) {
           validSyntax = false;
-          break;
         }
         continue;
       }
 
       validSyntax = false;
-      break;
+      idx += 1;
+      continue;
     }
 
     validSyntax = false;
-    break;
+    idx += 1;
   }
 
   return {
@@ -653,7 +651,11 @@ export async function runReadOnlyReplay(
 
   const fetchFn = input.fetchImpl ?? fetch;
   const response = await fetchFn(input.request.url, init);
-  if (response.status >= 300 && response.status < 400) {
+  if (
+    response.type === 'opaqueredirect' ||
+    (response.status >= 300 && response.status < 400)
+  ) {
+    void response.body?.cancel().catch(() => undefined);
     throw new ReplayRefusalError(
       'MUTATION_REJECTED',
       'HTTP redirects are refused in read-only replay',

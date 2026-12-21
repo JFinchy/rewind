@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type {
@@ -20,7 +21,32 @@ type Phase = NonNullable<StepMatchHint['phase']>;
 const ALLOWED_IMAGE_EXT_PATTERN = /\.(?:png|jpe?g|webp|svg)$/i;
 const SPEC_FILE_PATTERN = /^(?:tests|e2e)\/.*\.spec\.(?:ts|tsx|js|jsx)$/;
 const COMMITTED_IMAGE_PATTERN = /\.(?:png|webp)$/i;
-const SCRIPT_TAG_PATTERN = /<script/i;
+const SAFE_PNG_DATA_URI_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+const SAFE_RELATIVE_ASSET_PATH_RE = /^[A-Za-z0-9._/-]+$/;
+const ACTIVE_SVG_CONSTRUCT_PATTERNS: readonly RegExp[] = [
+  /<script\b/i,
+  /\bon[a-z]+\s*=/i,
+  /javascript\s*:/i,
+  /<foreignobject\b/i,
+  /<iframe\b/i,
+  /<use\b/i,
+  /<a\b/i,
+  /<animate\b/i,
+  /<set\b/i,
+];
+const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^{}~-]+$/;
+
+function assertSafeGitRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith('-') ||
+    !SAFE_GIT_REF_RE.test(trimmed)
+  ) {
+    throw new Error(`Invalid or unsafe git ref rejected: "${ref}"`);
+  }
+  return trimmed;
+}
 
 const INTERNAL_SERVER_STEP_KINDS = new Set<string>([
   'branch',
@@ -35,27 +61,38 @@ function compareAscii(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function containsScriptTagInSvgUri(ref: string, header: string, payload: string): boolean {
-  if (SCRIPT_TAG_PATTERN.test(ref)) {
-    return true;
+function hasActiveSvgConstruct(text: string): boolean {
+  return ACTIVE_SVG_CONSTRUCT_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function isSafeSvgDataUri(ref: string, header: string, payload: string): boolean {
+  if (hasActiveSvgConstruct(ref)) {
+    return false;
   }
 
+  let urlDecoded: string;
   try {
-    if (SCRIPT_TAG_PATTERN.test(decodeURIComponent(payload))) {
-      return true;
-    }
+    urlDecoded = decodeURIComponent(payload);
   } catch {
-    return true;
+    return false;
+  }
+
+  if (hasActiveSvgConstruct(urlDecoded)) {
+    return false;
   }
 
   if (header.includes(';base64')) {
-    const decoded = Buffer.from(payload, 'base64').toString('utf8');
-    if (SCRIPT_TAG_PATTERN.test(decoded)) {
-      return true;
+    const cleaned = urlDecoded.replace(/\s+/g, '');
+    if (cleaned.length === 0 || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) {
+      return false;
+    }
+    const base64Decoded = Buffer.from(cleaned, 'base64').toString('utf8');
+    if (hasActiveSvgConstruct(base64Decoded)) {
+      return false;
     }
   }
 
-  return false;
+  return true;
 }
 
 /**
@@ -77,22 +114,25 @@ export function sanitizeScreenshotRef(ref: string | undefined): string | undefin
     const payload = ref.slice(commaIndex + 1);
 
     if (lower.startsWith('data:image/svg+xml;')) {
-      return containsScriptTagInSvgUri(ref, header, payload) ? undefined : ref;
+      return isSafeSvgDataUri(ref, header, payload) ? ref : undefined;
     }
     if (lower.startsWith('data:image/png;')) {
-      return ref;
+      return SAFE_PNG_DATA_URI_RE.test(ref) ? ref : undefined;
     }
     return undefined;
   }
 
   if (
     ref.startsWith('/') ||
-    ref.includes('\\') ||
-    ref.includes('..') ||
-    ref.includes('://') ||
-    ref.includes(':') ||
+    ref.includes('//') ||
+    !SAFE_RELATIVE_ASSET_PATH_RE.test(ref) ||
     !ALLOWED_IMAGE_EXT_PATTERN.test(ref)
   ) {
+    return undefined;
+  }
+
+  const segments = ref.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
     return undefined;
   }
 
@@ -306,7 +346,8 @@ function toFrameId(filePath: string): string {
     .replace(/[^a-zA-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .toLowerCase();
-  return `pw-${slug}`;
+  const hash = createHash('sha256').update(filePath).digest('hex').slice(0, 8);
+  return `pw-${slug}-${hash}`;
 }
 
 function formatArtifactLabel(filePath: string): string {
@@ -347,15 +388,16 @@ export function discoverPortfolioPlaywrightAssets(
   repoPath: string,
   ref: string,
 ): PlaywrightCaptureManifest {
+  const safeRef = assertSafeGitRef(ref);
   const commitSha = execFileSync(
     'git',
-    ['-C', repoPath, 'rev-parse', '--verify', `${ref}^{commit}`],
+    ['-C', repoPath, 'rev-parse', '--verify', '--end-of-options', `${safeRef}^{commit}`],
     { encoding: 'utf8' },
   ).trim();
 
   const treeOutput = execFileSync(
     'git',
-    ['-C', repoPath, 'ls-tree', '-r', '--name-only', commitSha],
+    ['-C', repoPath, 'ls-tree', '-r', '--name-only', '--end-of-options', commitSha],
     { encoding: 'utf8' },
   );
 

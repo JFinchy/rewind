@@ -173,6 +173,14 @@ describe('inline-capture read-only replay & mutation refusal', () => {
         'query Q($x: String = "a #") { ok }\nmutation Evil { deleteAll }',
       ),
     ).toBe(true);
+    expect(
+      isGraphQlMutationOrSubscription('scalar X\nmutation { deleteAll }'),
+    ).toBe(true);
+    expect(
+      isGraphQlMutationOrSubscription(
+        'type Query { ok: String }\nsubscription OnChange { id }',
+      ),
+    ).toBe(true);
   });
 
   it('rejects mutating HTTP methods, bare POST, GraphQL mutations/subscriptions, and readOnly: false', async () => {
@@ -348,6 +356,36 @@ describe('inline-capture read-only replay & mutation refusal', () => {
       code: 'MUTATION_REJECTED',
     });
     expect(seenRedirect).toBe('manual');
+
+    // opaqueredirect response (status 0) must cancel body and refuse
+    let bodyCancelled = false;
+    const opaqueRedirectFetch: typeof fetch = async () =>
+      ({
+        type: 'opaqueredirect',
+        status: 0,
+        body: {
+          cancel: async () => {
+            bodyCancelled = true;
+          },
+        },
+      }) as unknown as Response;
+
+    await expect(
+      runReadOnlyReplay({
+        request: {
+          method: 'GET',
+          url: 'http://127.0.0.1:3000/api/memory',
+        },
+        codeMap,
+        entryPointId: getEntryPointId,
+        masker,
+        fetchImpl: opaqueRedirectFetch,
+      }),
+    ).rejects.toMatchObject({
+      name: 'ReplayRefusalError',
+      code: 'MUTATION_REJECTED',
+    });
+    expect(bodyCancelled).toBe(true);
   });
 
   it('rejects prototype-pollution keys in flagOverrides and respects negated flag branch polarity', async () => {
@@ -391,6 +429,17 @@ describe('inline-capture read-only replay & mutation refusal', () => {
         }),
       ).toThrowError(ReplayRefusalError);
     }
+
+    // Fail closed on non-false revealed values (e.g. string 'true')
+    expect(() =>
+      runSandboxFlagFork({
+        codeMap,
+        entryPointId: getEntryPointId,
+        baseTrace,
+        flagOverrides: { localModeOnly: false },
+        revealed: 'true' as unknown as boolean,
+      }),
+    ).toThrowError(ReplayRefusalError);
 
     // Negated flag branch fixture: if (!localModeOnly) { remoteLog } else { localLog }
     const negDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-neg-flag-'));

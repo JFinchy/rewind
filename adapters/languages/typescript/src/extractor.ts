@@ -161,6 +161,10 @@ function shortIdHash(input: string): string {
   return createHash('sha256').update(input, 'utf8').digest('hex').slice(0, 10);
 }
 
+function normalizeConditionText(raw: string): string {
+  return raw.replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
+}
+
 /** Return true when `relPath` is an analyzable TypeScript source file. */
 export function isIncludedTypeScriptFile(relPath: string): boolean {
   if (!/\.(?:ts|tsx|mts|cts)$/.test(relPath)) {
@@ -430,7 +434,7 @@ function containsInvokeCall(node: ts.Node): boolean {
 }
 
 function deriveAppRouterPath(relPath: string, suffixPattern: RegExp): string {
-  const withoutSrcApp = relPath.replace(/^(?:.*\/)?app(?=\/)/, '');
+  const withoutSrcApp = relPath.replace(/^(?:.*?\/)?app(?=\/)/, '');
   const stripped = withoutSrcApp.replace(suffixPattern, '');
   if (stripped.length === 0 || stripped === '/') {
     return '/';
@@ -922,7 +926,9 @@ function emitNode(
     parentId: params.parent?.id ?? null,
     childrenIds: [],
     resolved: params.resolved,
-    ...(params.condition !== undefined ? { condition: params.condition } : {}),
+    ...(params.condition !== undefined
+      ? { condition: normalizeConditionText(params.condition) }
+      : {}),
     ...(params.armLabel !== undefined ? { armLabel: params.armLabel } : {}),
     ...(params.foldable !== undefined ? { foldable: params.foldable } : {}),
     ...(params.unresolvedReason !== undefined
@@ -1499,6 +1505,14 @@ function classifyDbQuery(
         resolved: true,
       };
     }
+    if (callee.text === 'collection' || callee.text === 'doc') {
+      return {
+        target: callee.text,
+        staticKey: null,
+        resolved: false,
+        unresolvedReason: 'Dynamic database target',
+      };
+    }
     return {
       target: callee.text,
       staticKey: callee.text,
@@ -1541,8 +1555,9 @@ function classifyDbQuery(
     }
     return {
       target: calleeText,
-      staticKey: method,
-      resolved: true,
+      staticKey: null,
+      resolved: false,
+      unresolvedReason: 'Dynamic database target',
     };
   }
 
@@ -1557,9 +1572,24 @@ function classifyDbQuery(
 
   if (calleeText.startsWith('firestore.')) {
     const colLiteral = arg0 !== undefined ? getStringLiteralValue(arg0) : null;
+    if (colLiteral !== null) {
+      return {
+        target: calleeText,
+        staticKey: colLiteral,
+        resolved: true,
+      };
+    }
+    if (method === 'collection' || method === 'doc') {
+      return {
+        target: calleeText,
+        staticKey: null,
+        resolved: false,
+        unresolvedReason: 'Dynamic database target',
+      };
+    }
     return {
       target: calleeText,
-      staticKey: colLiteral ?? method,
+      staticKey: method,
       resolved: true,
     };
   }
@@ -1666,7 +1696,11 @@ function walkExpression(
     return;
   }
 
-  if (ts.isIdentifier(expr) && expr.text === 'localModeOnly') {
+  if (
+    ts.isIdentifier(expr) &&
+    expr.text === 'localModeOnly' &&
+    !(ts.isPropertyAssignment(expr.parent) && expr.parent.name === expr)
+  ) {
     const flagNode = emitNode(state, {
       kind: 'flag',
       symbol: 'localModeOnly',

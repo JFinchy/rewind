@@ -1,10 +1,10 @@
 # OTel Prep Guide — `mouthpiece`
 
 > [!WARNING]
-> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/mouthpiece/` and have NOT been applied to `/Users/jacobfinch/orca/projects/dev-whisper`.
+> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/mouthpiece/` and have NOT been applied to `<path-to-mouthpiece>`.
 
 ## 1. Target Repo Facts (`origin/main` `210eef9`, v0.6.8)
-- **Path:** `/Users/jacobfinch/orca/projects/dev-whisper`
+- **Path:** `<path-to-mouthpiece>`
 - **Git Status:** Local `main` (`a3c88d8`, v0.6.1) is **57 commits behind** `origin/main` (`210eef9`, v0.6.8), and the working tree currently has local edits.
 - **Stack:** Tauri v2 (`tauri = "2"`), React `19.1.0` + Vite `7.3.x`, TypeScript `~5.8.3`, Rust edition `2021` (`src-tauri/Cargo.toml`)
 - **IPC Surface:** 137 `#[tauri::command]` / `#[tauri::command(async)]` handlers registered in `src-tauri/src/lib.rs:437` (`tauri::generate_handler![...]`) and ~159 `invoke(...)` calls across `src/`
@@ -17,7 +17,7 @@
 
 ## 2. Git Pre-Flight & Package Install
 
-Run in `/Users/jacobfinch/orca/projects/dev-whisper` **before** applying any patch:
+Run in `<path-to-mouthpiece>` **before** applying any patch:
 
 ```bash
 git status
@@ -44,7 +44,7 @@ bun add -D \
 1. **Copy frontend `tracedInvoke` wrapper (`src/lib/tracedInvoke.ts`):**
    ```bash
    cp docs/otel-prep/patches/mouthpiece/src/lib/tracedInvoke.ts \
-      /Users/jacobfinch/orca/projects/dev-whisper/src/lib/tracedInvoke.ts
+      <path-to-mouthpiece>/src/lib/tracedInvoke.ts
    ```
    - Guarded by `import.meta.env.VITE_REWIND_OTEL_ENABLED === '1'`.
    - Passes W3C `traceparent` via **Tauri v2 IPC HTTP headers** (`invoke<T>(cmd, args, { headers: { traceparent } })`) — zero changes to Rust command argument structs.
@@ -62,7 +62,7 @@ bun add -D \
 4. **Copy Rust OTel module (`src-tauri/src/otel.rs`) & wire into `src-tauri/src/lib.rs`:**
    ```bash
    cp docs/otel-prep/patches/mouthpiece/src-tauri/src/otel.rs \
-      /Users/jacobfinch/orca/projects/dev-whisper/src-tauri/src/otel.rs
+      <path-to-mouthpiece>/src-tauri/src/otel.rs
    ```
    In `src-tauri/src/lib.rs`:
    - Declare the gated module:

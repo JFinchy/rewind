@@ -88,7 +88,7 @@ function layoutArchitectureGraph(nodes, edges) {
   const colGap = 54;
   const rowGap = 32;
   const padX = 24;
-  const padY = 24;
+  const padY = 44;
 
   const colBuckets = new Map();
   const nodeIds = new Set(nodes.map((n) => n.id));
@@ -96,27 +96,40 @@ function layoutArchitectureGraph(nodes, edges) {
   const adj = new Map(nodes.map((n) => [n.id, []]));
 
   for (const edge of edges) {
-    if (!nodeIds.has(edge.fromNodeId) || !nodeIds.has(edge.toNodeId)) continue;
+    if (
+      !nodeIds.has(edge.fromNodeId) ||
+      !nodeIds.has(edge.toNodeId) ||
+      edge.fromNodeId === edge.toNodeId
+    ) {
+      continue;
+    }
     inDegree.set(edge.toNodeId, (inDegree.get(edge.toNodeId) ?? 0) + 1);
     adj.get(edge.fromNodeId)?.push(edge.toNodeId);
   }
 
-  // Combine kind column hint with topological depth for readable left-to-right flow
+  // Kahn's topological layering capped at nodes.length so cyclic graphs fall back to ARCH_KIND_META col
+  const remainingInDegree = new Map(inDegree);
   const topoDepth = new Map();
   const queue = [];
   for (const n of nodes) {
-    if ((inDegree.get(n.id) ?? 0) === 0) {
+    if ((remainingInDegree.get(n.id) ?? 0) === 0) {
       topoDepth.set(n.id, 0);
       queue.push(n.id);
     }
   }
   let head = 0;
-  while (head < queue.length) {
+  const maxDepth = nodes.length;
+  while (head < queue.length && head < maxDepth) {
     const id = queue[head++];
     const d = topoDepth.get(id) ?? 0;
     for (const nextId of adj.get(id) ?? []) {
-      if ((topoDepth.get(nextId) ?? -1) < d + 1) {
-        topoDepth.set(nextId, d + 1);
+      const nextDepth = Math.min(maxDepth, d + 1);
+      if ((topoDepth.get(nextId) ?? -1) < nextDepth) {
+        topoDepth.set(nextId, nextDepth);
+      }
+      const rem = (remainingInDegree.get(nextId) ?? 0) - 1;
+      remainingInDegree.set(nextId, rem);
+      if (rem === 0) {
         queue.push(nextId);
       }
     }
@@ -199,7 +212,7 @@ function layoutStateMachine(states, initialState, transitions) {
   const gapX = 52;
   const gapY = 70;
   const padX = 56;
-  const padY = 44;
+  const padY = 72;
 
   const width = Math.max(600, padX * 2 + cols * nodeW + (cols - 1) * gapX);
   const height = Math.max(230, padY * 2 + rows * nodeH + (rows - 1) * gapY);
@@ -264,32 +277,49 @@ function renderArchitectureMode(visualStage, activeStep, nodeStepIndex) {
       const stroke = isActive ? '#3b82f6' : '#475569';
       const marker = isActive ? 'url(#arch-arr-active)' : 'url(#arch-arr-idle)';
 
-      let x1 = from.cx;
-      let y1 = from.cy;
-      let x2 = to.cx;
-      let y2 = to.cy;
+      let pathD = '';
+      let midX = 0;
+      let midY = 0;
 
-      if (from.cx < to.cx - 10) {
-        x1 = from.x + from.w;
-        x2 = to.x;
-      } else if (from.cx > to.cx + 10) {
-        x1 = from.x;
-        x2 = to.x + to.w;
-      } else if (from.cy < to.cy) {
-        y1 = from.y + from.h;
-        y2 = to.y;
+      if (edge.fromNodeId === edge.toNodeId) {
+        const loopH = 26 + seenCount * 16;
+        const spread = 10 + seenCount * 6;
+        const sx = from.cx - 18;
+        const sy = from.y;
+        const ex = from.cx + 18;
+        pathD = `M ${sx} ${sy} C ${sx - spread} ${sy - loopH}, ${ex + spread} ${sy - loopH}, ${ex} ${sy}`;
+        midX = from.cx;
+        midY = sy - (20 + seenCount * 14);
       } else {
-        y1 = from.y;
-        y2 = to.y + to.h;
-      }
+        let x1 = from.cx;
+        let y1 = from.cy;
+        let x2 = to.cx;
+        let y2 = to.cy;
 
-      const curveOffset = seenCount === 0 ? 0 : (seenCount % 2 === 1 ? -26 : 26);
-      const midX = (x1 + x2) / 2;
-      const midY = (y1 + y2) / 2 + curveOffset;
-      const pathD =
-        curveOffset === 0
-          ? `M ${x1} ${y1} L ${x2} ${y2}`
-          : `M ${x1} ${y1} Q ${midX} ${midY} ${x2} ${y2}`;
+        if (from.cx < to.cx - 10) {
+          x1 = from.x + from.w;
+          x2 = to.x;
+        } else if (from.cx > to.cx + 10) {
+          x1 = from.x;
+          x2 = to.x + to.w;
+        } else if (from.cy < to.cy) {
+          y1 = from.y + from.h;
+          y2 = to.y;
+        } else {
+          y1 = from.y;
+          y2 = to.y + to.h;
+        }
+
+        const magnitude = Math.ceil(seenCount / 2) * 26;
+        const curveOffset = seenCount === 0 ? 0 : (seenCount % 2 === 1 ? -magnitude : magnitude);
+        const isVertical = Math.abs(from.cx - to.cx) <= 10;
+        midX = (x1 + x2) / 2 + (isVertical ? curveOffset : 0);
+        midY = (y1 + y2) / 2 + (isVertical ? 0 : curveOffset);
+        pathD =
+          curveOffset === 0
+            ? `M ${x1} ${y1} L ${x2} ${y2}`
+            : `M ${x1} ${y1} Q ${midX} ${midY} ${x2} ${y2}`;
+      }
 
       return `
         <g>
@@ -392,7 +422,7 @@ function formatVital(val, unit) {
  * @param {Map<string, number>} frameToStepNumber
  * @returns {string}
  */
-function renderUiVerificationMode(visualStage, activeStep, activeCase, frameToStepNumber) {
+function renderUiVerificationMode(visualStage, activeStep, activeCase, frameToStepNumber, stageFrameId) {
   const frames = Array.isArray(visualStage.uiFrames) ? visualStage.uiFrames : [];
   const bindings = activeCase?.stepFrameBindings && typeof activeCase.stepFrameBindings === 'object'
     ? activeCase.stepFrameBindings
@@ -403,18 +433,24 @@ function renderUiVerificationMode(visualStage, activeStep, activeCase, frameToSt
     (activeStep?.stepNumber != null && bindings?.[String(activeStep.stepNumber)]) ||
     null;
 
-  const targetFrameId = activeStep?.uiFrameId || binding?.frameId || frames[0]?.frameId;
+  const previewFrame = stageFrameId
+    ? (frames.find((f) => f.frameId === stageFrameId) ?? null)
+    : null;
+  const targetFrameId = previewFrame?.frameId || activeStep?.uiFrameId || binding?.frameId || frames[0]?.frameId;
   const activeFrame = frames.find((f) => f.frameId === targetFrameId) ?? frames[0] ?? null;
 
+  const isPreviewUnbound = Boolean(previewFrame && !frameToStepNumber.has(previewFrame.frameId));
   const isDirectBoundary = binding
     ? binding.bindingKind === 'direct_ui_boundary'
     : Boolean(activeStep?.uiFrameId);
 
-  const bindingBadgeHtml = activeFrame
-    ? isDirectBoundary
-      ? '<span class="badge b-emerald">Direct UI boundary frame</span>'
-      : '<span class="badge b-amber">Server step · sharing active UI frame</span>'
-    : '<span class="badge b-slate">No UI frame bound</span>';
+  const bindingBadgeHtml = !activeFrame
+    ? '<span class="badge b-slate">No UI frame bound</span>'
+    : isPreviewUnbound
+      ? '<span class="badge b-blue">Unbound filmstrip preview · in-flight frame</span>'
+      : isDirectBoundary
+        ? '<span class="badge b-emerald">Direct UI boundary frame</span>'
+        : '<span class="badge b-amber">Server step · sharing active UI frame</span>';
 
   const vitals = activeFrame?.webVitals ?? {};
   const vitalsStripHtml = `
@@ -479,7 +515,7 @@ function renderUiVerificationMode(visualStage, activeStep, activeCase, frameToSt
               <div class="wireframe-line"></div>
             </div>
           </div>
-          <div style="font-size:11.5px; color:#334155;">${escapeHtml(activeStep?.caption ?? '')}</div>
+          <div style="font-size:11.5px; color:#334155;">${escapeHtml(isPreviewUnbound ? `${activeFrame.label} (previewing unbound UI capture frame)` : (activeStep?.caption ?? ''))}</div>
         </div>
         ${
           activeFrame.screenshotRef
@@ -506,13 +542,15 @@ function renderUiVerificationMode(visualStage, activeStep, activeCase, frameToSt
             ${frames
               .map((frame) => {
                 const isActive = activeFrame?.frameId === frame.frameId;
-                const jumpStep = frameToStepNumber.get(frame.frameId) ?? activeStep?.stepNumber ?? 1;
+                const jumpStep = frameToStepNumber.get(frame.frameId);
+                const actionAttrs = typeof jumpStep === 'number'
+                  ? `data-action="select-stage-step" data-step-number="${escapeHtml(String(jumpStep))}"`
+                  : `data-action="preview-stage-frame" data-frame-id="${escapeHtml(frame.frameId)}"`;
                 return `
                   <button
                     type="button"
                     class="vital-chip ${isActive ? 'active' : ''}"
-                    data-action="select-stage-step"
-                    data-step-number="${escapeHtml(String(jumpStep))}"
+                    ${actionAttrs}
                   >
                     <span class="vital-k tabular">+${escapeHtml(String(Math.round(frame.timestampOffsetMs ?? 0)))} ms</span>
                     <span class="vital-v truncate" style="display:block;">${escapeHtml(frame.label)}</span>
@@ -592,9 +630,11 @@ function renderStateMachineMode(visualStage, activeStep) {
           const sx = from.cx - 18;
           const sy = from.y;
           const ex = from.cx + 18;
-          pathD = `M ${sx} ${sy} C ${sx - 10} ${sy - 36}, ${ex + 10} ${sy - 36}, ${ex} ${sy}`;
+          const loopH = 36 + idx * 18;
+          const spread = 10 + idx * 6;
+          pathD = `M ${sx} ${sy} C ${sx - spread} ${sy - loopH}, ${ex + spread} ${sy - loopH}, ${ex} ${sy}`;
           lx = from.cx;
-          ly = sy - 30;
+          ly = sy - (28 + idx * 16);
         } else {
           let x1 = from.cx;
           let y1 = from.cy;
@@ -617,9 +657,12 @@ function renderStateMachineMode(visualStage, activeStep) {
             y2 = to.y + to.h;
           }
 
-          const arc = idx === 0 ? (from.cx > to.cx ? -26 : 0) : (idx % 2 === 1 ? -28 : 28);
-          lx = (x1 + x2) / 2;
-          ly = (y1 + y2) / 2 + arc;
+          const isVertical = Math.abs(from.y - to.y) >= 12 && Math.abs(from.cx - to.cx) < 12;
+          const isReverse = from.cy > to.cy + 12 || (Math.abs(from.y - to.y) < 12 && from.cx > to.cx);
+          const mag = Math.ceil(idx / 2) * 28;
+          const arc = idx === 0 ? (isReverse ? -28 : 0) : (idx % 2 === 1 ? -mag : mag);
+          lx = (x1 + x2) / 2 + (isVertical ? arc : 0);
+          ly = (y1 + y2) / 2 + (isVertical ? 0 : arc);
           pathD = arc === 0 ? `M ${x1} ${y1} L ${x2} ${y2}` : `M ${x1} ${y1} Q ${lx} ${ly} ${x2} ${y2}`;
         }
 
@@ -751,6 +794,7 @@ function renderStateMachineMode(visualStage, activeStep) {
  * @param {HTMLElement} container
  * @param {{
  *   onSelectStepNumber: (stepNumber: number) => void,
+ *   onPreviewFrame?: (frameId: string) => void,
  *   onSetMode: (mode: string) => void,
  *   onTogglePlay: () => void,
  *   onStepDelta: (delta: number) => void,
@@ -771,6 +815,9 @@ export function initStageView(container, callbacks) {
       const raw = target.getAttribute('data-step-number');
       const num = raw ? Number(raw) : NaN;
       if (Number.isInteger(num) && num >= 1) callbacks.onSelectStepNumber(num);
+    } else if (action === 'preview-stage-frame') {
+      const frameId = target.getAttribute('data-frame-id');
+      if (frameId) callbacks.onPreviewFrame?.(frameId);
     } else if (action === 'set-stage-mode') {
       const mode = target.getAttribute('data-mode');
       if (mode) callbacks.onSetMode(mode);
@@ -803,7 +850,8 @@ export function initStageView(container, callbacks) {
  * @param {{
  *   stageStepNumber: number,
  *   stageMode: string,
- *   stagePlaying: boolean
+ *   stagePlaying: boolean,
+ *   stageFrameId?: string | null
  * }} uiState
  */
 export function renderStageView(container, activeCase, uiState) {
@@ -946,7 +994,13 @@ export function renderStageView(container, activeCase, uiState) {
   if (activeMode === 'architecture') {
     canvasHtml = renderArchitectureMode(visualStage, activeStep, nodeStepIndex);
   } else if (activeMode === 'ui_verification') {
-    canvasHtml = renderUiVerificationMode(visualStage, activeStep, activeCase, frameToStepNumber);
+    canvasHtml = renderUiVerificationMode(
+      visualStage,
+      activeStep,
+      activeCase,
+      frameToStepNumber,
+      uiState.stageFrameId
+    );
   } else {
     canvasHtml = renderStateMachineMode(visualStage, activeStep);
   }

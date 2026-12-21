@@ -50,6 +50,23 @@ export interface RuleEvaluationOptions {
 
 const HTTP_LABEL_PATTERN =
   /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)$/i;
+const LOG_PREFIX_BOUNDARY_RE = /^[\s:./-]/;
+const MASKED_STATUS_SENTINELS = new Set<string>([
+  '[masked]',
+  '[pre-redacted]',
+  '[redacted_refused]',
+]);
+
+function matchesLogPrefixBoundary(text: string, prefix: string): boolean {
+  if (text === prefix) {
+    return true;
+  }
+  if (!text.startsWith(prefix)) {
+    return false;
+  }
+  const remainder = text.slice(prefix.length);
+  return remainder.length === 0 || LOG_PREFIX_BOUNDARY_RE.test(remainder);
+}
 
 /** Compare two strings deterministically by UTF-16 code units. */
 export function compareUtf16(a: string, b: string): number {
@@ -189,6 +206,9 @@ function matchesHttpEntrySpan(
   }
 
   if (routeField !== undefined) {
+    if (expectedMethod !== undefined && methodField === undefined) {
+      return { matched: false, matchedFields: [] };
+    }
     const routeMatches =
       (expectedRoute !== undefined && routeField.display === expectedRoute) ||
       routeField.display === ep.label ||
@@ -203,7 +223,10 @@ function matchesHttpEntrySpan(
     return { matched: true, matchedFields: fields };
   }
 
-  if (span.name === ep.label || span.name === ep.symbol) {
+  if (
+    span.name === ep.label ||
+    (ep.symbol === ep.label && span.name === ep.symbol)
+  ) {
     const fields: MaskedField[] = [];
     if (methodField !== undefined) {
       fields.push(methodField);
@@ -268,6 +291,9 @@ export function evaluateEntrySpanMatch(
       const actionMatches =
         actionField !== undefined &&
         (actionField.display === ep.symbol || actionField.display === ep.label);
+      if (actionField !== undefined && !actionMatches) {
+        continue;
+      }
       const fnMatches =
         fnField !== undefined &&
         (fnField.display === ep.symbol || fnField.display === ep.label);
@@ -348,6 +374,9 @@ function evaluateLogPrefixBranch(
   logs: readonly TelemetryLog[],
 ): RuleEvaluationResult {
   const ruleId: EvidenceRuleId = 'R2_LOG_PREFIX_BRANCH';
+  if (!edge.resolved) {
+    return noMatch(ruleId, 'Log call boundary edge is unresolved');
+  }
   if (edge.staticKey === null || edge.staticKey.length === 0) {
     return noMatch(ruleId, 'Log call boundary edge has no staticKey');
   }
@@ -358,12 +387,12 @@ function evaluateLogPrefixBranch(
     }
 
     const bodyMatches =
-      log.body.state === 'allowed' && log.body.display.includes(edge.staticKey);
+      log.body.state === 'allowed' &&
+      matchesLogPrefixBoundary(log.body.display, edge.staticKey);
     const prefixField = getAllowedField(log.attributes, 'log.prefix');
     const prefixMatches =
       prefixField !== undefined &&
-      (prefixField.display === edge.staticKey ||
-        prefixField.display.startsWith(edge.staticKey));
+      matchesLogPrefixBoundary(prefixField.display, edge.staticKey);
 
     if (bodyMatches || prefixMatches) {
       const matchedFields: MaskedField[] = [];
@@ -522,6 +551,9 @@ function evaluateIpcInvokeSpan(
   trace: NormalizedTrace,
 ): RuleEvaluationResult {
   const ruleId: EvidenceRuleId = 'R5_IPC_INVOKE_SPAN';
+  if (!edge.resolved) {
+    return noMatch(ruleId, 'IPC invoke boundary edge is unresolved');
+  }
   if (edge.staticKey === null || edge.staticKey.length === 0) {
     return noMatch(ruleId, 'IPC invoke boundary edge has no staticKey');
   }
@@ -579,6 +611,9 @@ function evaluateFeatureFlagEval(
   logs: readonly TelemetryLog[],
 ): RuleEvaluationResult {
   const ruleId: EvidenceRuleId = 'R6_FEATURE_FLAG_EVAL';
+  if (!edge.resolved) {
+    return noMatch(ruleId, 'Feature flag boundary edge is unresolved');
+  }
   if (edge.staticKey === null || edge.staticKey.length === 0) {
     return noMatch(ruleId, 'Feature flag boundary edge has no staticKey');
   }
@@ -685,6 +720,12 @@ function evaluateThrowErrorEvent(
   logs: readonly TelemetryLog[],
 ): RuleEvaluationResult {
   const ruleId: EvidenceRuleId = 'R7_THROW_ERROR_EVENT';
+  if (!edge.resolved) {
+    return noMatch(ruleId, 'Throw boundary edge is unresolved');
+  }
+  if (edge.staticKey === null || edge.staticKey.length === 0) {
+    return noMatch(ruleId, 'Throw boundary edge has no staticKey');
+  }
 
   for (const span of trace.spans) {
     if (span.traceId !== trace.traceId || span.statusCode !== 'error') {
@@ -692,32 +733,16 @@ function evaluateThrowErrorEvent(
     }
 
     const errorTypeField = getAllowedField(span.attributes, 'error.type');
-    if (edge.staticKey === null) {
-      const durationMs = computeSpanDurationMs(span);
-      const matchedFields = errorTypeField !== undefined ? [errorTypeField] : [];
-      const summary = `Error span "${span.name}" matched throw boundary`;
-      return {
-        matched: true,
-        ruleId,
-        evidence: [
-          makeSpanEvidence(
-            `ev-${ruleId}-${edge.id}-${span.spanId}`,
-            'error_event',
-            span,
-            summary,
-            matchedFields,
-          ),
-        ],
-        summary,
-        ...(durationMs !== undefined ? { durationMs } : {}),
-      };
-    }
-
     const typeMatches =
       errorTypeField !== undefined && errorTypeField.display === edge.staticKey;
+    const statusMsg = span.statusMessage;
+    const isSentinelStatus =
+      statusMsg !== undefined &&
+      MASKED_STATUS_SENTINELS.has(statusMsg.trim().toLowerCase());
     const msgMatches =
-      span.statusMessage !== undefined &&
-      span.statusMessage.includes(edge.staticKey);
+      statusMsg !== undefined &&
+      !isSentinelStatus &&
+      statusMsg.includes(edge.staticKey);
 
     if (typeMatches || msgMatches) {
       const durationMs = computeSpanDurationMs(span);
@@ -749,30 +774,6 @@ function evaluateThrowErrorEvent(
 
     const errorTypeField = getAllowedField(log.attributes, 'error.type');
     const prefixField = getAllowedField(log.attributes, 'log.prefix');
-
-    if (edge.staticKey === null) {
-      const matchedFields: MaskedField[] = [];
-      if (errorTypeField !== undefined) {
-        matchedFields.push(errorTypeField);
-      } else if (log.body.state === 'allowed') {
-        matchedFields.push(log.body);
-      }
-      const summary = `Error log "${log.logId}" matched throw boundary`;
-      return {
-        matched: true,
-        ruleId,
-        evidence: [
-          makeLogEvidence(
-            `ev-${ruleId}-${edge.id}-${log.logId}`,
-            'error_event',
-            log,
-            summary,
-            matchedFields,
-          ),
-        ],
-        summary,
-      };
-    }
 
     const typeMatches =
       errorTypeField !== undefined && errorTypeField.display === edge.staticKey;
@@ -812,7 +813,7 @@ function evaluateThrowErrorEvent(
 
   return noMatch(
     ruleId,
-    `No error span or error log matched throw boundary "${edge.staticKey ?? edge.target}"`,
+    `No error span or error log matched throw boundary "${edge.staticKey}"`,
   );
 }
 

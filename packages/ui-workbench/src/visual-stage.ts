@@ -148,6 +148,13 @@ function buildArchitectureGraph(
         label: node.symbol.trim().length > 0 ? node.symbol : node.id,
         sublabel: `${node.location.file}:${String(node.location.line)}`,
       });
+      edges.push({
+        id: `arch-edge:entry-${node.id}`,
+        fromNodeId: 'arch:entry',
+        toNodeId: archId,
+        label: 'call',
+        kind: entryPoint?.kind === 'ipc_command' ? 'ipc_invoke' : 'http_egress',
+      });
     }
   }
 
@@ -267,38 +274,74 @@ function deriveTransitionGuard(step: ExecutionStep): string | undefined {
 }
 
 /**
- * Collect all `EvidenceItem.id` values owned by `'Evidenced'` execution steps.
+ * Collect `EvidenceItem.id` sets keyed by `stepNumber` for `'Evidenced'` execution steps only.
  */
-export function collectEvidencedItemIds(stepModel: StepModel): ReadonlySet<string> {
-  const ids = new Set<string>();
+export function collectEvidencedItemIdsByStepNumber(
+  stepModel: StepModel,
+): ReadonlyMap<number, ReadonlySet<string>> {
+  const byStep = new Map<number, Set<string>>();
   for (const step of stepModel.steps) {
     if (step.certainty !== 'Evidenced') {
       continue;
     }
+    const ids = new Set<string>();
     for (const item of step.evidence) {
       if (item.id.trim().length > 0) {
         ids.add(item.id);
       }
     }
+    byStep.set(step.stepNumber, ids);
   }
-  return ids;
+  return byStep;
+}
+
+/**
+ * Verify that a `SafetyProperty` satisfies the epistemic invariant: non-empty
+ * `evidenceRefs` and `relatedStepNumbers`, every related step exists in `StepModel`,
+ * and every ref in `evidenceRefs` belongs to an `'Evidenced'` step among `relatedStepNumbers`.
+ */
+export function isSafetyPropertyVerifiedEvidenced(
+  prop: SafetyProperty,
+  stepModel: StepModel,
+  evidencedIdsByStepNumber: ReadonlyMap<number, ReadonlySet<string>> = collectEvidencedItemIdsByStepNumber(stepModel),
+): boolean {
+  if (prop.evidenceRefs.length === 0 || prop.relatedStepNumbers.length === 0) {
+    return false;
+  }
+  const existingStepNumbers = new Set(stepModel.steps.map((s) => s.stepNumber));
+  const allowedIdsForRelatedSteps = new Set<string>();
+  for (const stepNum of prop.relatedStepNumbers) {
+    if (!existingStepNumbers.has(stepNum)) {
+      return false;
+    }
+    const stepEvIds = evidencedIdsByStepNumber.get(stepNum);
+    if (stepEvIds !== undefined) {
+      for (const id of stepEvIds) {
+        allowedIdsForRelatedSteps.add(id);
+      }
+    }
+  }
+  return prop.evidenceRefs.every((ref) => allowedIdsForRelatedSteps.has(ref));
 }
 
 /**
  * Enforce the epistemic `SafetyProperty` rule: a property may carry `status: 'verified'`
- * only if `evidenceRefs` contains at least one real `EvidenceItem.id` from an `'Evidenced'`
- * step in `StepModel`; otherwise it is downgraded to `"Can't tell"`.
+ * only when `evidenceRefs` and `relatedStepNumbers` are non-empty, every related step
+ * exists in `StepModel`, and every ref in `evidenceRefs` belongs to an `'Evidenced'` step
+ * in `relatedStepNumbers`; otherwise it is downgraded to `"Can't tell"`.
  */
 export function enforceSafetyPropertyEpistemicRule(
   properties: readonly SafetyProperty[],
   stepModel: StepModel,
 ): readonly SafetyProperty[] {
-  const evidencedIds = collectEvidencedItemIds(stepModel);
+  const evidencedIdsByStepNumber = collectEvidencedItemIdsByStepNumber(stepModel);
 
   return properties.map((prop) => {
-    const hasVerifiedEvidence =
-      prop.evidenceRefs.length > 0 &&
-      prop.evidenceRefs.some((ref) => evidencedIds.has(ref));
+    const hasVerifiedEvidence = isSafetyPropertyVerifiedEvidenced(
+      prop,
+      stepModel,
+      evidencedIdsByStepNumber,
+    );
     const status =
       prop.status === 'verified' && !hasVerifiedEvidence
         ? "Can't tell"
@@ -481,6 +524,7 @@ export function buildVisualStageForCase(
     const serviceArchId = serviceArchNodeByCodeNodeId.get(step.nodeId);
     if (serviceArchId !== undefined) {
       pushActiveNode(serviceArchId);
+      pushActiveEdge(`arch-edge:entry-${step.nodeId}`);
     }
 
     for (const boundaryEdge of step.boundaryEdges) {

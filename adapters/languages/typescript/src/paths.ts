@@ -5,6 +5,7 @@ const JS_TO_TS_EXT_RE = /\.(?:js|jsx|mjs|cjs)$/;
 
 interface ParsedTsConfig {
   readonly baseUrlDir: string;
+  readonly hasBaseUrl: boolean;
   readonly paths: ReadonlyMap<string, readonly string[]>;
 }
 
@@ -214,16 +215,23 @@ function parseTsConfigAt(
   const resolvedDir = configDir === '.' ? '' : configDir;
 
   let baseUrlDir = resolvedDir;
+  let hasBaseUrl = false;
   const pathsMap = new Map<string, readonly string[]>();
 
   const extendsVal = json['extends'];
   if (typeof extendsVal === 'string' && extendsVal.startsWith('.')) {
-    const parentConfigPath = normalizePosixRel(
+    const rawParentConfigPath = normalizePosixRel(
       path.posix.join(resolvedDir, extendsVal),
     );
+    const parentConfigPath = fileSet.has(rawParentConfigPath)
+      ? rawParentConfigPath
+      : fileSet.has(`${rawParentConfigPath}.json`)
+        ? `${rawParentConfigPath}.json`
+        : rawParentConfigPath;
     const parent = parseTsConfigAt(parentConfigPath, fileSet, readFile, visited);
     if (parent !== null) {
       baseUrlDir = parent.baseUrlDir;
+      hasBaseUrl = parent.hasBaseUrl;
       for (const [k, v] of parent.paths.entries()) {
         pathsMap.set(k, v);
       }
@@ -240,6 +248,7 @@ function parseTsConfigAt(
     const baseUrl = opts['baseUrl'];
     if (typeof baseUrl === 'string') {
       baseUrlDir = normalizePosixRel(path.posix.join(resolvedDir, baseUrl));
+      hasBaseUrl = true;
     }
 
     const rawPaths = opts['paths'];
@@ -265,7 +274,7 @@ function parseTsConfigAt(
     }
   }
 
-  return { baseUrlDir, paths: pathsMap };
+  return { baseUrlDir, hasBaseUrl, paths: pathsMap };
 }
 
 /** Deterministic intra-repo TypeScript import specifier resolver. */
@@ -381,7 +390,7 @@ export function createImportResolver(
         }
       }
 
-      if (config.baseUrlDir.length > 0 && !specifier.startsWith('/')) {
+      if (config.hasBaseUrl && !specifier.startsWith('/')) {
         const joined = path.posix.join(config.baseUrlDir, specifier);
         const hit = probeCandidateFile(joined, fileSet);
         if (hit !== null) {

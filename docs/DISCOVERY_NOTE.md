@@ -4,19 +4,19 @@ Read-only inventory of the three starter validation repositories inspected via `
 
 > **Canonical UI Prototype Confirmed:** `docs/prototypes/rewind_workbench.html` is present in the workspace (verified `133,923` bytes).
 
-## 1. `portfolio` (`/Users/jacobfinch/orca/portfolio`)
+## 1. `portfolio` (`<path-to-portfolio>`)
 - **Remote & HEAD:** `JFinchy/portfolio.git` — `main` (`03954ff`, in sync with `origin/main`, 0 behind), 21 total commits, 21 first-parent, 0 merge commits (linear history).
 - **Stack:** Next.js `16.1.6` (App Router, `src/app/`), React `19.2.4`, TypeScript `5.9.3`, Tailwind CSS v4, Zod v4, Resend v6, Playwright `1.58.2` + `@axe-core/playwright`.
 - **Entry Points & Boundaries:** `src/app/page.tsx`, `src/app/resume/page.tsx`, and Server Action `src/app/actions/send-message.ts` (`'use server'`, Zod validation, `resend.emails.send` HTTP egress, `console.error`/`console.log`, `revalidatePath`). No `route.ts` or `instrumentation.ts` exists yet.
 - **Verification Assets:** Playwright suites (`portfolio.spec.ts`, `visual-regression.spec.ts`, `interactions.spec.ts`, `accessibility.spec.ts`, `performance.spec.ts`).
 
-## 2. `better-eng` (`/Users/jacobfinch/orca/better-eng`)
+## 2. `better-eng` (`<path-to-better-eng>`)
 - **Remote & Branches:** `JFinchy/better-eng` — `main` == `origin/main` (0 behind; 74 commits, 13 first-parent, 11 merge commits); checked-out worktree HEAD is `feat/phase0-content-foundation` (`4d8f943`, 74 commits, 23 first-parent, 10 merge commits).
 - **Stack:** React `19.0.0` + Vite `6.2.0` + Express `4.21.2` (`tsx server.ts` embeds Vite middleware in dev via `createViteServer` + `app.use(vite.middlewares)`), TypeScript `~5.8.2`, Tailwind CSS v4, `better-sqlite3` (lazy local mode), Firebase/Firestore v12 (cloud mode), `@google/genai`, Vitest `5.0.5`, Playwright `1.64.1`.
 - **Entry Points & Middleware:** ~30 Express REST routes across `server.ts`, `server/content.ts`, `server/ai.ts`, `server/tts.ts` (`/healthz`, `/api/content`, `/api/ai/*`, `/api/jobs`, `/api/study`, `/api/flashcards`, `/api/chats`, `/api/memory`, `/api/sessions`, `/api/images/*`, `/api/synapse/*`, `/api/client-errors`); structured JSON logger (`server/logger.ts` with `X-Cloud-Trace-Context` parsing & PII redaction); `server/telemetry.ts`, `server/auth.ts`, `server/appCheck.ts`, `server/limits.ts`, and `localModeOnly` gating.
 - **Architecture Notes:** Express + embedded Vite allows `/otel/v1/traces` dev proxying cleanly in Express or Vite middleware; 11 merges on `main` provide real 3-tier history differ data.
 
-## 3. `mouthpiece` (`/Users/jacobfinch/orca/projects/dev-whisper`)
+## 3. `mouthpiece` (`<path-to-mouthpiece>`)
 - **Remote & HEAD:** `JFinchy/mouthpiece.git` — local `main` (`a3c88d8`, v0.6.1) is **57 commits behind** `origin/main` (`210eef9`, v0.6.8); local `main` has 161 total commits, 121 first-parent, 17 merge commits.
 - **Stack:** Tauri v2 (`tauri = "2"`, `@tauri-apps/api = "^2"`), React `19.1.0` + Vite `7.3.7` + Tailwind CSS v4 + DaisyUI v5 + TypeScript `~5.8.3`, Rust edition 2021 (`src-tauri/Cargo.toml`, crate `tauri-app` / `tauri_app_lib`).
 - **IPC Surface:** 137 `#[tauri::command]` / `#[tauri::command(async)]` handlers across `src-tauri/src/` and ~159 `invoke(...)` / `invoke<T>(...)` calls across `src/`.
@@ -42,8 +42,8 @@ Read-only inventory of the three starter validation repositories inspected via `
 7. **P4 UI Frames & PR Review Provenance:** P4 UI Verification frames bind to client/UI boundary steps (sharing the active frame across internal server steps), and PR Review `DecisionOrigin` (`human_prompt` vs `autonomous_agent_choice`) requires explicit provenance metadata and defaults to `unknown`.
 
 ## Optional Secondary Validation Candidates
-- **`techstore-playground`** (`/Users/jacobfinch/Documents/repos/playground`, worktree `/Users/jacobfinch/orca/workspaces/playground/snipefish`: `pnpm` + Turborepo with `api-graphql`, `api-rest`, `api-trpc`, `web-next`, `web-react`, `web-solid`, `web-svelte`, `web-leptos`) — direct high-value candidate for P1/P2 `graphql_resolver`, tRPC boundary mapping, and multi-app UI validation.
-- **`garage-graph`** (`/Users/jacobfinch/orca/workspaces/garage-graph/confirm-mcp-is-working`, TanStack Start + LangGraph + SQLite) — candidate for server-function mapping and P4 State Machine validation.
-- **`swingcam`** (`/Users/jacobfinch/orca/workspaces/swingcam/killifish`, `@modelcontextprotocol/sdk` + SQLite + Zustand) — reference candidate for P5 MCP integration and stateful pipelines.
+- **`techstore-playground`** (`<path-to-playground>`: `pnpm` + Turborepo with `api-graphql`, `api-rest`, `api-trpc`, `web-next`, `web-react`, `web-solid`, `web-svelte`, `web-leptos`) — direct high-value candidate for P1/P2 `graphql_resolver`, tRPC boundary mapping, and multi-app UI validation.
+- **`garage-graph`** (`<path-to-garage-graph>`, TanStack Start + LangGraph + SQLite) — candidate for server-function mapping and P4 State Machine validation.
+- **`swingcam`** (`<path-to-swingcam>`, `@modelcontextprotocol/sdk` + SQLite + Zustand) — reference candidate for P5 MCP integration and stateful pipelines.
 - **In-Repo Synthetic Fixture App** (GraphQL + Feature Flags + multi-hop) — small local fixture to exercise `graphql_resolver`, Feature Flag Fork Bars, and multi-hop HMAC Data Timelines.
 - **Rewind Self-Dogfooding (P1–P5)** — run Rewind's own codebase and telemetry through the workbench across P1–P5.

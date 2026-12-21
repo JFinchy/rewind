@@ -16,7 +16,7 @@ import {
   type PlaywrightCaptureManifest,
 } from '../index.js';
 
-const PORTFOLIO_REPO = '/Users/jacobfinch/orca/portfolio';
+const PORTFOLIO_REPO = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
 const PORTFOLIO_REF = '03954ff';
 
 function makeCodeMap(
@@ -145,6 +145,38 @@ describe('sanitizeScreenshotRef', () => {
         `data:image/svg+xml;base64,${Buffer.from('<svg><script>alert(1)</script></svg>').toString('base64')}`,
       ),
     ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;utf8,<svg onload=alert(1)></svg>'),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;utf8,<svg><foreignObject><body xmlns="http://www.w3.org/1999/xhtml">x</body></foreignObject></svg>'),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;utf8,<svg><animate attributeName="href" /></svg>'),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;utf8,<svg><use href="#x" /></svg>'),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;utf8,<svg><a href="javascript:alert(1)">x</a></svg>'),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef(
+        `data:image/svg+xml;base64,${encodeURIComponent(Buffer.from('<svg onload="alert(1)"></svg>').toString('base64'))}`,
+      ),
+    ).toBeUndefined();
+    expect(sanitizeScreenshotRef('%2e%2e/etc/passwd.png')).toBeUndefined();
+    expect(sanitizeScreenshotRef('./relative.png')).toBeUndefined();
+    expect(sanitizeScreenshotRef('a//b.png')).toBeUndefined();
+    expect(sanitizeScreenshotRef('shot.png?token=1')).toBeUndefined();
+    expect(sanitizeScreenshotRef('shot.png#hash')).toBeUndefined();
+    expect(sanitizeScreenshotRef('data:image/png;x,foo')).toBeUndefined();
+    expect(sanitizeScreenshotRef('data:image/png;base64,not!base64')).toBeUndefined();
+
+    const wireframeSvg = `data:image/svg+xml;utf8,${encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" rx="12" fill="#0f172a"/><text x="116" y="51" font-family="sans-serif">Portfolio</text></svg>',
+    )}`;
+    expect(sanitizeScreenshotRef(wireframeSvg)).toBe(wireframeSvg);
   });
 });
 
@@ -370,7 +402,20 @@ describe('linkPlaywrightFramesToSteps', () => {
 });
 
 describe('discoverPortfolioPlaywrightAssets', () => {
-  const hasPortfolioRepo = fs.existsSync(PORTFOLIO_REPO);
+  const hasPortfolioRepo =
+    PORTFOLIO_REPO.length > 0 && fs.existsSync(PORTFOLIO_REPO);
+
+  it('rejects option-like or unsafe git refs before invoking git', () => {
+    expect(() =>
+      discoverPortfolioPlaywrightAssets(process.cwd(), '--output=/tmp/pwn'),
+    ).toThrow(/unsafe git ref/i);
+    expect(() =>
+      discoverPortfolioPlaywrightAssets(process.cwd(), '-n1'),
+    ).toThrow(/unsafe git ref/i);
+    expect(() =>
+      discoverPortfolioPlaywrightAssets(process.cwd(), 'main;echo pwn'),
+    ).toThrow(/unsafe git ref/i);
+  });
 
   it.skipIf(!hasPortfolioRepo)(
     'discovers portfolio specs and committed screenshots deterministically via read-only git',

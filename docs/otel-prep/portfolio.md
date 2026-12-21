@@ -1,10 +1,10 @@
 # OTel Prep Guide — `portfolio`
 
 > [!WARNING]
-> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/portfolio/` and have NOT been applied to `/Users/jacobfinch/orca/portfolio`.
+> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/portfolio/` and have NOT been applied to `<path-to-portfolio>`.
 
 ## 1. Target Repo Facts
-- **Path:** `/Users/jacobfinch/orca/portfolio`
+- **Path:** `<path-to-portfolio>`
 - **Git Status:** `main` == `origin/main` (`03954ff`, 0 commits behind)
 - **Framework:** Next.js `16.1.6` (App Router under `src/app/`), React `19.2.4`, TypeScript `5.9.3`
 - **Key Files:**
@@ -17,7 +17,7 @@
 
 ## 2. Git Pre-Flight & Package Install
 
-Run in `/Users/jacobfinch/orca/portfolio` after approval:
+Run in `<path-to-portfolio>` after approval:
 
 ```bash
 git status
@@ -38,7 +38,7 @@ npm install --save-dev \
 1. **Copy Node OTel bootstrap:**
    ```bash
    cp docs/otel-prep/patches/portfolio/src/instrumentation.ts \
-      /Users/jacobfinch/orca/portfolio/src/instrumentation.ts
+      <path-to-portfolio>/src/instrumentation.ts
    ```
    - Uses Next.js 16 native `register()` in `src/instrumentation.ts` (no `experimental.instrumentationHook` flag needed).
    - Strict opt-in: no-op unless `REWIND_OTEL_ENABLED=1` and `NEXT_RUNTIME=nodejs`.
@@ -46,13 +46,13 @@ npm install --save-dev \
 
 2. **Copy Server Action zero-PII span helper:**
    ```bash
-   mkdir -p /Users/jacobfinch/orca/portfolio/src/app/lib
+   mkdir -p <path-to-portfolio>/src/app/lib
    cp docs/otel-prep/patches/portfolio/src/app/lib/otel-action.ts \
-      /Users/jacobfinch/orca/portfolio/src/app/lib/otel-action.ts
+      <path-to-portfolio>/src/app/lib/otel-action.ts
    ```
 
 3. **Update `next.config.js`:**
-   - Merge the `rewrites()` block from [`patches/portfolio/next.config.otel.snippet.js`](./patches/portfolio/next.config.otel.snippet.js) into `/Users/jacobfinch/orca/portfolio/next.config.js`, preserving `serverExternalPackages` and `images`.
+   - Merge the `rewrites()` block from [`patches/portfolio/next.config.otel.snippet.js`](./patches/portfolio/next.config.otel.snippet.js) into `<path-to-portfolio>/next.config.js`, preserving `serverExternalPackages` and `images`.
    - Maps `/otel/v1/traces` -> `http://127.0.0.1:4318/v1/traces` ONLY when `REWIND_OTEL_ENABLED === '1'` and `NODE_ENV !== 'production'`.
 
 4. **Instrument `sendMessage` in `src/app/actions/send-message.ts`:**

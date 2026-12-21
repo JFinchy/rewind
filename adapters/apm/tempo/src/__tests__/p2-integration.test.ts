@@ -11,13 +11,13 @@ import { buildCodeMap } from '@rewind/map-builder';
 import { MaskerRefusalError, createSessionMasker } from '@rewind/masker';
 import { createTempoAdapter, parseOtlpTrace } from '../index.js';
 
-const PORTFOLIO_REPO = '/Users/jacobfinch/orca/portfolio';
+const PORTFOLIO_REPO = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
 const PORTFOLIO_REF = '03954ff';
 
-const BETTER_ENG_REPO = '/Users/jacobfinch/orca/better-eng';
+const BETTER_ENG_REPO = process.env['REWIND_BETTER_ENG_REPO'] ?? '';
 const BETTER_ENG_REF = 'effb09f';
 
-const MOUTHPIECE_REPO = '/Users/jacobfinch/orca/projects/dev-whisper';
+const MOUTHPIECE_REPO = process.env['REWIND_MOUTHPIECE_REPO'] ?? '';
 const MOUTHPIECE_REF = 'origin/main';
 
 const TRACE_HEX_1 = '4bf92f3577b34da6a3ce929d0e0e4736';
@@ -349,6 +349,165 @@ describe('parseOtlpTrace & TempoAdapter units', () => {
       /Invalid traceId/,
     );
   });
+
+  it('validates baseUrl, bounds HTTP responses, rejects invalid IDs/tags, sorts BigInt nano, omits conflicting commitSha, and prevents prototype pollution', async () => {
+    const masker = createSessionMasker();
+
+    expect(() =>
+      createTempoAdapter({ baseUrl: 'ftp://127.0.0.1:3200', masker }),
+    ).toThrow(/Unsupported Tempo baseUrl protocol/);
+    expect(() =>
+      createTempoAdapter({ baseUrl: 'http://user:pass@127.0.0.1:3200', masker }),
+    ).toThrow(/credentials/);
+    expect(() =>
+      createTempoAdapter({ baseUrl: 'http://127.0.0.1:3200?foo=bar', masker }),
+    ).toThrow(/query strings/);
+    expect(() =>
+      createTempoAdapter({ baseUrl: 'http://127.0.0.1:3200#frag', masker }),
+    ).toThrow(/fragments/);
+    expect(() =>
+      createTempoAdapter({ baseUrl: 'http://127.0.0.1:3200', timeoutMs: -1, masker }),
+    ).toThrow(/timeoutMs/);
+
+    // URL-safe base64 IDs, BigInt numeric sorting, all-zero rejection, proto-pollution guard, and conflicting commit.sha omission
+    const traceBase64Url = Buffer.from(TRACE_HEX_1, 'hex').toString('base64url');
+    const span1Base64Url = Buffer.from(SPAN_HEX_1, 'hex').toString('base64url');
+    const span2Base64Url = Buffer.from(SPAN_HEX_2, 'hex').toString('base64url');
+    const zeroBase64 = Buffer.alloc(8).toString('base64');
+
+    const payload = JSON.parse(
+      JSON.stringify({
+        batches: [
+          {
+            resource: {
+              attributes: [
+                { key: 'commit.sha', value: { stringValue: 'commit-aaa' } },
+                { key: '__proto__', value: { stringValue: 'bad-proto' } },
+              ],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: traceBase64Url,
+                    spanId: span2Base64Url,
+                    parentSpanId: zeroBase64,
+                    name: 'later',
+                    startTimeUnixNano: '1000000000',
+                    endTimeUnixNano: '1000000050',
+                    attributes: [
+                      { key: 'constructor', value: { stringValue: 'bad-ctor' } },
+                      {
+                        key: 'kv',
+                        value: {
+                          kvlistValue: {
+                            values: [{ key: 'prototype', value: { stringValue: 'x' } }],
+                          },
+                        },
+                      },
+                    ],
+                  },
+                  {
+                    traceId: traceBase64Url,
+                    spanId: 'not-valid-id',
+                    name: 'dropped-invalid-id',
+                    startTimeUnixNano: '500',
+                    endTimeUnixNano: '600',
+                  },
+                  {
+                    traceId: traceBase64Url,
+                    spanId: '0000000000000000',
+                    name: 'dropped-zero-id',
+                    startTimeUnixNano: '500',
+                    endTimeUnixNano: '600',
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            resource: {
+              attributes: [
+                { key: 'commit.sha', value: { stringValue: 'commit-bbb' } },
+              ],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: traceBase64Url,
+                    spanId: span1Base64Url,
+                    name: 'earlier',
+                    startTimeUnixNano: '999999999',
+                    endTimeUnixNano: '1000000000',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ) as unknown;
+
+    const parsed = parseOtlpTrace(payload, masker);
+    expect(parsed.traceId).toBe(TRACE_HEX_1);
+    expect(parsed.commitSha).toBeUndefined();
+    expect(parsed.spans.map((s) => s.spanId)).toEqual([SPAN_HEX_1, SPAN_HEX_2]);
+    expect(parsed.spans[1]?.parentSpanId).toBeUndefined();
+    expect(({} as Record<string, unknown>)['bad-proto']).toBeUndefined();
+    for (const sp of parsed.spans) {
+      expect(
+        sp.attributes.some(
+          (a) =>
+            a.key === '__proto__' ||
+            a.key === 'constructor' ||
+            a.key === 'prototype',
+        ),
+      ).toBe(false);
+    }
+
+    // searchTraces input validation
+    const validatedTempo = createTempoAdapter({
+      baseUrl: 'http://127.0.0.1:3200',
+      masker,
+      fetchImpl: async () => new Response(JSON.stringify({ traces: [] }), { status: 200 }),
+    });
+    await expect(
+      validatedTempo.searchTraces({ tags: { 'bad key': 'val' } }),
+    ).rejects.toThrow(/Invalid Tempo search/);
+    await expect(
+      validatedTempo.searchTraces({ tags: { key: 'bad=val' } }),
+    ).rejects.toThrow(/Invalid Tempo search/);
+    await expect(
+      validatedTempo.searchTraces({ limit: 0 }),
+    ).rejects.toThrow(/positive integer/);
+    await expect(
+      validatedTempo.searchTraces({ startEpochSec: -10 }),
+    ).rejects.toThrow(/finite positive/);
+
+    // Bounded HTTP response enforcement
+    const oversizedTempo = createTempoAdapter({
+      baseUrl: 'http://127.0.0.1:3200',
+      masker,
+      fetchImpl: async () =>
+        new Response('ok', {
+          status: 200,
+          headers: { 'content-length': String(17 * 1024 * 1024) },
+        }),
+    });
+    await expect(oversizedTempo.fetchTrace(TRACE_HEX_1)).rejects.toThrow(/byte limit/);
+
+    // Sanitized/truncated error snippet on HTTP failure
+    const errTempo = createTempoAdapter({
+      baseUrl: 'http://127.0.0.1:3200',
+      masker,
+      fetchImpl: async () =>
+        new Response(`fail\u0007\n${'y'.repeat(500)}`, { status: 502 }),
+    });
+    await expect(errTempo.fetchTrace(TRACE_HEX_1)).rejects.toThrow(
+      /HTTP 502: fail y{195}$/,
+    );
+  });
 });
 
 describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on real CodeMaps', () => {
@@ -398,7 +557,7 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
       }
       if (url.pathname === '/loki/api/v1/query_range') {
         const logql = url.searchParams.get('query') ?? '';
-        const traceMatch = /\|=\s*"([0-9a-f]+)"/i.exec(logql);
+        const traceMatch = /\|[=~]\s*"(?:\(\?i\))?([0-9a-f]+)"/i.exec(logql);
         const traceId = traceMatch?.[1]?.toLowerCase();
         const payload =
           traceId !== undefined && config.lokiByTraceId[traceId] !== undefined

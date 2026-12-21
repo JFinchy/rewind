@@ -26,13 +26,20 @@ const PRE_REDACTED_LITERALS = new Set<string>([
   '[redacted]',
   '[masked]',
   '[pre-redacted]',
+  '[redacted_refused]',
   '[depth]',
   '[absent]',
 ]);
 
 const PRE_REDACTED_CHARS_RE = /^<\d+\s+chars?>$/i;
-const VALID_FINGERPRINT_RE = /^(?:hmac-sha256:)?[0-9a-f]{32,128}$/i;
+const VALID_FINGERPRINT_RE = /^hmac-sha256:[0-9a-f]{64}$/;
 const MASK_STATE_SET = new Set<string>(MASK_STATES);
+const MASKED_FIELD_KEYS = new Set<string>([
+  'key',
+  'state',
+  'display',
+  'fingerprint',
+]);
 
 interface MaskedFieldLike {
   readonly key: string;
@@ -80,10 +87,18 @@ function isMaskedFieldLike(value: unknown): value is MaskedFieldLike {
   if (!isPlainRecord(value)) {
     return false;
   }
+  const keys = Object.keys(value);
+  for (const key of keys) {
+    if (!MASKED_FIELD_KEYS.has(key)) {
+      return false;
+    }
+  }
   return (
     typeof value['key'] === 'string' &&
     isMaskState(value['state']) &&
-    typeof value['display'] === 'string'
+    typeof value['display'] === 'string' &&
+    (value['fingerprint'] === undefined ||
+      typeof value['fingerprint'] === 'string')
   );
 }
 
@@ -124,30 +139,104 @@ function safePrimitiveDisplay(
 
 /** Fallback deterministic serializer when `canonicalizeJson` rejects exotic values. */
 function safeJsonFallback(value: unknown): string {
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? 'InvalidDate' : value.toISOString();
-  }
-  const seen = new WeakSet<object>();
-  try {
-    const serialized = JSON.stringify(value, (_k, v: unknown) => {
-      if (typeof v === 'bigint') {
-        return v.toString();
-      }
-      if (typeof v === 'number' && !Number.isFinite(v)) {
-        return String(v);
-      }
-      if (typeof v === 'object' && v !== null) {
-        if (seen.has(v)) {
-          return '[Circular]';
+  const seen = new Set<object>();
+
+  function serialize(val: unknown): string {
+    if (val === null) {
+      return 'null';
+    }
+    switch (typeof val) {
+      case 'boolean':
+        return val ? 'true' : 'false';
+      case 'string':
+        return JSON.stringify(val);
+      case 'number':
+        if (Number.isFinite(val)) {
+          return JSON.stringify(val);
         }
-        seen.add(v);
+        return JSON.stringify({ $type: 'number', value: String(val) });
+      case 'bigint':
+        return JSON.stringify({ $type: 'bigint', value: val.toString() });
+      case 'undefined':
+        return '{"$type":"undefined"}';
+      case 'symbol':
+        return JSON.stringify({ $type: 'symbol', value: String(val) });
+      case 'function':
+        return JSON.stringify({
+          $type: 'function',
+          name: val.name || '',
+        });
+      case 'object':
+        break;
+    }
+
+    if (seen.has(val)) {
+      return '{"$type":"circular"}';
+    }
+    seen.add(val);
+    try {
+      if (Array.isArray(val)) {
+        const items: string[] = [];
+        for (let i = 0; i < val.length; i += 1) {
+          items.push(serialize(val[i]));
+        }
+        return `[${items.join(',')}]`;
       }
-      return v;
-    });
-    return serialized ?? String(value);
-  } catch {
-    return Object.prototype.toString.call(value);
+      if (val instanceof Date) {
+        return JSON.stringify({
+          $type: 'Date',
+          value: Number.isNaN(val.getTime())
+            ? 'InvalidDate'
+            : val.toISOString(),
+        });
+      }
+      if (val instanceof RegExp) {
+        return JSON.stringify({
+          $type: 'RegExp',
+          source: val.source,
+          flags: val.flags,
+        });
+      }
+      if (val instanceof Error) {
+        const extraKeys = Object.keys(val).sort(compareUtf16);
+        const extraEntries: string[] = [];
+        for (const k of extraKeys) {
+          const prop: unknown = Reflect.get(val, k);
+          if (prop !== undefined) {
+            extraEntries.push(`${JSON.stringify(k)}:${serialize(prop)}`);
+          }
+        }
+        return `{"$type":"Error","name":${JSON.stringify(val.name)},"message":${JSON.stringify(val.message)}${extraEntries.length > 0 ? `,"extra":{${extraEntries.join(',')}}` : ''}}`;
+      }
+      if (val instanceof Map) {
+        const entries = Array.from(val.entries())
+          .map(([k, v]) => `[${serialize(k)},${serialize(v)}]`)
+          .sort(compareUtf16);
+        return `{"$type":"Map","entries":[${entries.join(',')}]}`;
+      }
+      if (val instanceof Set) {
+        const values = Array.from(val.values())
+          .map((v) => serialize(v))
+          .sort(compareUtf16);
+        return `{"$type":"Set","values":[${values.join(',')}]}`;
+      }
+
+      const objRecord = val as Record<string, unknown>;
+      const keys = Object.keys(objRecord).sort(compareUtf16);
+      const entries: string[] = [];
+      for (const k of keys) {
+        const prop = objRecord[k];
+        if (prop !== undefined) {
+          entries.push(`${JSON.stringify(k)}:${serialize(prop)}`);
+        }
+      }
+      return `{${entries.join(',')}}`;
+    } finally {
+      seen.delete(val);
+    }
   }
+
+  return serialize(value);
 }
 
 /** Normalize an arbitrary telemetry value into a deterministic string for HMAC input. */

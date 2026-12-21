@@ -7,9 +7,9 @@
 
 | Repo | Local Path | Target Branch | Git Sync Status | Opt-In Env / Feature Guard | Dev Port & `:3000` Collision Note | Telemetry Signals | Zero-PII Guardrails |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`portfolio`** | `/Users/jacobfinch/orca/portfolio` | `main` | `main` == `origin/main` (`03954ff`, 0 behind) | `REWIND_OTEL_ENABLED=1` (`NODE_ENV !== 'production'` for `/otel` proxy) | Next.js defaults to `:3000`, which collides with Grafana `:3000`. Run Next.js with `PORT=3001` (or shift Grafana to `REWIND_GRAFANA_PORT=3005`). | Node OTLP traces (`service.name: 'portfolio'`), Next.js `register()` + `sendMessage` Server Action span | Record ONLY `action.name`, `validation.ok`, `egress.provider`, `email.sent`. **NEVER** record `name`, `email`, `message`, or `RESEND_API_KEY`. |
-| **`better-eng`** | `/Users/jacobfinch/orca/better-eng` | `main` | `main` == `origin/main` (0 behind); currently on `feat/phase0-content-foundation` | Server: `REWIND_OTEL_ENABLED=1` + `tsx --import ./server/otel.ts server.ts`; Browser: `VITE_REWIND_OTEL_ENABLED=1` | Express defaults to `:3000`, which collides with Grafana `:3000`. Run Express with `PORT=3010` (or shift Grafana to `:3005`). | Node OTLP traces + OTLP logs (`service.name: 'better-eng-server'`), Express route templates, browser `tracedApiFetch` -> W3C `traceparent` | Route templates only (`req.route.path`, never raw URL/query). Preserve `server/logger.ts` `redact()`. **NEVER** record prompts, tokens, `Authorization`, `X-Firebase-AppCheck`, or Firestore/SQLite row bodies. |
-| **`mouthpiece`** | `/Users/jacobfinch/orca/projects/dev-whisper` | `main` | Local `main` (`a3c88d8`, v0.6.1) is **57 commits behind** `origin/main` (`210eef9`, v0.6.8); working tree has local edits | Rust compile-time: `--features otel` (default OFF) + runtime `REWIND_OTEL_ENABLED=1`; Browser: `VITE_REWIND_OTEL_ENABLED=1` | Vite `:1420` (Tauri dev) / `:1430` (`dev:mock`). **No `:3000` collision.** | Browser `tracedInvoke` -> W3C `traceparent` via Tauri v2 IPC HTTP headers -> Rust `tracing` `tauri.ipc` span + `applog!` bridge | Keep `LOG_TRANSCRIPTS` **OFF** (`false`) during Rewind capture so `said()` emits `<N chars>` instead of dictated speech; never record clipboard/audio/transcript text. |
+| **`portfolio`** | `<path-to-portfolio>` | `main` | `main` == `origin/main` (`03954ff`, 0 behind) | `REWIND_OTEL_ENABLED=1` (`NODE_ENV !== 'production'` for `/otel` proxy) | Next.js defaults to `:3000`, which collides with Grafana `:3000`. Run Next.js with `PORT=3001` (or shift Grafana to `REWIND_GRAFANA_PORT=3005`). | Node OTLP traces (`service.name: 'portfolio'`), Next.js `register()` + `sendMessage` Server Action span | Record ONLY `action.name`, `validation.ok`, `egress.provider`, `email.sent`. **NEVER** record `name`, `email`, `message`, or `RESEND_API_KEY`. |
+| **`better-eng`** | `<path-to-better-eng>` | `main` | `main` == `origin/main` (0 behind); currently on `feat/phase0-content-foundation` | Server: `REWIND_OTEL_ENABLED=1` + `tsx --import ./server/otel.ts server.ts`; Browser: `VITE_REWIND_OTEL_ENABLED=1` | Express defaults to `:3000`, which collides with Grafana `:3000`. Run Express with `PORT=3010` (or shift Grafana to `:3005`). | Node OTLP traces + OTLP logs (`service.name: 'better-eng-server'`), Express route templates, browser `tracedApiFetch` -> W3C `traceparent` | Route templates only (`req.route.path`, never raw URL/query). Preserve `server/logger.ts` `redact()`. **NEVER** record prompts, tokens, `Authorization`, `X-Firebase-AppCheck`, or Firestore/SQLite row bodies. |
+| **`mouthpiece`** | `<path-to-mouthpiece>` | `main` | Local `main` (`a3c88d8`, v0.6.1) is **57 commits behind** `origin/main` (`210eef9`, v0.6.8); working tree has local edits | Rust compile-time: `--features otel` (default OFF) + runtime `REWIND_OTEL_ENABLED=1`; Browser: `VITE_REWIND_OTEL_ENABLED=1` | Vite `:1420` (Tauri dev) / `:1430` (`dev:mock`). **No `:3000` collision.** | Browser `tracedInvoke` -> W3C `traceparent` via Tauri v2 IPC HTTP headers -> Rust `tracing` `tauri.ipc` span + `applog!` bridge | Keep `LOG_TRANSCRIPTS` **OFF** (`false`) during Rewind capture so `said()` emits `<N chars>` instead of dictated speech; never record clipboard/audio/transcript text. |
 
 ---
 
@@ -50,31 +50,31 @@ REWIND_GRAFANA_PORT=3005 docker compose -f ops/otel-lgtm/docker-compose.yml up -
 
 Verify every target repository is clean and synced to `origin/main` before applying any template:
 
-### `portfolio` (`/Users/jacobfinch/orca/portfolio`)
+### `portfolio` (`<path-to-portfolio>`)
 - Current state: `main` == `origin/main` (`03954ff`, 0 commits behind).
 ```bash
-git -C /Users/jacobfinch/orca/portfolio status
-git -C /Users/jacobfinch/orca/portfolio switch main
-git -C /Users/jacobfinch/orca/portfolio pull --ff-only
+git -C <path-to-portfolio> status
+git -C <path-to-portfolio> switch main
+git -C <path-to-portfolio> pull --ff-only
 ```
 
-### `better-eng` (`/Users/jacobfinch/orca/better-eng`)
+### `better-eng` (`<path-to-better-eng>`)
 - Current state: `main` == `origin/main` (0 commits behind), currently checked out on `feat/phase0-content-foundation`.
 ```bash
-git -C /Users/jacobfinch/orca/better-eng status
-git -C /Users/jacobfinch/orca/better-eng switch main
-git -C /Users/jacobfinch/orca/better-eng pull --ff-only
+git -C <path-to-better-eng> status
+git -C <path-to-better-eng> switch main
+git -C <path-to-better-eng> pull --ff-only
 ```
 
-### `mouthpiece` (`/Users/jacobfinch/orca/projects/dev-whisper`)
+### `mouthpiece` (`<path-to-mouthpiece>`)
 - Current state: local `main` (`a3c88d8`, v0.6.1) is **57 commits behind** `origin/main` (`210eef9`, v0.6.8), and the working tree has local edits.
 - **Important:** Inspect and stash or commit local edits cleanly before fast-forwarding `main`.
 ```bash
-git -C /Users/jacobfinch/orca/projects/dev-whisper status
+git -C <path-to-mouthpiece> status
 # If local edits exist, inspect and stash them first:
-# git -C /Users/jacobfinch/orca/projects/dev-whisper stash push -m "pre-otel-prep"
-git -C /Users/jacobfinch/orca/projects/dev-whisper switch main
-git -C /Users/jacobfinch/orca/projects/dev-whisper pull --ff-only
+# git -C <path-to-mouthpiece> stash push -m "pre-otel-prep"
+git -C <path-to-mouthpiece> switch main
+git -C <path-to-mouthpiece> pull --ff-only
 ```
 
 ---

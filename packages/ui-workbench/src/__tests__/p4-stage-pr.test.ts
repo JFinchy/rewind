@@ -97,6 +97,13 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
   it("downgrades verified SafetyProperty lacking real Evidenced EvidenceItem.id to Can't tell and enforces server registration gate", async () => {
     const cases = await createBuiltinCases();
     const portfolio = cases.find((c) => c.id === 'portfolio-send-message')!;
+    const evidencedStep = portfolio.stepModel.steps.find(
+      (s) => s.certainty === 'Evidenced' && s.evidence.length > 0,
+    )!;
+    const realEvId = evidencedStep.evidence[0]!.id;
+    const otherStep = portfolio.stepModel.steps.find(
+      (s) => s.stepNumber !== evidencedStep.stepNumber,
+    )!;
 
     const stage = buildVisualStageForCase({
       codeMap: portfolio.codeMap,
@@ -116,32 +123,62 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
           relatedStepNumbers: [1],
           evidenceRefs: ['ev:nonexistent-999'],
         },
+        {
+          id: 'sp-partial-forged',
+          statement: 'Claim mixing one real ref and one forged ref must fail .every()',
+          status: 'verified',
+          relatedStepNumbers: [evidencedStep.stepNumber],
+          evidenceRefs: [realEvId, 'ev:forged-second-ref'],
+        },
+        {
+          id: 'sp-cross-step',
+          statement: 'Claim citing EvidenceItem from another step not in relatedStepNumbers',
+          status: 'verified',
+          relatedStepNumbers: [otherStep.stepNumber],
+          evidenceRefs: [realEvId],
+        },
+        {
+          id: 'sp-nonexistent-step',
+          statement: 'Claim citing non-existent stepNumber',
+          status: 'verified',
+          relatedStepNumbers: [evidencedStep.stepNumber, 99999],
+          evidenceRefs: [realEvId],
+        },
       ],
     });
 
-    expect(stage.safetyProperties).toHaveLength(2);
-    expect(stage.safetyProperties[0]?.status).toBe("Can't tell");
-    expect(stage.safetyProperties[1]?.status).toBe("Can't tell");
+    expect(stage.safetyProperties).toHaveLength(5);
+    for (const sp of stage.safetyProperties) {
+      expect(sp.status).toBe("Can't tell");
+    }
 
     const srv = await bootServer();
-    const invalidCase: WorkbenchCase = {
-      ...portfolio,
-      id: 'forged-verified-safety-case',
-      visualStage: {
-        ...portfolio.visualStage,
-        safetyProperties: [
-          {
-            id: 'sp-bypassed',
-            statement: 'Bypassed verified claim',
-            status: 'verified',
-            relatedStepNumbers: [1],
-            evidenceRefs: [],
-          },
-        ],
-      },
-    };
+    for (const badProp of stage.safetyProperties) {
+      const invalidCase: WorkbenchCase = {
+        ...portfolio,
+        id: `forged-${badProp.id}`,
+        visualStage: {
+          ...portfolio.visualStage,
+          safetyProperties: [{ ...badProp, status: 'verified' }],
+        },
+      };
+      expect(() => srv.registerCase(invalidCase)).toThrow(/SafetyProperty/i);
+    }
+  });
 
-    expect(() => srv.registerCase(invalidCase)).toThrow(/SafetyProperty/i);
+  it('connects service architecture nodes to arch:entry with directed edges', async () => {
+    const cases = await createBuiltinCases();
+    for (const item of cases) {
+      const serviceNodes = item.visualStage.architecture.nodes.filter(
+        (n) => n.kind === 'service',
+      );
+      for (const sNode of serviceNodes) {
+        const hasIncomingFromEntry = item.visualStage.architecture.edges.some(
+          (e) => e.fromNodeId === 'arch:entry' && e.toNodeId === sNode.id,
+        );
+        expect(hasIncomingFromEntry).toBe(true);
+      }
+    }
   });
 
   it('serves /api/cases/:id/pr with changed/untouched rows, collapsedNoiseFiles, Ghost-Diff, and provenance-gated origins', async () => {

@@ -74,7 +74,13 @@ export function otelRouteMiddleware(req: Request, res: Response, next: NextFunct
 
   const activeContext = trace.setSpan(extractedContext, span);
 
-  res.on('finish', () => {
+  let ended = false;
+  const finalizeSpan = (): void => {
+    if (ended) {
+      return;
+    }
+    ended = true;
+
     const route = req.route?.path ? `${req.baseUrl}${req.route.path}` : req.baseUrl || '(unmatched)';
     const status = res.statusCode;
 
@@ -83,11 +89,14 @@ export function otelRouteMiddleware(req: Request, res: Response, next: NextFunct
     span.setAttribute('http.response.status_code', status);
     span.setAttribute('auth.local_mode', Boolean(req.isLocalUser));
 
-    if (status >= 500) {
+    if (status >= 500 || res.writableFinished === false) {
       span.setStatus({ code: SpanStatusCode.ERROR });
     }
     span.end();
-  });
+  };
+
+  res.on('finish', finalizeSpan);
+  res.on('close', finalizeSpan);
 
   context.with(activeContext, () => {
     next();

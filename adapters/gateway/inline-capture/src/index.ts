@@ -6,6 +6,8 @@ export {
 } from './replay.js';
 export {
   assertLoopbackSandboxTarget,
+  findGoverningBranches,
+  isNegatedFlagBranch,
   runSandboxFlagFork,
 } from './sandbox.js';
 export {

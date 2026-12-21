@@ -17,10 +17,10 @@ import {
   readFirstParentHistory,
 } from '../index.js';
 
-const BETTER_ENG_PATH = '/Users/jacobfinch/orca/better-eng';
+const BETTER_ENG_PATH = process.env['REWIND_BETTER_ENG_REPO'] ?? '';
 const BETTER_ENG_REF = 'effb09f';
 
-const PORTFOLIO_PATH = '/Users/jacobfinch/orca/portfolio';
+const PORTFOLIO_PATH = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
 const PORTFOLIO_REF = '03954ff';
 
 function runGit(repoPath: string, args: readonly string[]): string {
@@ -395,11 +395,231 @@ describe('history-differ', () => {
       expect(() =>
         readFirstParentHistory(process.cwd(), 'main;rm -rf /', 5),
       ).toThrow(/unsafe git ref/i);
-      expect(fs.existsSync(rogueOutput)).toBe(false);
+      expect(fs.existsSync(rogueOutput)) .toBe(false);
     } finally {
       if (fs.existsSync(rogueOutput)) {
         fs.unlinkSync(rogueOutput);
       }
+    }
+  });
+
+  it('classifies a deleted sibling route as changed_path instead of rebinding to another route in the same file', () => {
+    const sharedManifest = {
+      schemaVersion: '1.0.0' as const,
+      appId: 'sibling-routes',
+      commitSha: 'aaaa',
+      compilerVersion: 'typescript:5.9.3',
+      contentHash: 'sha256:aaa',
+      languages: ['typescript'],
+      sourceFileCount: 1,
+    };
+
+    const epA: EntryPoint = {
+      id: 'ep:http_route:src/routes.ts:5:aaaa111111',
+      kind: 'http_route',
+      symbol: 'GET /a',
+      label: 'GET /a',
+      file: 'src/routes.ts',
+      line: 5,
+      commitSha: 'aaaa',
+      astHash: 'ast-a',
+      language: 'typescript',
+    };
+    const epB: EntryPoint = {
+      id: 'ep:http_route:src/routes.ts:10:bbbb222222',
+      kind: 'http_route',
+      symbol: 'GET /b',
+      label: 'GET /b',
+      file: 'src/routes.ts',
+      line: 10,
+      commitSha: 'aaaa',
+      astHash: 'ast-b',
+      language: 'typescript',
+    };
+
+    const beforeMap: CodeMap = {
+      manifest: sharedManifest,
+      entryPoints: [epA, epB],
+      nodes: [
+        {
+          id: `${epA.id}#n0`,
+          kind: 'entry',
+          symbol: 'GET /a',
+          location: { file: 'src/routes.ts', line: 5 },
+          astHash: 'ast-a',
+          parentId: null,
+          childrenIds: [],
+          resolved: true,
+        },
+        {
+          id: `${epB.id}#n0`,
+          kind: 'entry',
+          symbol: 'GET /b',
+          location: { file: 'src/routes.ts', line: 10 },
+          astHash: 'ast-b',
+          parentId: null,
+          childrenIds: [],
+          resolved: true,
+        },
+      ],
+      boundaryEdges: [],
+    };
+
+    const afterMap: CodeMap = {
+      manifest: { ...sharedManifest, commitSha: 'bbbb', contentHash: 'sha256:bbb' },
+      entryPoints: [epB],
+      nodes: [beforeMap.nodes[1]!],
+      boundaryEdges: [],
+    };
+
+    const diff = classifyEntryPointDiff({
+      beforeMap,
+      afterMap,
+      entryPointId: epA.id,
+      touchedFiles: ['src/routes.ts'],
+    });
+
+    expect(diff.tier).toBe('changed_path');
+    expect(diff.touchedNodeIds).toEqual([`${epA.id}#n0`]);
+  });
+
+  it('invalidates fast-path when a linked .rs file is edited', async () => {
+    const tmpRepo = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'rewind-ipc-fastpath-'),
+    );
+
+    try {
+      runGit(tmpRepo, ['init', '-b', 'main']);
+      runGit(tmpRepo, ['config', 'user.email', 'test@rewind.local']);
+      runGit(tmpRepo, ['config', 'user.name', 'Rewind Test']);
+
+      writeRepoFile(
+        tmpRepo,
+        'src/ui/App.tsx',
+        `declare function invoke(cmd: string): Promise<void>;
+export function App() {
+  return invoke('save_note');
+}
+`,
+      );
+      writeRepoFile(
+        tmpRepo,
+        'src-tauri/src/commands.rs',
+        `pub fn save_note() -> bool {
+  true
+}
+`,
+      );
+      runGit(tmpRepo, ['add', '.']);
+      runGit(tmpRepo, ['commit', '-m', 'feat: initial TS + Rust IPC']);
+
+      // Commit 2 edits ONLY the Rust file (not src/ui/App.tsx)
+      writeRepoFile(
+        tmpRepo,
+        'src-tauri/src/commands.rs',
+        `pub fn save_note() -> bool {
+  // changed Rust implementation without touching TS file
+  false
+}
+`,
+      );
+      runGit(tmpRepo, ['add', 'src-tauri/src/commands.rs']);
+      runGit(tmpRepo, ['commit', '-m', 'fix(rust): change save_note return']);
+
+      let rustExtractCalls = 0;
+      const rustAdapter: LanguageAdapter = {
+        language: 'rust',
+        extract(ctx) {
+          rustExtractCalls += 1;
+          const rsSource = ctx.readFile('src-tauri/src/commands.rs');
+          const hasFalse = rsSource.includes('false');
+          const epId = 'ep:ipc_command:src-tauri/src/commands.rs:save_note:1';
+          return {
+            language: 'rust',
+            compilerVersion: '1.80.0',
+            sourceFileCount: 1,
+            entryPoints: [
+              {
+                id: epId,
+                kind: 'ipc_command',
+                symbol: 'save_note',
+                label: 'save_note',
+                file: 'src-tauri/src/commands.rs',
+                line: 1,
+                commitSha: ctx.commitSha,
+                astHash: hasFalse ? 'sha256:rust-v2' : 'sha256:rust-v1',
+                language: 'rust',
+              },
+            ],
+            nodes: [
+              {
+                id: `${epId}#n0`,
+                kind: 'entry',
+                symbol: 'save_note',
+                location: { file: 'src-tauri/src/commands.rs', line: 1 },
+                astHash: hasFalse ? 'sha256:rust-v2' : 'sha256:rust-v1',
+                parentId: null,
+                childrenIds: [],
+                resolved: true,
+              },
+            ],
+            boundaryEdges: [],
+          };
+        },
+      };
+
+      const ledger = await buildHistoryLedger({
+        repoPath: tmpRepo,
+        ref: 'main',
+        appId: 'ipc-fastpath-app',
+        entryPointId: 'App',
+        adapters: [createTypeScriptAdapter(), rustAdapter],
+        maxCommits: 1,
+      });
+
+      // Fast-path was bypassed so both afterMap and beforeMap were extracted.
+      expect(rustExtractCalls).toBe(2);
+      expect(validateHistoryLedger(ledger).ok).toBe(true);
+      expect(ledger.entries[0]?.touchedFiles).toEqual([
+        'src-tauri/src/commands.rs',
+      ]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('handles empty commit titles and control-character bodies safely in readFirstParentHistory', () => {
+    const tmpRepo = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'rewind-gitlog-nul-'),
+    );
+
+    try {
+      runGit(tmpRepo, ['init', '-b', 'main']);
+      runGit(tmpRepo, ['config', 'user.email', 'test@rewind.local']);
+      runGit(tmpRepo, ['config', 'user.name', 'Rewind Test']);
+
+      writeRepoFile(tmpRepo, 'a.txt', 'one\n');
+      runGit(tmpRepo, ['add', 'a.txt']);
+      runGit(tmpRepo, ['commit', '--allow-empty-message', '-m', '']);
+
+      writeRepoFile(tmpRepo, 'a.txt', 'two\n');
+      runGit(tmpRepo, ['add', 'a.txt']);
+      runGit(tmpRepo, [
+        'commit',
+        '-m',
+        'feat: body with separator bytes',
+        '-m',
+        'line1 \x1e line2 \x1f end',
+      ]);
+
+      const commits = readFirstParentHistory(tmpRepo, 'main', 5);
+      expect(commits).toHaveLength(2);
+      expect(commits[0]?.title).toBe('feat: body with separator bytes');
+      expect(commits[0]?.body).toBe('line1 \x1e line2 \x1f end');
+      expect(commits[1]?.title).toBe('(no commit message)');
+      expect(commits[1]?.body).toBe('');
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
 });

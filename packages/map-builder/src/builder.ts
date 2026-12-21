@@ -43,19 +43,27 @@ function deduplicateAndSortById<T extends { readonly id: string }>(
   return deduped;
 }
 
-function createSafeFileReader(rootDir: string): (relPath: string) => string {
-  const resolvedRoot = path.resolve(rootDir);
-  const rootPrefix = resolvedRoot.endsWith(path.sep)
-    ? resolvedRoot
-    : `${resolvedRoot}${path.sep}`;
+/**
+ * Create a safe file reader scoped strictly to `rootDir`, canonicalizing both
+ * `rootDir` and resolved target paths so symlinks escaping `rootDir` are refused.
+ */
+export function createSafeFileReader(rootDir: string): (relPath: string) => string {
+  const realRoot = fs.realpathSync(path.resolve(rootDir));
+  const realRootPrefix = realRoot.endsWith(path.sep)
+    ? realRoot
+    : `${realRoot}${path.sep}`;
 
   return (relPath: string): string => {
     const normalized = relPath.split('/').join(path.sep);
-    const fullPath = path.resolve(resolvedRoot, normalized);
-    if (fullPath !== resolvedRoot && !fullPath.startsWith(rootPrefix)) {
+    const resolved = path.resolve(realRoot, normalized);
+    if (resolved !== realRoot && !resolved.startsWith(realRootPrefix)) {
       throw new Error(`Refusing to read path outside rootDir: ${relPath}`);
     }
-    return fs.readFileSync(fullPath, 'utf8');
+    const realFile = fs.realpathSync(resolved);
+    if (realFile !== realRoot && !realFile.startsWith(realRootPrefix)) {
+      throw new Error(`Refusing to read symlink outside rootDir: ${relPath}`);
+    }
+    return fs.readFileSync(realFile, 'utf8');
   };
 }
 

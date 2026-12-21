@@ -281,7 +281,7 @@ describe('createLokiAdapter HTTP client', () => {
     const queryUrl = new URL(recordedUrls[2] ?? '', baseUrl);
     expect(queryUrl.pathname).toBe('/loki/api/v1/query_range');
     expect(queryUrl.searchParams.get('query')).toBe(
-      `{service_name=~".+"} |= "${TRACE_HEX}"`,
+      `{service_name=~".+"} |~ "(?i)${TRACE_HEX}"`,
     );
     expect(queryUrl.searchParams.get('limit')).toBe('50');
     expect(queryUrl.searchParams.get('direction')).toBe('forward');
@@ -296,5 +296,128 @@ describe('createLokiAdapter HTTP client', () => {
     await expect(adapter.queryLogsByTraceId('1234')).rejects.toThrow(
       /Invalid traceId/,
     );
+  });
+
+  it('validates baseUrl, bounds HTTP responses, prevents prototype pollution, sorts by BigInt nano, and post-filters queryLogsByTraceId', async () => {
+    const masker = createSessionMasker();
+
+    expect(() =>
+      createLokiAdapter({ baseUrl: 'file:///etc/passwd', masker }),
+    ).toThrow(/Unsupported Loki baseUrl protocol/);
+    expect(() =>
+      createLokiAdapter({ baseUrl: 'http://user:pass@127.0.0.1:3100', masker }),
+    ).toThrow(/credentials/);
+    expect(() =>
+      createLokiAdapter({ baseUrl: 'http://127.0.0.1:3100?q=1', masker }),
+    ).toThrow(/query strings/);
+    expect(() =>
+      createLokiAdapter({ baseUrl: 'http://127.0.0.1:3100#frag', masker }),
+    ).toThrow(/fragments/);
+
+    // BigInt numeric nanosecond sorting + prototype pollution protection
+    const protoPayload = JSON.parse(
+      `{
+        "status": "success",
+        "data": {
+          "result": [
+            {
+              "stream": { "service_name": "svc", "__proto__": "polluted", "constructor": "bad" },
+              "values": [
+                ["1000000000", "{\\"msg\\":\\"later\\"}"],
+                ["999999999", "{\\"msg\\":\\"earlier\\", \\"__proto__\\": {\\"polluted\\": true}}"],
+                ["not-a-ts", "{\\"msg\\":\\"invalid-ts\\"}"]
+              ]
+            }
+          ]
+        }
+      }`,
+    ) as unknown;
+    const logs = parseLokiQueryRange(protoPayload, masker);
+    expect(logs.map((l) => l.timestampUnixNano)).toEqual([
+      '0',
+      '999999999',
+      '1000000000',
+    ]);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    for (const log of logs) {
+      expect(
+        log.attributes.some(
+          (a) =>
+            a.key === '__proto__' ||
+            a.key === 'constructor' ||
+            a.key === 'prototype',
+        ),
+      ).toBe(false);
+    }
+
+    // Oversized response rejected by MAX_RESPONSE_BYTES (16 MiB)
+    const oversizedAdapter = createLokiAdapter({
+      baseUrl: 'http://127.0.0.1:3100',
+      masker,
+      fetchImpl: async () =>
+        new Response('ok', {
+          status: 200,
+          headers: { 'content-length': String(17 * 1024 * 1024) },
+        }),
+    });
+    await expect(
+      oversizedAdapter.queryRange('{service_name=~".+"}'),
+    ).rejects.toThrow(/byte limit/);
+
+    // Sanitized/truncated error snippet on HTTP 500
+    const longErrAdapter = createLokiAdapter({
+      baseUrl: 'http://127.0.0.1:3100',
+      masker,
+      fetchImpl: async () =>
+        new Response(`err:\u0007\n${'x'.repeat(500)}`, { status: 500 }),
+    });
+    await expect(
+      longErrAdapter.queryRange('{service_name=~".+"}'),
+    ).rejects.toThrow(/HTTP 500: err: x{195}$/);
+
+    // Post-filtering in queryLogsByTraceId drops logs with a different extracted traceId
+    const otherTrace = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const postFilterAdapter = createLokiAdapter({
+      baseUrl: 'http://127.0.0.1:3100',
+      masker,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            data: {
+              result: [
+                {
+                  stream: { service_name: 'svc' },
+                  values: [
+                    [
+                      '1700000000100000000',
+                      JSON.stringify({
+                        traceId: TRACE_HEX.toUpperCase(),
+                        message: 'matching trace',
+                      }),
+                    ],
+                    [
+                      '1700000000200000000',
+                      JSON.stringify({
+                        traceId: otherTrace,
+                        message: `mentioned ${TRACE_HEX} in body`,
+                      }),
+                    ],
+                    [
+                      '1700000000300000000',
+                      `plain log mentioning ${TRACE_HEX} without structured traceId`,
+                    ],
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+
+    const filtered = await postFilterAdapter.queryLogsByTraceId(TRACE_HEX);
+    expect(filtered).toHaveLength(2);
+    expect(filtered.map((l) => l.traceId)).toEqual([TRACE_HEX, undefined]);
   });
 });

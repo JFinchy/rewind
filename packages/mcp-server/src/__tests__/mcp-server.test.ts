@@ -1,10 +1,17 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createTypeScriptAdapter } from '@rewind/adapter-typescript';
+import { stepThrough } from '@rewind/evidence-engine';
+import { buildCodeMapFromDirectory } from '@rewind/map-builder';
+import { createSessionMasker } from '@rewind/masker';
+import { createBuiltinCases } from '@rewind/ui-workbench';
 import {
   createMcpServer,
+  parseCliArgs,
   type HistoryDigestResult,
   type JsonRpcResponse,
   type LookupResult,
@@ -14,7 +21,7 @@ import {
 
 const VALID_TOKEN = 'rewind-mcp-test-token-123456';
 const WRONG_TOKEN = 'wrong-mcp-test-token-999999';
-const PORTFOLIO_REPO = '/Users/jacobfinch/orca/portfolio';
+const PORTFOLIO_REPO = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
 const PORTFOLIO_REF = '03954ff';
 
 function parseToolText<T>(response: JsonRpcResponse | null): T {
@@ -556,5 +563,243 @@ describe('packages/mcp-server', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('parses repeatable --allowed-repo-root, refuses --audit-log --http and --port="   "', () => {
+    const parsed = parseCliArgs([
+      '--http',
+      '--port',
+      '4174',
+      '--allowed-repo-root',
+      '/srv/repos/one',
+      '--allowed-repo-root=/srv/repos/two',
+    ]);
+    expect(parsed).toEqual({
+      http: true,
+      port: 4174,
+      allowedRepoRoots: ['/srv/repos/one', '/srv/repos/two'],
+      help: false,
+    });
+
+    expect(() => parseCliArgs(['--audit-log', '--http'])).toThrow(
+      /Missing value/i,
+    );
+    expect(() => parseCliArgs(['--port=   '])).toThrow(/Invalid --port/i);
+    expect(() => parseCliArgs(['--port', '   '])).toThrow(/Invalid --port/i);
+    expect(() => parseCliArgs(['--allowed-repo-root', '   '])).toThrow(
+      /Missing value/i,
+    );
+  });
+
+  it('rejects ambiguous caseId+repoPath and invalid maxCommits on caseId in history_digest', async () => {
+    const srv = createMcpServer({ authToken: VALID_TOKEN });
+    activeServers.push(srv);
+
+    const ambiguousRes = await srv.handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'ambig-1',
+        method: 'tools/call',
+        params: {
+          name: 'history_digest',
+          arguments: {
+            caseId: 'better-eng-memory-route',
+            repoPath: '/tmp',
+          },
+        },
+      },
+      { token: VALID_TOKEN },
+    );
+    expect('error' in ambiguousRes! ? ambiguousRes.error.code : 0).toBe(-32602);
+
+    const badMaxOnCaseRes = await srv.handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'bad-max-case',
+        method: 'tools/call',
+        params: {
+          name: 'history_digest',
+          arguments: {
+            caseId: 'better-eng-memory-route',
+            maxCommits: 201,
+          },
+        },
+      },
+      { token: VALID_TOKEN },
+    );
+    expect('error' in badMaxOnCaseRes! ? badMaxOnCaseRes.error.code : 0).toBe(
+      -32602,
+    );
+
+    const badRefOnCaseRes = await srv.handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'bad-ref-case',
+        method: 'tools/call',
+        params: {
+          name: 'history_digest',
+          arguments: {
+            caseId: 'better-eng-memory-route',
+            ref: '--output=/tmp/pwn',
+          },
+        },
+      },
+      { token: VALID_TOKEN },
+    );
+    expect('error' in badRefOnCaseRes! ? badRefOnCaseRes.error.code : 0).toBe(
+      -32003,
+    );
+  });
+
+  it('derives negated flag arm telemetry in MCP step_through sandbox_mock mode', async () => {
+    const negDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-mcp-neg-'));
+    try {
+      fs.mkdirSync(path.join(negDir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(negDir, 'package.json'),
+        JSON.stringify({ name: 'mcp-neg-flag', private: true }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(negDir, 'src', 'index.ts'),
+        [
+          'declare const app: { get: (p: string, h: () => void) => void };',
+          'declare const logger: { info: (m: string) => void };',
+          'declare const localModeOnly: boolean;',
+          "app.get('/api/neg', () => {",
+          '  if (!localModeOnly) {',
+          "    logger.info('neg.remote.branch');",
+          '  } else {',
+          "    logger.info('neg.local.branch');",
+          '  }',
+          '});',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const commitSha = '1111111122222222333333334444444455555555';
+      const built = await buildCodeMapFromDirectory({
+        rootDir: negDir,
+        commitSha,
+        appId: 'mcp-neg-flag',
+        adapters: [createTypeScriptAdapter()],
+      });
+      const ep = built.map.entryPoints[0]!;
+      const masker = createSessionMasker();
+      const trace = masker.maskTrace({
+        traceId: 'mcp-neg-trace-1',
+        commitSha,
+        payloadMeta: {
+          revealed: false,
+          readOnly: true,
+          source: 'replay_capture',
+        },
+        spans: [
+          {
+            spanId: 'span-neg',
+            traceId: 'mcp-neg-trace-1',
+            name: 'GET /api/neg',
+            startTimeUnixNano: '0',
+            endTimeUnixNano: '1000',
+            statusCode: 'ok',
+            attributes: {
+              'http.method': 'GET',
+              'http.route': '/api/neg',
+              'flag.key': 'localModeOnly',
+              'flag.value': 'true',
+            },
+          },
+        ],
+        logs: [
+          {
+            logId: 'log-local',
+            traceId: 'mcp-neg-trace-1',
+            spanId: 'span-neg',
+            timestampUnixNano: '500',
+            severity: 'info',
+            body: 'neg.local.branch',
+            attributes: { 'log.prefix': 'neg.local.branch' },
+          },
+        ],
+      });
+      const baseStepModel = stepThrough({
+        trace,
+        logs: trace.logs,
+        map: built.map,
+        manifest: built.map.manifest,
+        entryPointId: ep.id,
+      });
+      const builtins = await createBuiltinCases();
+      const negCase = {
+        ...builtins[0]!,
+        id: 'mcp-neg-flag-case',
+        appId: 'mcp-neg-flag',
+        commitSha,
+        traceId: 'mcp-neg-trace-1',
+        codeMap: built.map,
+        stepModel: baseStepModel,
+        correlatedLogs: trace.logs,
+      };
+
+      const srv = createMcpServer({
+        authToken: VALID_TOKEN,
+        cases: [negCase],
+      });
+      activeServers.push(srv);
+
+      const rpcRes = await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 'neg-fork-1',
+          method: 'tools/call',
+          params: {
+            name: 'step_through',
+            arguments: {
+              caseId: 'mcp-neg-flag-case',
+              sandboxFlagOverrides: { localModeOnly: false },
+            },
+          },
+        },
+        { token: VALID_TOKEN },
+      );
+
+      const stepRes = parseToolText<StepThroughResult>(rpcRes);
+      expect(stepRes.mode).toBe('sandbox_mock');
+      const branchStep = stepRes.stepModel.steps.find(
+        (s) => s.kind === 'branch',
+      );
+      expect(branchStep?.untakenArms[0]?.label).toBe('else');
+      const remoteLogStep = stepRes.stepModel.steps.find(
+        (s) =>
+          s.certainty === 'Evidenced' &&
+          s.evidence.some((e) => e.summary.includes('neg.remote.branch')),
+      );
+      expect(remoteLogStep).toBeDefined();
+    } finally {
+      fs.rmSync(negDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns 400 Bad Request JSON for malformed HTTP request URLs', async () => {
+    const srv = createMcpServer({ authToken: VALID_TOKEN });
+    activeServers.push(srv);
+    const httpInfo = await srv.startHttpServer({ host: '127.0.0.1', port: 0 });
+
+    const rawResponse = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(httpInfo.port, '127.0.0.1', () => {
+        socket.write(
+          'GET http://[invalid HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
+        );
+      });
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+      });
+      socket.on('end', () => resolve(buf));
+      socket.on('error', reject);
+    });
+
+    expect(rawResponse).toContain('HTTP/1.1 400');
+    expect(rawResponse).toContain('Invalid request URL');
   });
 });

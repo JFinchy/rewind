@@ -1,10 +1,10 @@
 # OTel Prep Guide — `better-eng`
 
 > [!WARNING]
-> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/better-eng/` and have NOT been applied to `/Users/jacobfinch/orca/better-eng`.
+> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/better-eng/` and have NOT been applied to `<path-to-better-eng>`.
 
 ## 1. Target Repo Facts
-- **Path:** `/Users/jacobfinch/orca/better-eng`
+- **Path:** `<path-to-better-eng>`
 - **Git Status:** `main` == `origin/main` (0 commits behind), currently checked out on `feat/phase0-content-foundation`
 - **Stack:** React `19.0.0` + Vite `6.2.0` + Express `4.21.2` (`tsx server.ts` embeds `vite.middlewares` in dev), TypeScript `~5.8.2`
 - **Key Files:**
@@ -18,7 +18,7 @@
 
 ## 2. Git Pre-Flight & Package Install
 
-Run in `/Users/jacobfinch/orca/better-eng` after approval:
+Run in `<path-to-better-eng>` after approval:
 
 ```bash
 git status
@@ -43,7 +43,7 @@ npm install --save-dev \
 1. **Copy server bootstrap (`server/otel.ts`):**
    ```bash
    cp docs/otel-prep/patches/better-eng/server/otel.ts \
-      /Users/jacobfinch/orca/better-eng/server/otel.ts
+      <path-to-better-eng>/server/otel.ts
    ```
    - Loaded via `tsx --import ./server/otel.ts server.ts` so OTel hooks load before Express/HTTP imports.
    - Inert unless `REWIND_OTEL_ENABLED=1`.
@@ -52,11 +52,11 @@ npm install --save-dev \
 2. **Copy Express OTLP proxy & route span middleware (`server/otelMiddleware.ts`):**
    ```bash
    cp docs/otel-prep/patches/better-eng/server/otelMiddleware.ts \
-      /Users/jacobfinch/orca/better-eng/server/otelMiddleware.ts
+      <path-to-better-eng>/server/otelMiddleware.ts
    ```
 
 3. **Mount in `server.ts` (CRITICAL MOUNT ORDER):**
-   In `startServer()` inside `/Users/jacobfinch/orca/better-eng/server.ts`, mount `mountOtelProxy(app)` and `otelRouteMiddleware` **BEFORE** `app.use("/api", requireUser, appCheckGuard)`:
+   In `startServer()` inside `<path-to-better-eng>/server.ts`, mount `mountOtelProxy(app)` and `otelRouteMiddleware` **BEFORE** `app.use("/api", requireUser, appCheckGuard)`:
 
    ```ts
    import { mountOtelProxy, otelRouteMiddleware } from "./server/otelMiddleware";
@@ -91,7 +91,7 @@ npm install --save-dev \
 5. **Copy browser tracer & `tracedApiFetch` (`src/lib/otelClient.ts`):**
    ```bash
    cp docs/otel-prep/patches/better-eng/src/lib/otelClient.ts \
-      /Users/jacobfinch/orca/better-eng/src/lib/otelClient.ts
+      <path-to-better-eng>/src/lib/otelClient.ts
    ```
    - Guarded by `import.meta.env.VITE_REWIND_OTEL_ENABLED === '1'`.
    - Use `tracedApiFetch(...)` in place of `apiFetch(...)` (or call it from test/interactive entry points) to emit browser spans to `/otel/v1/traces` and inject W3C `traceparent` into `/api/*` requests.

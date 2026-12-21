@@ -3,7 +3,14 @@ import type { RawTelemetryLog, SessionMasker } from '@rewind/masker';
 
 const DEFAULT_LOKI_BASE_URL = 'http://127.0.0.1:3100';
 const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const SAFE_HEX_TRACE_ID_RE = /^[0-9a-f]{16,32}$/i;
+const NANO_DIGITS_RE = /^\d+$/;
+const UNSAFE_OBJECT_KEYS = new Set<string>([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 /** Configuration options for creating a Grafana Loki log adapter. */
 export interface LokiAdapterConfig {
@@ -39,6 +46,177 @@ function compareUtf16(a: string, b: string): number {
     return 1;
   }
   return 0;
+}
+
+function normalizeNanoString(value: unknown): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (NANO_DIGITS_RE.test(trimmed)) {
+      return BigInt(trimmed).toString();
+    }
+    return '0';
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return BigInt(Math.trunc(value)).toString();
+  }
+  if (typeof value === 'bigint' && value >= 0n) {
+    return value.toString();
+  }
+  return '0';
+}
+
+function compareNano(a: string, b: string): number {
+  const biA = NANO_DIGITS_RE.test(a) ? BigInt(a) : 0n;
+  const biB = NANO_DIGITS_RE.test(b) ? BigInt(b) : 0n;
+  if (biA < biB) {
+    return -1;
+  }
+  if (biA > biB) {
+    return 1;
+  }
+  return 0;
+}
+
+function createNullRecord<T = unknown>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
+function validateBaseUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid Loki baseUrl: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(
+      `Unsupported Loki baseUrl protocol "${parsed.protocol}"; expected http: or https:`,
+    );
+  }
+  if (
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  ) {
+    throw new Error(
+      'Invalid Loki baseUrl: credentials, query strings, and fragments are not permitted',
+    );
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
+function sanitizeErrorSnippet(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 200);
+}
+
+async function readBoundedText(
+  response: Response,
+  maxBytes = MAX_RESPONSE_BYTES,
+): Promise<string> {
+  const contentLengthHeader = response.headers?.get?.('content-length');
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new Error(
+        `Loki HTTP response (${String(declaredBytes)} bytes) exceeds ${String(maxBytes)} byte limit`,
+      );
+    }
+  }
+
+  if (response.body !== null && response.body !== undefined) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value !== undefined) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error(
+              `Loki HTTP response exceeded ${String(maxBytes)} byte limit`,
+            );
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+
+  const text = await response.text();
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    throw new Error(
+      `Loki HTTP response exceeded ${String(maxBytes)} byte limit`,
+    );
+  }
+  return text;
+}
+
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+  return JSON.parse(text) as unknown;
+}
+
+async function readSanitizedErrorSnippet(response: Response): Promise<string> {
+  try {
+    if (response.body !== null && response.body !== undefined) {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      const maxSnippetBytes = 2048;
+      try {
+        while (total < maxSnippetBytes) {
+          const { done, value } = await reader.read();
+          if (done || value === undefined) {
+            break;
+          }
+          const remaining = maxSnippetBytes - total;
+          const slice =
+            value.byteLength > remaining
+              ? value.subarray(0, remaining)
+              : value;
+          chunks.push(slice);
+          total += slice.byteLength;
+          if (value.byteLength >= remaining) {
+            await reader.cancel().catch(() => undefined);
+            break;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return sanitizeErrorSnippet(new TextDecoder().decode(merged));
+    }
+    const text = await response.text();
+    return sanitizeErrorSnippet(text);
+  } catch {
+    return '';
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -202,6 +380,9 @@ function copyMappedAttributes(
   skipKeys?: ReadonlySet<string>,
 ): void {
   for (const [key, value] of Object.entries(source)) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) {
+      continue;
+    }
     if (skipKeys !== undefined && skipKeys.has(key)) {
       continue;
     }
@@ -268,7 +449,9 @@ export function parseLokiQueryRange(
     return [];
   }
   if (rawJson['status'] === 'error') {
-    const errMsg = asNonEmptyString(rawJson['error']) ?? 'Unknown Loki error';
+    const errMsg = sanitizeErrorSnippet(
+      asNonEmptyString(rawJson['error']) ?? 'Unknown Loki error',
+    );
     throw new Error(`Loki query returned error: ${errMsg}`);
   }
   const data = rawJson['data'];
@@ -284,10 +467,10 @@ export function parseLokiQueryRange(
       continue;
     }
 
-    const streamLabels: Record<string, string> = {};
+    const streamLabels = createNullRecord<string>();
     if (isPlainRecord(streamEntry['stream'])) {
       for (const [k, v] of Object.entries(streamEntry['stream'])) {
-        if (typeof v === 'string') {
+        if (!UNSAFE_OBJECT_KEYS.has(k) && typeof v === 'string') {
           streamLabels[k] = v;
         }
       }
@@ -309,10 +492,11 @@ export function parseLokiQueryRange(
       if (typeof rawTs !== 'string' || typeof rawLine !== 'string') {
         continue;
       }
-      const tsNs = rawTs.trim();
-      if (tsNs.length === 0) {
+      const trimmedTs = rawTs.trim();
+      if (trimmedTs.length === 0) {
         continue;
       }
+      const tsNs = normalizeNanoString(trimmedTs);
 
       let parsedLine: Record<string, unknown> | undefined;
       try {
@@ -344,7 +528,7 @@ export function parseLokiQueryRange(
           streamLabels['detected_level'],
       );
 
-      const rawAttributes: Record<string, unknown> = {};
+      const rawAttributes = createNullRecord();
       copyMappedAttributes(streamLabels, rawAttributes);
 
       if (parsedLine !== undefined) {
@@ -394,7 +578,7 @@ export function parseLokiQueryRange(
 
   parsedLogs.sort(
     (a, b) =>
-      compareUtf16(a.timestampUnixNano, b.timestampUnixNano) ||
+      compareNano(a.timestampUnixNano, b.timestampUnixNano) ||
       compareUtf16(a.logId, b.logId),
   );
 
@@ -406,27 +590,25 @@ export function parseLokiQueryRange(
  * masks all returned logs through `config.masker`.
  */
 export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
-  const baseUrl = (config.baseUrl ?? DEFAULT_LOKI_BASE_URL).replace(
-    /\/+$/,
-    '',
-  );
+  const baseUrl = validateBaseUrl(config.baseUrl ?? DEFAULT_LOKI_BASE_URL);
   const fetchFn = config.fetchImpl ?? globalThis.fetch;
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('Loki timeoutMs must be a finite positive number');
+  }
   const { masker } = config;
 
   function buildRequestInit(): RequestInit {
-    if (timeoutMs > 0) {
-      return {
-        method: 'GET',
-        signal: AbortSignal.timeout(timeoutMs),
-      };
-    }
-    return { method: 'GET' };
+    return {
+      method: 'GET',
+      signal: AbortSignal.timeout(timeoutMs),
+    };
   }
 
   async function checkReady(): Promise<boolean> {
     try {
       const response = await fetchFn(`${baseUrl}/ready`, buildRequestInit());
+      await response.body?.cancel?.().catch(() => undefined);
       return response.ok;
     } catch {
       return false;
@@ -444,13 +626,30 @@ export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
     const params = new URLSearchParams();
     params.set('query', logql);
     if (opts?.limit !== undefined) {
+      if (
+        !Number.isFinite(opts.limit) ||
+        !Number.isInteger(opts.limit) ||
+        opts.limit <= 0
+      ) {
+        throw new Error('Loki queryRange limit must be a positive integer');
+      }
       params.set('limit', String(opts.limit));
     }
     if (opts?.startUnixNano !== undefined) {
-      params.set('start', opts.startUnixNano);
+      if (!NANO_DIGITS_RE.test(opts.startUnixNano.trim())) {
+        throw new Error(
+          'Loki queryRange startUnixNano must be a non-negative integer nanosecond string',
+        );
+      }
+      params.set('start', opts.startUnixNano.trim());
     }
     if (opts?.endUnixNano !== undefined) {
-      params.set('end', opts.endUnixNano);
+      if (!NANO_DIGITS_RE.test(opts.endUnixNano.trim())) {
+        throw new Error(
+          'Loki queryRange endUnixNano must be a non-negative integer nanosecond string',
+        );
+      }
+      params.set('end', opts.endUnixNano.trim());
     }
     if (opts?.direction !== undefined) {
       params.set('direction', opts.direction);
@@ -459,13 +658,13 @@ export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
     const url = `${baseUrl}/loki/api/v1/query_range?${params.toString()}`;
     const response = await fetchFn(url, buildRequestInit());
     if (!response.ok) {
-      const text = await response.text().catch(() => '');
+      const snippet = await readSanitizedErrorSnippet(response);
       throw new Error(
-        `Loki query_range failed with HTTP ${String(response.status)}: ${text.slice(0, 200)}`,
+        `Loki query_range failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
       );
     }
 
-    const rawJson: unknown = await response.json();
+    const rawJson = await readBoundedJson(response);
     return parseLokiQueryRange(rawJson, masker);
   }
 
@@ -479,8 +678,11 @@ export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
       );
     }
     const safeHexTraceId = traceId.toLowerCase();
-    const logql = `{service_name=~".+"} |= "${safeHexTraceId}"`;
-    return queryRange(logql, opts);
+    const logql = `{service_name=~".+"} |~ "(?i)${safeHexTraceId}"`;
+    const logs = await queryRange(logql, opts);
+    return logs.filter(
+      (log) => log.traceId === undefined || log.traceId === safeHexTraceId,
+    );
   }
 
   return Object.freeze({

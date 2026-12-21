@@ -220,6 +220,13 @@ function readRequestBody(req: http.IncomingMessage): Promise<string> {
         reject(err);
       }
     });
+
+    req.on('close', () => {
+      if (!settled && !req.complete) {
+        settled = true;
+        reject(new Error('REQUEST_ABORTED'));
+      }
+    });
   });
 }
 
@@ -542,10 +549,16 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     const srv = http.createServer((req, res) => {
       void (async () => {
         const method = req.method ?? 'GET';
-        const parsedUrl = new URL(
-          req.url ?? '/',
-          `http://${host === '::1' ? '[::1]' : host}`,
-        );
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(
+            req.url ?? '/',
+            `http://${host === '::1' ? '[::1]' : host}`,
+          );
+        } catch {
+          sendHttpJson(res, 400, { error: 'Invalid request URL' });
+          return;
+        }
 
         if (parsedUrl.pathname === '/health') {
           if (method !== 'GET') {
