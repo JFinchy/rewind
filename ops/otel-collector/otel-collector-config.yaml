@@ -1,0 +1,141 @@
+# Rewind Local OpenTelemetry Collector Configuration
+#
+# Bound strictly to loopback on the host (see docker-compose.yml):
+#   - OTLP gRPC:     127.0.0.1:4317
+#   - OTLP HTTP:     127.0.0.1:4318 (CORS limited to loopback browser origins)
+#   - Health check:  127.0.0.1:13133
+#   - JSONL export:  ../../.rewind/otlp/traces.jsonl (inside /var/rewind-otlp)
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+        cors:
+          allowed_origins:
+            - "http://127.0.0.1:*"
+            - "http://localhost:*"
+          allowed_headers:
+            - "*"
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  # Strip sensitive PII/credential attributes prior to local file or APM export.
+  attributes/rewind_pii_scrub:
+    actions:
+      - key: email
+        action: delete
+      - key: user.email
+        action: delete
+      - key: actor.email
+        action: delete
+      - key: authorization
+        action: delete
+      - key: password
+        action: delete
+      - key: secret
+        action: delete
+      - key: token
+        action: delete
+      - key: cookie
+        action: delete
+      - key: set-cookie
+        action: delete
+      - key: api_key
+        action: delete
+      - key: apikey
+        action: delete
+      - key: api.key
+        action: delete
+      - key: ssn
+        action: delete
+      - key: http.request.header.authorization
+        action: delete
+      - key: http.request.header.cookie
+        action: delete
+      - key: http.request.header.x-api-key
+        action: delete
+
+  batch:
+    timeout: 2s
+    send_batch_size: 512
+
+exporters:
+  # Active local exporter: OTLP JSONL file readable by @rewind/adapter-otlp-file
+  file/rewind:
+    path: /var/rewind-otlp/traces.jsonl
+    format: json
+
+  # ---------------------------------------------------------------------------
+  # Optional Multi-APM & Forwarding Exporter Profiles (uncomment and add to service.pipelines)
+  # ---------------------------------------------------------------------------
+
+  # 0. Local Tempo / otel-lgtm OTLP gRPC collector forwarding
+  # Note: Standalone startup leaves this commented out because this collector already
+  # listens on 0.0.0.0:4317; targeting 127.0.0.1:4317 would loop back or fail with
+  # connection refused. When forwarding to another host-bound collector, set endpoint
+  # to "host.docker.internal:4317" (or use a shared Compose network on a distinct port).
+  # otlp/local:
+  #   endpoint: "host.docker.internal:4317"
+  #   tls:
+  #     insecure: true
+
+  # 1. Jaeger v2 (ops/jaeger/docker-compose.yml or remote OTLP collector)
+  # otlp/jaeger:
+  #   endpoint: "${env:JAEGER_OTLP_ENDPOINT}" # e.g. 127.0.0.1:4317 or host.docker.internal:4317
+  #   tls:
+  #     insecure: true
+
+  # 2. Datadog APM (requires DD_SITE and DD_API_KEY)
+  # datadog:
+  #   api:
+  #     site: "${env:DD_SITE}" # e.g. datadoghq.com
+  #     key: "${env:DD_API_KEY}"
+
+  # 3. Honeycomb (OTLP HTTP)
+  # otlphttp/honeycomb:
+  #   endpoint: "https://api.honeycomb.io"
+  #   headers:
+  #     x-honeycomb-team: "${env:HONEYCOMB_API_KEY}"
+
+  # 4. New Relic (OTLP gRPC)
+  # otlp/newrelic:
+  #   endpoint: "otlp.nr-data.net:4317"
+  #   headers:
+  #     api-key: "${env:NEW_RELIC_LICENSE_KEY}"
+
+  # 5. SigNoz (OTLP gRPC)
+  # otlp/signoz:
+  #   endpoint: "${env:SIGNOZ_OTLP_ENDPOINT}" # e.g. ingest.us.signoz.cloud:443
+  #   headers:
+  #     signoz-ingestion-key: "${env:SIGNOZ_INGESTION_KEY}"
+
+  # 6. Elastic APM (OTLP gRPC)
+  # otlp/elastic:
+  #   endpoint: "${env:ELASTIC_APM_OTLP_ENDPOINT}"
+  #   headers:
+  #     Authorization: "Bearer ${env:ELASTIC_APM_SECRET_TOKEN}"
+
+  # 7. AWS X-Ray / AWS Distro for OpenTelemetry (ADOT)
+  # awsxray:
+  #   region: "${env:AWS_REGION}"
+  # otlphttp/adot:
+  #   endpoint: "${env:ADOT_OTLP_ENDPOINT}" # e.g. http://127.0.0.1:4318
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/rewind_pii_scrub, batch]
+      exporters: [file/rewind]

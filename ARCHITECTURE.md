@@ -13,6 +13,10 @@ rewind/
 ├── docs/
 │   └── prototypes/
 │       └── rewind_workbench.html    # Canonical UI & interaction spec (P3/P4)
+├── ops/
+│   ├── otel-lgtm/                   # Loopback Grafana/Tempo/Loki stack
+│   ├── otel-collector/              # Loopback OTel Collector + PII scrub + multi-APM profiles
+│   └── jaeger/                      # Loopback Jaeger v2 all-in-one stack
 ├── packages/
 │   ├── core-model/                  # Pure TS types & JSON schemas (zero runtime deps)
 │   ├── map-builder/                 # Deterministic TS Compiler API mapper via `git archive`
@@ -24,9 +28,13 @@ rewind/
 └── adapters/
     ├── languages/
     │   ├── typescript/              # Primary full AST + branch + flag mapper
-    │   └── tauri-rust/              # tree-sitter-rust IPC-boundary mapper (#[tauri::command])
+    │   ├── tauri-rust/              # tree-sitter-rust IPC-boundary mapper (#[tauri::command])
+    │   └── go/                      # tree-sitter-go static AST mapper (HTTP/gRPC/flags/DB)
     ├── apm/
-    │   └── tempo/                   # Local Grafana Tempo adapter (v1 reference)
+    │   ├── tempo/                   # Local Grafana Tempo adapter (v1 reference)
+    │   ├── jaeger/                  # Jaeger v2 / Query REST API adapter
+    │   ├── otlp-file/               # Offline OTLP JSON/JSONL file adapter
+    │   └── datadog/                 # Datadog APM trace adapter
     ├── logs/
     │   └── loki/                    # Local Grafana Loki adapter (v1 reference)
     ├── deploys/

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createGoAdapter } from '@rewind/adapter-go';
 import {
   ReplayRefusalError,
   assertLoopbackSandboxTarget,
@@ -1154,6 +1155,7 @@ export async function executeHistoryDigest(
     const adapters: readonly LanguageAdapter[] = [
       createTypeScriptAdapter(),
       createTauriRustAdapter(),
+      createGoAdapter(),
     ];
 
     let entryPointId: string;

@@ -12,6 +12,7 @@
     }
   },
   "dependencies": {
+    "@rewind/adapter-go": "*",
     "@rewind/adapter-inline-capture": "*",
     "@rewind/adapter-tauri-rust": "*",
     "@rewind/adapter-typescript": "*",

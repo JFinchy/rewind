@@ -1,0 +1,16 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "references": [
+    { "path": "./tsconfig.json" },
+    { "path": "../../../packages/history-differ" },
+    { "path": "../../../packages/evidence-engine" },
+    { "path": "../../../packages/masker" }
+  ],
+  "include": ["src/**/*.ts"]
+}

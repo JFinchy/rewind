@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createGoAdapter } from '@rewind/adapter-go';
 import {
   discoverPortfolioPlaywrightAssets,
   linkPlaywrightFramesToSteps,
@@ -1222,6 +1223,7 @@ export async function buildCaseFromGitRepo(
   const adapters: readonly LanguageAdapter[] = [
     createTypeScriptAdapter(),
     createTauriRustAdapter(),
+    createGoAdapter(),
   ];
 
   const { map: codeMap } = await buildCodeMap({

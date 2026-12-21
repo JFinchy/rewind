@@ -235,6 +235,7 @@ export interface WorkbenchServerOptions {
   readonly repoConfigs?: readonly BuildRepoCaseOptions[];
   readonly tempoUrl?: string;
   readonly lokiUrl?: string;
+  readonly jaegerUrl?: string;
   readonly sandboxConfigs?:
     | ReadonlyMap<string, SandboxCaseConfig>
     | Readonly<Record<string, SandboxCaseConfig>>;

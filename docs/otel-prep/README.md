@@ -90,3 +90,14 @@ git -C <path-to-mouthpiece> pull --ff-only
 3. **Mouthpiece (Tauri v2 + React 19 + Vite 7):**
    - Guide: [`docs/otel-prep/mouthpiece.md`](./mouthpiece.md)
    - Patches: [`docs/otel-prep/patches/mouthpiece/`](./patches/mouthpiece/)
+
+---
+
+## 5. Language-Agnostic & Multi-APM Backend Guides
+
+1. **Go Services (`net/http`, Gin, Chi, gRPC, `database/sql`, `slog`):**
+   - Guide: [`docs/otel-prep/go.md`](./go.md)
+   - Bootstrap template: [`docs/otel-prep/patches/go/otel.go`](./patches/go/otel.go)
+2. **Multi-APM Backends & Loopback OTel Collector (Tempo/Loki, Jaeger v2, OTLP File, Datadog, Honeycomb, New Relic, SigNoz, Elastic, AWS ADOT):**
+   - Guide: [`docs/otel-prep/apm-backends.md`](./apm-backends.md)
+   - Collector configs: [`ops/otel-collector/`](../../ops/otel-collector/) and [`ops/jaeger/`](../../ops/jaeger/)

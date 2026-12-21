@@ -32,7 +32,11 @@
 ### Adapters (`adapters/`)
 - `adapters/languages/typescript` — TypeScript Compiler API extractor (`http_route`, `server_action`, `graphql_resolver`, `ui_trigger`, `ipc_invoke`, feature flags, DB/HTTP/log/throw boundaries).
 - `adapters/languages/tauri-rust` — `tree-sitter-rust` IPC extractor linking frontend `invoke()` boundaries to Rust `#[tauri::command]` handlers.
+- `adapters/languages/go` (`@rewind/adapter-go`) — `tree-sitter-go` static AST extractor (`net/http`, Gin, Chi, gRPC, feature flags, DB/HTTP/log/error boundaries) with zero Go toolchain dependency.
 - `adapters/apm/tempo` & `adapters/logs/loki` — Local OpenTelemetry Tempo & Loki adapters.
+- `adapters/apm/jaeger` (`@rewind/adapter-jaeger`) — Jaeger v2 / Query API trace adapter with mask-at-ingestion scrubbing.
+- `adapters/apm/otlp-file` (`@rewind/adapter-otlp-file`) — Offline OTLP JSON / JSONL trace & log file adapter.
+- `adapters/apm/datadog` (`@rewind/adapter-datadog`) — Datadog APM trace adapter normalizing spans through `SessionMasker`.
 - `adapters/ui-capture/playwright` — Playwright frame linker and read-only asset discovery.
 - `adapters/gateway/inline-capture` — Fail-closed read-only HTTP/GraphQL replay runner and local loopback sandbox flag-fork simulator.
 
@@ -59,7 +63,7 @@ npm run test:pii
 
 ```bash
 npm run ui
-# Opens loopback server on http://127.0.0.1:4310 (supports --repo <path> --ref <sha>)
+# Opens loopback server on http://127.0.0.1:4310 (supports --repo <path> --ref <sha> --tempo <url> --loki <url> --jaeger <url>)
 ```
 
 ### Launch the Authenticated MCP Server
@@ -87,7 +91,7 @@ Optional flags and environment variables:
   - `REWIND_PORTFOLIO_REPO=/path/to/portfolio`
   - `REWIND_BETTER_ENG_REPO=/path/to/better-eng`
   - `REWIND_MOUTHPIECE_REPO=/path/to/mouthpiece`
-- **Live local `grafana/otel-lgtm` stack** (see [`ops/otel-lgtm/docker-compose.yml`](./ops/otel-lgtm/docker-compose.yml) and [`docs/otel-prep/README.md`](./docs/otel-prep/README.md)):
+- **Live local telemetry stacks** (see [`ops/otel-lgtm/docker-compose.yml`](./ops/otel-lgtm/docker-compose.yml), [`ops/otel-collector/`](./ops/otel-collector/), [`ops/jaeger/`](./ops/jaeger/), and [`docs/otel-prep/README.md`](./docs/otel-prep/README.md)):
   - `REWIND_LIVE_OTEL_TEST=1`
 
 ---
@@ -96,9 +100,11 @@ Optional flags and environment variables:
 
 - Product specification: [`PRD.md`](./PRD.md)
 - System architecture & local OTel topology: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
-- Architecture Decision Records (`ADR-001`–`ADR-014`): [`DECISIONS.md`](./DECISIONS.md)
+- Architecture Decision Records (`ADR-001`–`ADR-015`): [`DECISIONS.md`](./DECISIONS.md)
 - Engineering invariants & workflow rules: [`AGENTS.md`](./AGENTS.md)
 - Local OTel instrumentation prep guides: [`docs/otel-prep/README.md`](./docs/otel-prep/README.md)
+- Go OTel prep guide: [`docs/otel-prep/go.md`](./docs/otel-prep/go.md)
+- Multi-APM backends & OTel Collector guide: [`docs/otel-prep/apm-backends.md`](./docs/otel-prep/apm-backends.md)
 
 ---
 

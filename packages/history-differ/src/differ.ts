@@ -44,7 +44,7 @@ function shouldBypassFastPath(
     if (TSCONFIG_FILE_RE.test(file)) {
       return true;
     }
-    if (hasIpcInvoke && file.endsWith('.rs')) {
+    if (hasIpcInvoke && (file.endsWith('.rs') || file.endsWith('.go'))) {
       return true;
     }
     for (const dirPrefix of reachableDirs) {

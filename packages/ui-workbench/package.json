@@ -12,7 +12,9 @@
     }
   },
   "dependencies": {
+    "@rewind/adapter-go": "*",
     "@rewind/adapter-inline-capture": "*",
+    "@rewind/adapter-jaeger": "*",
     "@rewind/adapter-loki": "*",
     "@rewind/adapter-playwright": "*",
     "@rewind/adapter-tauri-rust": "*",

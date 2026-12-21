@@ -11,6 +11,7 @@ interface ParsedCliArgs {
   readonly entry?: string;
   readonly tempo?: string;
   readonly loki?: string;
+  readonly jaeger?: string;
   readonly help: boolean;
 }
 
@@ -22,6 +23,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let entry: string | undefined;
   let tempo: string | undefined;
   let loki: string | undefined;
+  let jaeger: string | undefined;
   let help = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -42,7 +44,11 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       if (eqIdx < 0) {
         i += 1;
       }
-      if (nextValue === undefined || nextValue.length === 0) {
+      if (
+        nextValue === undefined ||
+        nextValue.length === 0 ||
+        (eqIdx < 0 && nextValue.startsWith('-'))
+      ) {
         throw new Error(`Missing value for CLI flag ${flag}`);
       }
       return nextValue;
@@ -51,6 +57,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     switch (flag) {
       case '--port': {
         const rawPort = consumeNext();
+        if (!/^\d+$/.test(rawPort)) {
+          throw new Error(`Invalid --port value: "${rawPort}"`);
+        }
         const parsed = Number(rawPort);
         if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
           throw new Error(`Invalid --port value: "${rawPort}"`);
@@ -76,6 +85,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case '--loki':
         loki = validateTelemetryBaseUrl(consumeNext(), '--loki');
         break;
+      case '--jaeger':
+        jaeger = validateTelemetryBaseUrl(consumeNext(), '--jaeger');
+        break;
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -89,6 +101,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ...(entry !== undefined ? { entry } : {}),
     ...(tempo !== undefined ? { tempo } : {}),
     ...(loki !== undefined ? { loki } : {}),
+    ...(jaeger !== undefined ? { jaeger } : {}),
     help,
   };
 }
@@ -108,6 +121,7 @@ function printHelp(): void {
       '  --entry <id>      Entry point id, symbol, or label to load',
       '  --tempo <url>     Optional local Tempo base URL',
       '  --loki <url>      Optional local Loki base URL',
+      '  --jaeger <url>    Optional local Jaeger Query API base URL',
       '  --help, -h        Show this help message',
     ].join('\n'),
   );
@@ -140,6 +154,7 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     ...(repoConfigs !== undefined ? { repoConfigs } : {}),
     ...(args.tempo !== undefined ? { tempoUrl: args.tempo } : {}),
     ...(args.loki !== undefined ? { lokiUrl: args.loki } : {}),
+    ...(args.jaeger !== undefined ? { jaegerUrl: args.jaeger } : {}),
   };
 
   const workbench = createWorkbenchServer(serverOptions);

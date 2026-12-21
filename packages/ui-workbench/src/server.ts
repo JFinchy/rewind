@@ -6,6 +6,7 @@ import {
   ReplayRefusalError,
   runSandboxFlagFork,
 } from '@rewind/adapter-inline-capture';
+import { createJaegerAdapter } from '@rewind/adapter-jaeger';
 import { createLokiAdapter } from '@rewind/adapter-loki';
 import { createTempoAdapter } from '@rewind/adapter-tempo';
 import {
@@ -77,6 +78,16 @@ export function validateTelemetryBaseUrl(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(
       `Invalid ${label} URL protocol "${parsed.protocol}": expected http: or https:`,
+    );
+  }
+  if (
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  ) {
+    throw new Error(
+      `Invalid ${label} URL: credentials, query strings, and fragments are not permitted`,
     );
   }
   return rawUrl;
@@ -438,6 +449,9 @@ export function createWorkbenchServer(
   if (options?.lokiUrl !== undefined) {
     validateTelemetryBaseUrl(options.lokiUrl, '--loki');
   }
+  if (options?.jaegerUrl !== undefined) {
+    validateTelemetryBaseUrl(options.jaegerUrl, '--jaeger');
+  }
 
   const configuredPort = options?.port ?? DEFAULT_PORT;
   let boundPort = configuredPort;
@@ -507,18 +521,45 @@ export function createWorkbenchServer(
   async function tryLiveTraceLookup(
     query: string,
   ): Promise<WorkbenchCase | undefined> {
-    if (options?.tempoUrl === undefined || !HEX_TRACE_ID_RE.test(query)) {
+    if (
+      (options?.tempoUrl === undefined && options?.jaegerUrl === undefined) ||
+      !HEX_TRACE_ID_RE.test(query)
+    ) {
       return undefined;
     }
 
     const masker = createSessionMasker();
-    const tempo = createTempoAdapter({
-      baseUrl: options.tempoUrl,
-      masker,
-    });
+    let trace: NormalizedTrace | undefined;
+
+    if (options.tempoUrl !== undefined) {
+      try {
+        const tempo = createTempoAdapter({
+          baseUrl: options.tempoUrl,
+          masker,
+        });
+        trace = await tempo.fetchTrace(query);
+      } catch {
+        trace = undefined;
+      }
+    }
+
+    if (trace === undefined && options.jaegerUrl !== undefined) {
+      try {
+        const jaeger = createJaegerAdapter({
+          baseUrl: options.jaegerUrl,
+          masker,
+        });
+        trace = await jaeger.fetchTrace(query);
+      } catch {
+        trace = undefined;
+      }
+    }
+
+    if (trace === undefined) {
+      return undefined;
+    }
 
     try {
-      const trace = await tempo.fetchTrace(query);
       let lokiLogs: readonly TelemetryLog[] = [];
       if (options.lokiUrl !== undefined) {
         const loki = createLokiAdapter({

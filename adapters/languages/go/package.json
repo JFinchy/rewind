@@ -1,0 +1,24 @@
+{
+  "name": "@rewind/adapter-go",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@rewind/core-model": "*",
+    "@rewind/map-builder": "*",
+    "tree-sitter": "0.25.1",
+    "tree-sitter-go": "0.25.0"
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
+  }
+}

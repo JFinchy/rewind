@@ -588,6 +588,113 @@ export function App() {
     }
   });
 
+  it('invalidates fast-path when a linked .go file is edited', async () => {
+    const tmpRepo = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'rewind-go-ipc-fastpath-'),
+    );
+
+    try {
+      runGit(tmpRepo, ['init', '-b', 'main']);
+      runGit(tmpRepo, ['config', 'user.email', 'test@rewind.local']);
+      runGit(tmpRepo, ['config', 'user.name', 'Rewind Test']);
+
+      writeRepoFile(
+        tmpRepo,
+        'src/ui/App.tsx',
+        `declare function invoke(cmd: string): Promise<void>;
+export function App() {
+  return invoke('Charge');
+}
+`,
+      );
+      writeRepoFile(
+        tmpRepo,
+        'internal/billing/server.go',
+        `package billing
+func Charge() bool {
+  return true
+}
+`,
+      );
+      runGit(tmpRepo, ['add', '.']);
+      runGit(tmpRepo, ['commit', '-m', 'feat: initial TS + Go IPC']);
+
+      // Commit 2 edits ONLY the Go file (not src/ui/App.tsx)
+      writeRepoFile(
+        tmpRepo,
+        'internal/billing/server.go',
+        `package billing
+func Charge() bool {
+  // changed Go implementation without touching TS file
+  return false
+}
+`,
+      );
+      runGit(tmpRepo, ['add', 'internal/billing/server.go']);
+      runGit(tmpRepo, ['commit', '-m', 'fix(go): change Charge return']);
+
+      let goExtractCalls = 0;
+      const goAdapter: LanguageAdapter = {
+        language: 'go',
+        extract(ctx) {
+          goExtractCalls += 1;
+          const goSource = ctx.readFile('internal/billing/server.go');
+          const hasFalse = goSource.includes('false');
+          const epId = 'ep:ipc_command:internal/billing/server.go:Charge:2';
+          return {
+            language: 'go',
+            compilerVersion: 'go:test',
+            sourceFileCount: 1,
+            entryPoints: [
+              {
+                id: epId,
+                kind: 'ipc_command',
+                symbol: 'Charge',
+                label: 'Charge',
+                file: 'internal/billing/server.go',
+                line: 2,
+                commitSha: ctx.commitSha,
+                astHash: hasFalse ? 'sha256:go-v2' : 'sha256:go-v1',
+                language: 'go',
+              },
+            ],
+            nodes: [
+              {
+                id: `${epId}#n0`,
+                kind: 'entry',
+                symbol: 'Charge',
+                location: { file: 'internal/billing/server.go', line: 2 },
+                astHash: hasFalse ? 'sha256:go-v2' : 'sha256:go-v1',
+                parentId: null,
+                childrenIds: [],
+                resolved: true,
+              },
+            ],
+            boundaryEdges: [],
+          };
+        },
+      };
+
+      const ledger = await buildHistoryLedger({
+        repoPath: tmpRepo,
+        ref: 'main',
+        appId: 'go-ipc-fastpath-app',
+        entryPointId: 'App',
+        adapters: [createTypeScriptAdapter(), goAdapter],
+        maxCommits: 1,
+      });
+
+      // Fast-path was bypassed so both afterMap and beforeMap were extracted.
+      expect(goExtractCalls).toBe(2);
+      expect(validateHistoryLedger(ledger).ok).toBe(true);
+      expect(ledger.entries[0]?.touchedFiles).toEqual([
+        'internal/billing/server.go',
+      ]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
   it('handles empty commit titles and control-character bodies safely in readFirstParentHistory', () => {
     const tmpRepo = fs.mkdtempSync(
       path.join(os.tmpdir(), 'rewind-gitlog-nul-'),

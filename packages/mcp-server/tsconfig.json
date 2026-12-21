@@ -14,6 +14,7 @@
     { "path": "../ui-workbench" },
     { "path": "../../adapters/languages/typescript" },
     { "path": "../../adapters/languages/tauri-rust" },
+    { "path": "../../adapters/languages/go" },
     { "path": "../../adapters/gateway/inline-capture" }
   ],
   "include": ["src/**/*.ts"],

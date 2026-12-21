@@ -1,5 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildCaseFromGitRepo,
@@ -30,7 +33,7 @@ describe('ui-workbench server & code-only explain', () => {
     return server;
   }
 
-  it('rejects non-loopback host binding and invalid tempo/loki URLs', () => {
+  it('rejects non-loopback host binding and invalid tempo/loki/jaeger URLs', () => {
     expect(() => createWorkbenchServer({ host: '0.0.0.0', port: 0 })).toThrow(
       /loopback/i,
     );
@@ -40,6 +43,180 @@ describe('ui-workbench server & code-only explain', () => {
     expect(() =>
       createWorkbenchServer({ host: '127.0.0.1', port: 0, lokiUrl: 'not-a-valid-url' }),
     ).toThrow(/--loki/i);
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, jaegerUrl: 'ftp://localhost:16686' }),
+    ).toThrow(/--jaeger/i);
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, jaegerUrl: 'not-a-valid-url' }),
+    ).toThrow(/--jaeger/i);
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, tempoUrl: 'http://127.0.0.1:3200?token=abc' }),
+    ).toThrow(/credentials, query strings, and fragments/i);
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, tempoUrl: 'http://user:pass@127.0.0.1:3200' }),
+    ).toThrow(/credentials, query strings, and fragments/i);
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, jaegerUrl: 'http://127.0.0.1:16686?foo=bar' }),
+    ).toThrow(/credentials, query strings, and fragments/i);
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, jaegerUrl: 'http://user:pass@127.0.0.1:16686' }),
+    ).toThrow(/credentials, query strings, and fragments/i);
+    expect(() =>
+      createWorkbenchServer({ host: '127.0.0.1', port: 0, jaegerUrl: 'http://127.0.0.1:16686#frag' }),
+    ).toThrow(/credentials, query strings, and fragments/i);
+  });
+
+  it('resolves a live trace via a mock Jaeger HTTP server when jaegerUrl is configured', async () => {
+    const liveTraceId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const cases = await createBuiltinCases();
+    const templateCase = cases[0]!;
+    let requestedPath = '';
+
+    const mockJaeger = http.createServer((req, res) => {
+      requestedPath = req.url ?? '';
+      if (requestedPath === `/api/traces/${liveTraceId}`) {
+        const body = JSON.stringify({
+          data: [
+            {
+              traceID: liveTraceId,
+              spans: [
+                {
+                  traceID: liveTraceId,
+                  spanID: '1122334455667788',
+                  operationName: 'action.entry',
+                  references: [],
+                  startTime: 1700000000000000,
+                  duration: 25000,
+                  tags: [
+                    { key: 'code.function', type: 'string', value: 'sendMessage' },
+                    { key: 'commit.sha', type: 'string', value: templateCase.commitSha },
+                    { key: 'email', type: 'string', value: 'secret-user@example.com' },
+                  ],
+                  logs: [],
+                  processID: 'p1',
+                },
+              ],
+              processes: {
+                p1: {
+                  serviceName: 'portfolio-web',
+                  tags: [],
+                },
+              },
+            },
+          ],
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(body);
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ errors: [{ code: 404, msg: 'trace not found' }] }));
+    });
+
+    await new Promise<void>((resolve) => {
+      mockJaeger.listen(0, '127.0.0.1', () => resolve());
+    });
+
+    try {
+      const addr = mockJaeger.address();
+      const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+      const srv = createWorkbenchServer({
+        host: '127.0.0.1',
+        port: 0,
+        jaegerUrl: `http://127.0.0.1:${String(port)}`,
+      });
+      await srv.start();
+      activeServers.push(srv);
+
+      const lookupRes = await fetch(
+        `${srv.url()}/api/trace/lookup?id=${encodeURIComponent(liveTraceId)}`,
+      );
+      expect(lookupRes.status).toBe(200);
+      expect(requestedPath).toBe(`/api/traces/${liveTraceId}`);
+
+      const payload = (await lookupRes.json()) as {
+        case: WorkbenchCase;
+        matchedBy: string;
+      };
+      expect(payload.matchedBy).toBe('live_otel');
+      expect(payload.case.source).toBe('live_otel');
+      expect(payload.case.traceId).toBe(liveTraceId);
+      expect(JSON.stringify(payload.case)).not.toContain('secret-user@example.com');
+    } finally {
+      await new Promise<void>((resolve) => {
+        mockJaeger.close(() => resolve());
+      });
+    }
+  });
+
+  it('builds a real read-only WorkbenchCase from a synthetic Go git repo (gin + net/http)', async () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-go-repo-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpRepo, 'go.mod'),
+        'module example.com/orders\n\ngo 1.22\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpRepo, 'main.go'),
+        [
+          'package main',
+          '',
+          'import (',
+          '\t"log/slog"',
+          '\t"net/http"',
+          ')',
+          '',
+          'func handleHealth(w http.ResponseWriter, r *http.Request) {',
+          '\tif r.Method == http.MethodGet {',
+          '\t\tslog.Info("health.ok")',
+          '\t\tw.WriteHeader(http.StatusOK)',
+          '\t} else {',
+          '\t\tw.WriteHeader(http.StatusMethodNotAllowed)',
+          '\t}',
+          '}',
+          '',
+          'func registerRoutes(r interface{ GET(string, func(any)) }) {',
+          '\tr.GET("/api/orders", func(c any) {',
+          '\t\tslog.Info("orders.list")',
+          '\t})',
+          '\thttp.HandleFunc("/healthz", handleHealth)',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      execFileSync('git', ['init'], { cwd: tmpRepo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Rewind Test'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+      execFileSync('git', ['config', 'user.email', 'rewind-test@example.invalid'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+      execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'feat: initial Go HTTP routes'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+
+      const goCase = await buildCaseFromGitRepo({
+        repoPath: tmpRepo,
+        ref: 'HEAD',
+        appId: 'orders-go',
+      });
+
+      expect(goCase.source).toBe('real_codemap');
+      expect(goCase.commitSha).toMatch(/^[0-9a-f]{40}$/);
+      expect(goCase.codeMap.entryPoints.length).toBeGreaterThanOrEqual(1);
+      expect(goCase.codeMap.nodes.length).toBeGreaterThanOrEqual(1);
+      expect(goCase.stepModel.steps.length).toBeGreaterThanOrEqual(1);
+      expect(goCase.historyLedger.entries.length).toBe(1);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
   });
 
   it('returns 400 Bad Request for malformed request URLs instead of throwing 500', async () => {

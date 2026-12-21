@@ -1,0 +1,18 @@
+services:
+  otel-collector:
+    # Optional: pin an immutable image digest for strict reproducibility, e.g.:
+    # image: otel/opentelemetry-collector-contrib@sha256:<digest>
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: rewind-otel-collector
+    restart: unless-stopped
+    command:
+      - "--config=/etc/otelcol-contrib/config.yaml"
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:13133:13133"
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - ../../.rewind/otlp:/var/rewind-otlp
+    # Host-side health probe: curl -fsS http://127.0.0.1:13133/
+    # (otel/opentelemetry-collector-contrib is distroless without curl/wget)

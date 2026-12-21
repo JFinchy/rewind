@@ -1,0 +1,21 @@
+services:
+  jaeger:
+    # Optional: pin an immutable image digest for strict reproducibility, e.g.:
+    # image: jaegertracing/jaeger@sha256:<digest>
+    image: jaegertracing/jaeger:2
+    container_name: rewind-jaeger
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "(curl -fsS http://127.0.0.1:16686/ >/dev/null 2>&1 || wget -qO- http://127.0.0.1:16686/ >/dev/null 2>&1)"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
