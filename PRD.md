@@ -30,12 +30,12 @@ The UI specification is captured in the interactive reference prototype at **`do
 - **Read-Only Replay:** Mutations are rejected server-side on every live replay path.
 - **Code-Only AI:** LLMs never see traces, logs, or client data.
 
-## 5. Starter Validation Portfolio (Personal Repos)
+## 5. Starter Validation Repos (Personal Repos)
 Before generalizing to large public monorepos, Rewind will be validated end-to-end against three personal repositories using a shared local `grafana/otel-lgtm` hub:
 
-1. **`portfolio` (Next.js / TypeScript):** Validates Next.js App Router (`page.tsx`, `route.ts`, Server Actions), fast `instrumentation.ts` OTel traces, and Playwright-linked **UI Verification** frames in the Visual Stage.
-2. **`better-eng` (TypeScript):** Validates TypeScript branch mapping, 3-tier git history swimlanes, PR behavioral diffs, and `Evidenced` vs. `Can't tell` twin tests.
-3. **`mouthpiece` (Tauri v2 — React/TS + Rust):** Validates cross-boundary tracing (`React invoke()` $\rightarrow$ `traceparent` $\rightarrow$ `#[tauri::command]` in Rust) and proves the adapter architecture is not locked to web backends.
+1. **`repo-a` (Next.js / TypeScript):** Validates Next.js App Router (`page.tsx`, `route.ts`, Server Actions), fast `instrumentation.ts` OTel traces, and Playwright-linked **UI Verification** frames in the Visual Stage.
+2. **`repo-b` (TypeScript):** Validates TypeScript branch mapping, 3-tier git history swimlanes, PR behavioral diffs, and `Evidenced` vs. `Can't tell` twin tests.
+3. **`repo-c` (Tauri v2 — React/TS + Rust):** Validates cross-boundary tracing (`React invoke()` $\rightarrow$ `traceparent` $\rightarrow$ `#[tauri::command]` in Rust) and proves the adapter architecture is not locked to web backends.
 
 ## 6. Phased Roadmap
 - **P0 — Discovery, Docs & Core Contracts:** Inspect starter repos read-only; scaffold monorepo and `packages/core-model`.

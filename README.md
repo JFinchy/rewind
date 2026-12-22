@@ -88,9 +88,9 @@ Optional flags and environment variables:
 ### Optional Verification Environment Variables
 
 - **Real-repo integration & determinism suites** (skipped safely when unset):
-  - `REWIND_PORTFOLIO_REPO=/path/to/portfolio`
-  - `REWIND_BETTER_ENG_REPO=/path/to/better-eng`
-  - `REWIND_MOUTHPIECE_REPO=/path/to/mouthpiece`
+  - `REWIND_REPO_A=/path/to/repo-a`
+  - `REWIND_REPO_B=/path/to/repo-b`
+  - `REWIND_REPO_C=/path/to/repo-c`
 - **Live local telemetry stacks** (see [`ops/otel-lgtm/docker-compose.yml`](./ops/otel-lgtm/docker-compose.yml), [`ops/otel-collector/`](./ops/otel-collector/), [`ops/jaeger/`](./ops/jaeger/), and [`docs/otel-prep/README.md`](./docs/otel-prep/README.md)):
   - `REWIND_LIVE_OTEL_TEST=1`
 

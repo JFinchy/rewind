@@ -20,7 +20,7 @@ export function initBrowserOtel(): void {
 
   const provider = new WebTracerProvider({
     resource: resourceFromAttributes({
-      'service.name': 'better-eng-web',
+      'service.name': 'repo-b-web',
     }),
     spanProcessors: [
       new BatchSpanProcessor(
@@ -63,7 +63,7 @@ export async function tracedApiFetch(input: string, init: RequestInit = {}): Pro
 
   const method = (init.method || 'GET').toUpperCase();
   const safePath = stripQueryAndOrigin(input);
-  const tracer = trace.getTracer('better-eng.web');
+  const tracer = trace.getTracer('repo-b.web');
 
   return tracer.startActiveSpan(
     `HTTP ${method} ${safePath}`,

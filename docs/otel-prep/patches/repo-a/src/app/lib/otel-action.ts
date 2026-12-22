@@ -1,6 +1,6 @@
 import { SpanStatusCode, trace } from '@opentelemetry/api';
 
-const tracer = trace.getTracer('portfolio.server-actions');
+const tracer = trace.getTracer('repo-a.server-actions');
 
 /**
  * Strict allow-listed attributes for the `sendMessage` Server Action span.

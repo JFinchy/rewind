@@ -5,13 +5,13 @@ Files changed: `adapters/gateway/inline-capture/src/*`, `packages/mcp-server/src
 
 ## What to verify
 
-Verifies interactive **Sandbox Feature Flag Fork Bars** inside Step-Through (`better-eng` `localModeOnly` toggle) and the authenticated, audited **`packages/mcp-server`** (`lookup`, `step_through`, `history_digest`).
+Verifies interactive **Sandbox Feature Flag Fork Bars** inside Step-Through (`repo-b` `localModeOnly` toggle) and the authenticated, audited **`packages/mcp-server`** (`lookup`, `step_through`, `history_digest`).
 
 ## Steps
 
 1. **Sandbox Feature Flag Fork Bars (`packages/ui-workbench`):**
    - Run `npm run build && npm run ui` and open `http://127.0.0.1:<port>`.
-   - Select the `better-eng` (`GET /api/memory`) case and open **Step-Through**.
+   - Select the `repo-b` (`GET /api/memory`) case and open **Step-Through**.
    - Under `if (localModeOnly)` / `FLAG`, click the `false` pill inside **SANDBOX FORK · localModeOnly**.
    - Confirm the top `Sandbox Mock Active` banner appears, the `memory.remote.fallback` log arm flips to `Evidenced`, and `memory.query.complete` moves into untaken arms.
    - Click `Reset to captured trace` and confirm the original `Evidenced` branch restores cleanly.

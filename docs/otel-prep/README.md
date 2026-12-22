@@ -1,15 +1,15 @@
 # Rewind Local OTel Prep Guides & Opt-In Patch Templates (P0.5)
 
 > [!WARNING]
-> **APPLY ONLY AFTER APPROVAL:** Nothing in this directory has been applied to any target repository. All three target repositories (`portfolio`, `better-eng`, `mouthpiece`) remain **read-only and unmodified**. Apply patches only after explicit user approval and after running the git pre-flight sync commands below.
+> **APPLY ONLY AFTER APPROVAL:** Nothing in this directory has been applied to any target repository. All three target repositories (`repo-a`, `repo-b`, `repo-c`) remain **read-only and unmodified**. Apply patches only after explicit user approval and after running the git pre-flight sync commands below.
 
 ## 1. Master Target Matrix
 
 | Repo | Local Path | Target Branch | Git Sync Status | Opt-In Env / Feature Guard | Dev Port & `:3000` Collision Note | Telemetry Signals | Zero-PII Guardrails |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`portfolio`** | `<path-to-portfolio>` | `main` | `main` == `origin/main` (`03954ff`, 0 behind) | `REWIND_OTEL_ENABLED=1` (`NODE_ENV !== 'production'` for `/otel` proxy) | Next.js defaults to `:3000`, which collides with Grafana `:3000`. Run Next.js with `PORT=3001` (or shift Grafana to `REWIND_GRAFANA_PORT=3005`). | Node OTLP traces (`service.name: 'portfolio'`), Next.js `register()` + `sendMessage` Server Action span | Record ONLY `action.name`, `validation.ok`, `egress.provider`, `email.sent`. **NEVER** record `name`, `email`, `message`, or `RESEND_API_KEY`. |
-| **`better-eng`** | `<path-to-better-eng>` | `main` | `main` == `origin/main` (0 behind); currently on `feat/phase0-content-foundation` | Server: `REWIND_OTEL_ENABLED=1` + `tsx --import ./server/otel.ts server.ts`; Browser: `VITE_REWIND_OTEL_ENABLED=1` | Express defaults to `:3000`, which collides with Grafana `:3000`. Run Express with `PORT=3010` (or shift Grafana to `:3005`). | Node OTLP traces + OTLP logs (`service.name: 'better-eng-server'`), Express route templates, browser `tracedApiFetch` -> W3C `traceparent` | Route templates only (`req.route.path`, never raw URL/query). Preserve `server/logger.ts` `redact()`. **NEVER** record prompts, tokens, `Authorization`, `X-Firebase-AppCheck`, or Firestore/SQLite row bodies. |
-| **`mouthpiece`** | `<path-to-mouthpiece>` | `main` | Local `main` (`a3c88d8`, v0.6.1) is **57 commits behind** `origin/main` (`210eef9`, v0.6.8); working tree has local edits | Rust compile-time: `--features otel` (default OFF) + runtime `REWIND_OTEL_ENABLED=1`; Browser: `VITE_REWIND_OTEL_ENABLED=1` | Vite `:1420` (Tauri dev) / `:1430` (`dev:mock`). **No `:3000` collision.** | Browser `tracedInvoke` -> W3C `traceparent` via Tauri v2 IPC HTTP headers -> Rust `tracing` `tauri.ipc` span + `applog!` bridge | Keep `LOG_TRANSCRIPTS` **OFF** (`false`) during Rewind capture so `said()` emits `<N chars>` instead of dictated speech; never record clipboard/audio/transcript text. |
+| **`repo-a`** | `<path-to-repo-a>` | `main` | `main` == `origin/main` (in sync) | `REWIND_OTEL_ENABLED=1` (`NODE_ENV !== 'production'` for `/otel` proxy) | Next.js defaults to `:3000`, which collides with Grafana `:3000`. Run Next.js with `PORT=3001` (or shift Grafana to `REWIND_GRAFANA_PORT=3005`). | Node OTLP traces (`service.name: 'repo-a'`), Next.js `register()` + `sendMessage` Server Action span | Record ONLY `action.name`, `validation.ok`, `egress.provider`, `email.sent`. **NEVER** record `name`, `email`, `message`, or `RESEND_API_KEY`. |
+| **`repo-b`** | `<path-to-repo-b>` | `main` | `main` == `origin/main` (in sync); worktree on a feature branch | Server: `REWIND_OTEL_ENABLED=1` + `tsx --import ./server/otel.ts server.ts`; Browser: `VITE_REWIND_OTEL_ENABLED=1` | Express defaults to `:3000`, which collides with Grafana `:3000`. Run Express with `PORT=3010` (or shift Grafana to `:3005`). | Node OTLP traces + OTLP logs (`service.name: 'repo-b-server'`), Express route templates, browser `tracedApiFetch` -> W3C `traceparent` | Route templates only (`req.route.path`, never raw URL/query). Preserve `server/logger.ts` `redact()`. **NEVER** record prompts, tokens, `Authorization`, `X-Firebase-AppCheck`, or Firestore/SQLite row bodies. |
+| **`repo-c`** | `<path-to-repo-c>` | `main` | Local `main` is **behind** `origin/main`; working tree has local edits | Rust compile-time: `--features otel` (default OFF) + runtime `REWIND_OTEL_ENABLED=1`; Browser: `VITE_REWIND_OTEL_ENABLED=1` | Vite `:1420` (Tauri dev) / `:1430` (`dev:mock`). **No `:3000` collision.** | Browser `tracedInvoke` -> W3C `traceparent` via Tauri v2 IPC HTTP headers -> Rust `tracing` `tauri.ipc` span + `applog!` bridge | Keep `LOG_TRANSCRIPTS` **OFF** (`false`) during Rewind capture so `said()` emits `<N chars>` instead of dictated speech; never record clipboard/audio/transcript text. |
 
 ---
 
@@ -32,7 +32,7 @@ docker run -d --name otel-lgtm \
   grafana/otel-lgtm
 ```
 
-If you prefer keeping `portfolio` or `better-eng` on `:3000`, map Grafana's host port to `3005` instead:
+If you prefer keeping `repo-a` or `repo-b` on `:3000`, map Grafana's host port to `3005` instead:
 
 ```bash
 REWIND_GRAFANA_PORT=3005 docker compose -f ops/otel-lgtm/docker-compose.yml up -d
@@ -50,46 +50,46 @@ REWIND_GRAFANA_PORT=3005 docker compose -f ops/otel-lgtm/docker-compose.yml up -
 
 Verify every target repository is clean and synced to `origin/main` before applying any template:
 
-### `portfolio` (`<path-to-portfolio>`)
-- Current state: `main` == `origin/main` (`03954ff`, 0 commits behind).
+### `repo-a` (`<path-to-repo-a>`)
+- Current state: `main` == `origin/main` (in sync).
 ```bash
-git -C <path-to-portfolio> status
-git -C <path-to-portfolio> switch main
-git -C <path-to-portfolio> pull --ff-only
+git -C <path-to-repo-a> status
+git -C <path-to-repo-a> switch main
+git -C <path-to-repo-a> pull --ff-only
 ```
 
-### `better-eng` (`<path-to-better-eng>`)
-- Current state: `main` == `origin/main` (0 commits behind), currently checked out on `feat/phase0-content-foundation`.
+### `repo-b` (`<path-to-repo-b>`)
+- Current state: `main` == `origin/main` (in sync); worktree checked out on a feature branch.
 ```bash
-git -C <path-to-better-eng> status
-git -C <path-to-better-eng> switch main
-git -C <path-to-better-eng> pull --ff-only
+git -C <path-to-repo-b> status
+git -C <path-to-repo-b> switch main
+git -C <path-to-repo-b> pull --ff-only
 ```
 
-### `mouthpiece` (`<path-to-mouthpiece>`)
-- Current state: local `main` (`a3c88d8`, v0.6.1) is **57 commits behind** `origin/main` (`210eef9`, v0.6.8), and the working tree has local edits.
+### `repo-c` (`<path-to-repo-c>`)
+- Current state: local `main` is **behind** `origin/main`, and the working tree has local edits.
 - **Important:** Inspect and stash or commit local edits cleanly before fast-forwarding `main`.
 ```bash
-git -C <path-to-mouthpiece> status
+git -C <path-to-repo-c> status
 # If local edits exist, inspect and stash them first:
-# git -C <path-to-mouthpiece> stash push -m "pre-otel-prep"
-git -C <path-to-mouthpiece> switch main
-git -C <path-to-mouthpiece> pull --ff-only
+# git -C <path-to-repo-c> stash push -m "pre-otel-prep"
+git -C <path-to-repo-c> switch main
+git -C <path-to-repo-c> pull --ff-only
 ```
 
 ---
 
 ## 4. Per-Repo Guides & Patch Templates
 
-1. **Portfolio (Next.js 16 App Router):**
-   - Guide: [`docs/otel-prep/portfolio.md`](./portfolio.md)
-   - Patches: [`docs/otel-prep/patches/portfolio/`](./patches/portfolio/)
-2. **Better-Eng (React 19 + Vite 6 + Express 4):**
-   - Guide: [`docs/otel-prep/better-eng.md`](./better-eng.md)
-   - Patches: [`docs/otel-prep/patches/better-eng/`](./patches/better-eng/)
-3. **Mouthpiece (Tauri v2 + React 19 + Vite 7):**
-   - Guide: [`docs/otel-prep/mouthpiece.md`](./mouthpiece.md)
-   - Patches: [`docs/otel-prep/patches/mouthpiece/`](./patches/mouthpiece/)
+1. **Repo A (Next.js 16 App Router):**
+   - Guide: [`docs/otel-prep/repo-a.md`](./repo-a.md)
+   - Patches: [`docs/otel-prep/patches/repo-a/`](./patches/repo-a/)
+2. **Repo B (React 19 + Vite 6 + Express 4):**
+   - Guide: [`docs/otel-prep/repo-b.md`](./repo-b.md)
+   - Patches: [`docs/otel-prep/patches/repo-b/`](./patches/repo-b/)
+3. **Repo C (Tauri v2 + React 19 + Vite 7):**
+   - Guide: [`docs/otel-prep/repo-c.md`](./repo-c.md)
+   - Patches: [`docs/otel-prep/patches/repo-c/`](./patches/repo-c/)
 
 ---
 

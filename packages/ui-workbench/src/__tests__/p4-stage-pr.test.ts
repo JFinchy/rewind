@@ -46,8 +46,8 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
     const base = srv.url();
 
     for (const caseId of [
-      'portfolio-send-message',
-      'better-eng-memory-route',
+      'repo-a-send-message',
+      'repo-b-memory-route',
     ] as const) {
       const res = await fetch(`${base}/api/cases/${caseId}/stage`);
       expect(res.status).toBe(200);
@@ -77,16 +77,16 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
       expect(bindingKinds.has('shared_server_step')).toBe(true);
     }
 
-    const portfolioRes = await fetch(
-      `${base}/api/cases/portfolio-send-message/stage`,
+    const repoARes = await fetch(
+      `${base}/api/cases/repo-a-send-message/stage`,
     );
-    const portfolioPayload = (await portfolioRes.json()) as VisualStageResponse;
-    const verifiedProp = portfolioPayload.visualStage.safetyProperties.find(
+    const repoAPayload = (await repoARes.json()) as VisualStageResponse;
+    const verifiedProp = repoAPayload.visualStage.safetyProperties.find(
       (sp) => sp.status === 'verified',
     );
     expect(verifiedProp).toBeDefined();
     expect(verifiedProp!.evidenceRefs.length).toBeGreaterThanOrEqual(1);
-    expect(portfolioPayload.visualStage.uiFrames[0]?.webVitals).toEqual({
+    expect(repoAPayload.visualStage.uiFrames[0]?.webVitals).toEqual({
       lcpMs: 840,
       inpMs: 42,
       cls: 0.01,
@@ -96,18 +96,18 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
 
   it("downgrades verified SafetyProperty lacking real Evidenced EvidenceItem.id to Can't tell and enforces server registration gate", async () => {
     const cases = await createBuiltinCases();
-    const portfolio = cases.find((c) => c.id === 'portfolio-send-message')!;
-    const evidencedStep = portfolio.stepModel.steps.find(
+    const repoA = cases.find((c) => c.id === 'repo-a-send-message')!;
+    const evidencedStep = repoA.stepModel.steps.find(
       (s) => s.certainty === 'Evidenced' && s.evidence.length > 0,
     )!;
     const realEvId = evidencedStep.evidence[0]!.id;
-    const otherStep = portfolio.stepModel.steps.find(
+    const otherStep = repoA.stepModel.steps.find(
       (s) => s.stepNumber !== evidencedStep.stepNumber,
     )!;
 
     const stage = buildVisualStageForCase({
-      codeMap: portfolio.codeMap,
-      stepModel: portfolio.stepModel,
+      codeMap: repoA.codeMap,
+      stepModel: repoA.stepModel,
       safetyProperties: [
         {
           id: 'sp-empty-refs',
@@ -155,10 +155,10 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
     const srv = await bootServer();
     for (const badProp of stage.safetyProperties) {
       const invalidCase: WorkbenchCase = {
-        ...portfolio,
+        ...repoA,
         id: `forged-${badProp.id}`,
         visualStage: {
-          ...portfolio.visualStage,
+          ...repoA.visualStage,
           safetyProperties: [{ ...badProp, status: 'verified' }],
         },
       };
@@ -185,7 +185,7 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
     const srv = await bootServer();
     const base = srv.url();
 
-    const res = await fetch(`${base}/api/cases/better-eng-memory-route/pr`);
+    const res = await fetch(`${base}/api/cases/repo-b-memory-route/pr`);
     expect(res.status).toBe(200);
     const payload = (await res.json()) as PrReviewResponse;
     const pr = payload.prReview;
@@ -218,12 +218,12 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
 
     // Verify buildPrReviewModel strictly forces origin: 'unknown' whenever provenanceRef is missing/whitespace
     const cases = await createBuiltinCases();
-    const betterEng = cases.find((c) => c.id === 'better-eng-memory-route')!;
+    const repoB = cases.find((c) => c.id === 'repo-b-memory-route')!;
     const forcedUnknownPr = buildPrReviewModel({
-      headCommitSha: betterEng.commitSha,
-      codeMap: betterEng.codeMap,
-      stepModel: betterEng.stepModel,
-      historyLedger: betterEng.historyLedger,
+      headCommitSha: repoB.commitSha,
+      codeMap: repoB.codeMap,
+      stepModel: repoB.stepModel,
+      historyLedger: repoB.historyLedger,
       provenanceEntries: [
         {
           id: 'dec-null',
@@ -258,8 +258,8 @@ describe('P4 synchronized Visual Stage & PR Review backend', () => {
     const base = srv.url();
 
     for (const endpoint of [
-      '/api/cases/portfolio-send-message/stage',
-      '/api/cases/portfolio-send-message/pr',
+      '/api/cases/repo-a-send-message/stage',
+      '/api/cases/repo-a-send-message/pr',
     ] as const) {
       const mutRes = await fetch(`${base}${endpoint}`, { method: 'POST' });
       expect(mutRes.status).toBe(405);

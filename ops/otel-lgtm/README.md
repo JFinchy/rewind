@@ -17,13 +17,13 @@ Exposed loopback-only ports:
 
 ## Avoiding Port 3000 Collisions
 
-Because Next.js (`portfolio`) and Express (`better-eng`) commonly default to port `3000`, avoid collisions using either option:
+Because Next.js (`repo-a`) and Express (`repo-b`) commonly default to port `3000`, avoid collisions using either option:
 
 1. Move Grafana to another loopback port:
    ```bash
    REWIND_GRAFANA_PORT=3005 docker compose -f ops/otel-lgtm/docker-compose.yml up -d
    ```
-2. Or keep Grafana on `3000` and run the target app on a non-colliding port (e.g., `PORT=3001` for `portfolio` or `PORT=3010` for `better-eng`).
+2. Or keep Grafana on `3000` and run the target app on a non-colliding port (e.g., `PORT=3001` for `repo-a` or `PORT=3010` for `repo-b`).
 
 ## Smoke Check
 

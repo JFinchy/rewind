@@ -1,5 +1,5 @@
 /**
- * Merge into `<path-to-better-eng>/server/logger.ts`.
+ * Merge into `<path-to-repo-b>/server/logger.ts`.
  *
  * Adds W3C `traceparent` parsing alongside `parseCloudTrace()`, attaches the
  * active OTel `traceId` / `spanId` from `@opentelemetry/api` `trace.getActiveSpan()`,

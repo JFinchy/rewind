@@ -10,11 +10,11 @@ import {
 import { createTypeScriptAdapter } from '@rewind/adapter-typescript';
 import { buildCodeMap } from '../builder.js';
 
-const PORTFOLIO_PATH = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
-const PORTFOLIO_REF = '03954ff';
+const REPO_A_PATH = process.env['REWIND_REPO_A'] ?? '';
+const REPO_A_REF = '03954ff';
 
-const BETTER_ENG_PATH = process.env['REWIND_BETTER_ENG_REPO'] ?? '';
-const BETTER_ENG_REF = 'effb09f';
+const REPO_B_PATH = process.env['REWIND_REPO_B'] ?? '';
+const REPO_B_REF = 'effb09f';
 
 function runGit(repoPath: string, args: readonly string[]): string {
   return execFileSync('git', ['-C', repoPath, ...args], {
@@ -235,22 +235,22 @@ export function App({ dynamicCmd }: { dynamicCmd: string }) {
     }
   });
 
-  it('produces byte-identical CodeMap on portfolio @ 03954ff', async () => {
-    if (!fs.existsSync(PORTFOLIO_PATH)) {
+  it('produces byte-identical CodeMap on repo-a @ 03954ff', async () => {
+    if (!fs.existsSync(REPO_A_PATH)) {
       return;
     }
 
     const adapter = createTypeScriptAdapter();
     const first = await buildCodeMap({
-      repoPath: PORTFOLIO_PATH,
-      ref: PORTFOLIO_REF,
-      appId: 'portfolio',
+      repoPath: REPO_A_PATH,
+      ref: REPO_A_REF,
+      appId: 'repo-a',
       adapters: [adapter],
     });
     const second = await buildCodeMap({
-      repoPath: PORTFOLIO_PATH,
-      ref: PORTFOLIO_REF,
-      appId: 'portfolio',
+      repoPath: REPO_A_PATH,
+      ref: REPO_A_REF,
+      appId: 'repo-a',
       adapters: [adapter],
     });
 
@@ -285,22 +285,22 @@ export function App({ dynamicCmd }: { dynamicCmd: string }) {
     expect(logCalls.length).toBeGreaterThan(0);
   });
 
-  it('produces byte-identical CodeMap on better-eng @ effb09f', async () => {
-    if (!fs.existsSync(BETTER_ENG_PATH)) {
+  it('produces byte-identical CodeMap on repo-b @ effb09f', async () => {
+    if (!fs.existsSync(REPO_B_PATH)) {
       return;
     }
 
     const adapter = createTypeScriptAdapter();
     const first = await buildCodeMap({
-      repoPath: BETTER_ENG_PATH,
-      ref: BETTER_ENG_REF,
-      appId: 'better-eng',
+      repoPath: REPO_B_PATH,
+      ref: REPO_B_REF,
+      appId: 'repo-b',
       adapters: [adapter],
     });
     const second = await buildCodeMap({
-      repoPath: BETTER_ENG_PATH,
-      ref: BETTER_ENG_REF,
-      appId: 'better-eng',
+      repoPath: REPO_B_PATH,
+      ref: REPO_B_REF,
+      appId: 'repo-b',
       adapters: [adapter],
     });
 

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createGoAdapter } from '@rewind/adapter-go';
 import {
-  discoverPortfolioPlaywrightAssets,
+  discoverPlaywrightAssets,
   linkPlaywrightFramesToSteps,
   type LinkedUiFramesResult,
   type PlaywrightCaptureManifest,
@@ -67,11 +67,11 @@ function makeSvgWireframeUri(title: string, badge: string, accent: string): stri
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
-const PORTFOLIO_COMMIT_SHA = '4c8a91e2f03d7b6c5a1e8f9204d1b3c7e5a90211';
-const BETTER_ENG_COMMIT_SHA = '9f3e12a7b4c801d5e6f2a3b4c5d6e7f8091a2b3c';
+const SHOWCASE_COMMIT_SHA = '0dec0de0dec0de0dec0de0dec0de0dec0de0de00';
+const REPO_B_COMMIT_SHA = '9f3e12a7b4c801d5e6f2a3b4c5d6e7f8091a2b3c';
 
-const PORTFOLIO_TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
-const BETTER_ENG_TRACE_ID = '7a1c8e2049f54b3182d063e4a91c5b28';
+const SHOWCASE_TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+const REPO_B_TRACE_ID = '7a1c8e2049f54b3182d063e4a91c5b28';
 
 function assertValidCaseArtifacts(
   codeMap: CodeMap,
@@ -125,8 +125,8 @@ function findNodeIdsByKind(
     .map((node) => node.id);
 }
 
-function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
-  const appDir = path.join(tmpRoot, 'portfolio');
+function buildRepoACase(tmpRoot: string): Promise<WorkbenchCase> {
+  const appDir = path.join(tmpRoot, 'repo-a');
   const actionFileRel = 'src/app/actions/sendMessage.ts';
   const actionFileAbs = path.join(appDir, actionFileRel);
   fs.mkdirSync(path.dirname(actionFileAbs), { recursive: true });
@@ -153,8 +153,8 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       '  const validation = ContactSchema.safeParse(input);',
       '  if (validation.success) {',
       '    await resend.emails.send({',
-      "      from: 'portfolio-contact@resend.dev',",
-      "      subject: 'Portfolio Contact Inquiry',",
+      "      from: 'repo-a-contact@resend.dev',",
+      "      subject: 'Sample Contact Inquiry',",
       '      text: input.message,',
       '    });',
       "    console.log('Email sent successfully');",
@@ -171,21 +171,21 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
 
   return buildCodeMapFromDirectory({
     rootDir: appDir,
-    commitSha: PORTFOLIO_COMMIT_SHA,
-    appId: 'portfolio',
+    commitSha: SHOWCASE_COMMIT_SHA,
+    appId: 'repo-a',
     adapters: [createTypeScriptAdapter()],
   }).then(({ map: codeMap }) => {
     const entryPoint = codeMap.entryPoints.find(
       (ep) => ep.symbol === 'sendMessage',
     );
     if (entryPoint === undefined) {
-      throw new Error('Portfolio fixture failed to extract sendMessage entryPoint');
+      throw new Error('Showcase fixture failed to extract sendMessage entryPoint');
     }
 
     const masker = createSessionMasker();
     const rawTrace: RawTraceInput = {
-      traceId: PORTFOLIO_TRACE_ID,
-      commitSha: PORTFOLIO_COMMIT_SHA,
+      traceId: SHOWCASE_TRACE_ID,
+      commitSha: SHOWCASE_COMMIT_SHA,
       payloadMeta: {
         revealed: false,
         readOnly: true,
@@ -193,14 +193,14 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       },
       spans: [
         {
-          spanId: 'span-portfolio-entry',
-          traceId: PORTFOLIO_TRACE_ID,
+          spanId: 'span-repo-a-entry',
+          traceId: SHOWCASE_TRACE_ID,
           name: 'action.entry',
           startTimeUnixNano: '1700000000000000000',
           endTimeUnixNano: '1700000000128000000',
           statusCode: 'ok',
           attributes: {
-            'service.name': 'portfolio-web',
+            'service.name': 'repo-a-web',
             'action.name': 'sendMessage',
             'code.function': 'sendMessage',
             'validation.ok': 'true',
@@ -210,15 +210,15 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           },
         },
         {
-          spanId: 'span-portfolio-validation',
-          parentSpanId: 'span-portfolio-entry',
-          traceId: PORTFOLIO_TRACE_ID,
+          spanId: 'span-repo-a-validation',
+          parentSpanId: 'span-repo-a-entry',
+          traceId: SHOWCASE_TRACE_ID,
           name: 'validation',
           startTimeUnixNano: '1700000000002000000',
           endTimeUnixNano: '1700000000007000000',
           statusCode: 'ok',
           attributes: {
-            'service.name': 'portfolio-web',
+            'service.name': 'repo-a-web',
             'code.function': 'ContactSchema.safeParse',
             'validation.ok': 'true',
             email: 'alice@example.com',
@@ -227,15 +227,15 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           },
         },
         {
-          spanId: 'span-portfolio-egress',
-          parentSpanId: 'span-portfolio-entry',
-          traceId: PORTFOLIO_TRACE_ID,
+          spanId: 'span-repo-a-egress',
+          parentSpanId: 'span-repo-a-entry',
+          traceId: SHOWCASE_TRACE_ID,
           name: 'email.egress',
           startTimeUnixNano: '1700000000010000000',
           endTimeUnixNano: '1700000000122000000',
           statusCode: 'ok',
           attributes: {
-            'service.name': 'portfolio-web',
+            'service.name': 'repo-a-web',
             'egress.provider': 'emails.send',
             'email.sent': 'true',
             email: 'alice@example.com',
@@ -246,14 +246,14 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       ],
       logs: [
         {
-          logId: 'log-portfolio-sent',
-          traceId: PORTFOLIO_TRACE_ID,
-          spanId: 'span-portfolio-egress',
+          logId: 'log-repo-a-sent',
+          traceId: SHOWCASE_TRACE_ID,
+          spanId: 'span-repo-a-egress',
           timestampUnixNano: '1700000000124000000',
           severity: 'info',
           body: 'Email sent successfully',
           attributes: {
-            'service.name': 'portfolio-web',
+            'service.name': 'repo-a-web',
             'log.prefix': 'Email sent successfully',
           },
         },
@@ -276,7 +276,7 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
 
     const historyEntries: HistoryCommitEntry[] = [
       {
-        commitSha: PORTFOLIO_COMMIT_SHA,
+        commitSha: SHOWCASE_COMMIT_SHA,
         parentSha: '3b7e80d1e92c6a5b4f0d7e8193c0a2b6d4e80100',
         isMergeCommit: false,
         tier: 'changed_path',
@@ -341,9 +341,9 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
 
     const historyLedger: HistoryLedger = {
       schemaVersion: SCHEMA_VERSION,
-      appId: 'portfolio',
+      appId: 'repo-a',
       entryPointId: entryPoint.id,
-      headCommitSha: PORTFOLIO_COMMIT_SHA,
+      headCommitSha: SHOWCASE_COMMIT_SHA,
       baseCommitSha: null,
       entries: historyEntries,
       tierCounts: buildTierCounts(historyEntries),
@@ -353,7 +353,7 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       codeMap,
       stepModel,
       historyLedger,
-      'portfolio-send-message',
+      'repo-a-send-message',
     );
 
     const hops: WorkbenchTraceHop[] = [
@@ -420,17 +420,17 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       },
     ];
 
-    const portfolioManifest: PlaywrightCaptureManifest = {
-      appId: 'portfolio',
-      commitSha: PORTFOLIO_COMMIT_SHA,
+    const repoAManifest: PlaywrightCaptureManifest = {
+      appId: 'repo-a',
+      commitSha: SHOWCASE_COMMIT_SHA,
       specFiles: ['tests/contact.spec.ts'],
       artifacts: [
         {
-          frameId: 'pw-portfolio-form-focus',
+          frameId: 'pw-repo-a-form-focus',
           timestampOffsetMs: 0,
           label: 'Contact form focused',
           screenshotRef: makeSvgWireframeUri(
-            'Portfolio Contact · Form Focus',
+            'Sample Contact · Form Focus',
             'BEFORE',
             '#60a5fa',
           ),
@@ -439,11 +439,11 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           stepMatchHint: { phase: 'before_action', kind: 'entry' },
         },
         {
-          frameId: 'pw-portfolio-submit-flight',
+          frameId: 'pw-repo-a-submit-flight',
           timestampOffsetMs: 48,
           label: 'Submitting contact inquiry (in-flight)',
           screenshotRef: makeSvgWireframeUri(
-            'Portfolio Contact · Sending via Resend',
+            'Sample Contact · Sending via Resend',
             'IN-FLIGHT',
             '#fbbf24',
           ),
@@ -452,11 +452,11 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           stepMatchHint: { phase: 'in_flight' },
         },
         {
-          frameId: 'pw-portfolio-confirmation',
+          frameId: 'pw-repo-a-confirmation',
           timestampOffsetMs: 128,
           label: 'Confirmation banner rendered',
           screenshotRef: makeSvgWireframeUri(
-            'Portfolio Contact · Confirmation State',
+            'Sample Contact · Confirmation State',
             '200 OK',
             '#34d399',
           ),
@@ -468,7 +468,7 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
     };
 
     const linkedUiFrames = linkPlaywrightFramesToSteps({
-      manifest: portfolioManifest,
+      manifest: repoAManifest,
       stepModel,
       codeMap,
     });
@@ -485,11 +485,11 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       );
     const resendEvidenceId = resendEgressStep?.evidence[0]?.id;
 
-    const portfolioSafetyProperties: SafetyProperty[] = [
+    const repoASafetyProperties: SafetyProperty[] = [
       ...(resendEgressStep !== undefined && resendEvidenceId !== undefined
         ? [
             {
-              id: 'sp-portfolio-resend-egress',
+              id: 'sp-repo-a-resend-egress',
               statement:
                 'Outbound Resend email egress executes only after ContactSchema.safeParse succeeds.',
               status: 'verified' as const,
@@ -499,7 +499,7 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           ]
         : []),
       {
-        id: 'sp-portfolio-invalid-guard',
+        id: 'sp-repo-a-invalid-guard',
         statement:
           'Invalid contact payload returns { ok: false } without invoking external email egress.',
         status: 'proposed',
@@ -514,12 +514,12 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       codeMap,
       stepModel,
       linkedUiFrames,
-      safetyProperties: portfolioSafetyProperties,
+      safetyProperties: repoASafetyProperties,
     });
 
     const prReview = buildPrReviewModel({
       baseCommitSha: '3b7e80d1e92c6a5b4f0d7e8193c0a2b6d4e80100',
-      headCommitSha: PORTFOLIO_COMMIT_SHA,
+      headCommitSha: SHOWCASE_COMMIT_SHA,
       prNumber: 42,
       title: 'feat(contact): guard resend egress with ContactSchema.safeParse',
       codeMap,
@@ -528,12 +528,12 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       collapsedNoiseFiles: ['src/app/page.tsx', 'tests/contact.spec.ts'],
       provenanceEntries: [
         {
-          id: 'dec-portfolio-pr42-guard',
+          id: 'dec-repo-a-pr42-guard',
           title: 'Add ContactSchema.safeParse before Resend egress',
           summary:
             'Prevent empty or malformed contact payloads from triggering outbound Resend API calls.',
           origin: 'human_prompt',
-          provenanceRef: 'PR #42 · commit 4c8a91e',
+          provenanceRef: 'PR #42 · commit 0dec0de',
           relatedStepNumbers: [
             resendEgressStep?.stepNumber ?? 1,
           ],
@@ -543,7 +543,7 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       ],
       ghostDiffEntries: [
         {
-          traceId: PORTFOLIO_TRACE_ID,
+          traceId: SHOWCASE_TRACE_ID,
           status: 'unchanged_path',
           summary: 'Valid contact submission preserves Resend egress & masked log prefix.',
         },
@@ -553,17 +553,17 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           summary: 'Read-only replay of masked payload matches baseline control-flow.',
         },
       ],
-      safetyProperties: portfolioSafetyProperties,
+      safetyProperties: repoASafetyProperties,
     });
 
     return {
-      id: 'portfolio-send-message',
-      title: 'Portfolio — sendMessage Server Action',
-      appId: 'portfolio',
-      commitSha: PORTFOLIO_COMMIT_SHA,
+      id: 'repo-a-send-message',
+      title: 'Repo A — sendMessage Server Action',
+      appId: 'repo-a',
+      commitSha: SHOWCASE_COMMIT_SHA,
       branchLabel: 'main',
       source: 'builtin_sample',
-      traceId: PORTFOLIO_TRACE_ID,
+      traceId: SHOWCASE_TRACE_ID,
       statusLabel: '200 OK · Evidenced',
       totalDurationMs: 128,
       subtitle:
@@ -584,8 +584,8 @@ function buildPortfolioShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
   });
 }
 
-function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
-  const appDir = path.join(tmpRoot, 'better-eng');
+function buildRepoBCase(tmpRoot: string): Promise<WorkbenchCase> {
+  const appDir = path.join(tmpRoot, 'repo-b');
   const routeFileRel = 'src/routes/memory.ts';
   const routeFileAbs = path.join(appDir, routeFileRel);
   fs.mkdirSync(path.dirname(routeFileAbs), { recursive: true });
@@ -643,8 +643,8 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
 
   return buildCodeMapFromDirectory({
     rootDir: appDir,
-    commitSha: BETTER_ENG_COMMIT_SHA,
-    appId: 'better-eng',
+    commitSha: REPO_B_COMMIT_SHA,
+    appId: 'repo-b',
     adapters: [createTypeScriptAdapter()],
   }).then(({ map: codeMap }) => {
     const entryPoint = codeMap.entryPoints.find(
@@ -652,14 +652,14 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
     );
     if (entryPoint === undefined) {
       throw new Error(
-        'Better-Eng fixture failed to extract GET /api/memory entryPoint',
+        'Repo B fixture failed to extract GET /api/memory entryPoint',
       );
     }
 
     const masker = createSessionMasker();
     const rawTrace: RawTraceInput = {
-      traceId: BETTER_ENG_TRACE_ID,
-      commitSha: BETTER_ENG_COMMIT_SHA,
+      traceId: REPO_B_TRACE_ID,
+      commitSha: REPO_B_COMMIT_SHA,
       payloadMeta: {
         revealed: false,
         readOnly: true,
@@ -668,80 +668,80 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       spans: [
         {
           spanId: 'span-be-entry',
-          traceId: BETTER_ENG_TRACE_ID,
+          traceId: REPO_B_TRACE_ID,
           name: 'http.entry',
           startTimeUnixNano: '1700000100000000000',
           endTimeUnixNano: '1700000100042000000',
           statusCode: 'ok',
           attributes: {
-            'service.name': 'better-eng-api',
+            'service.name': 'repo-b-api',
             'http.method': 'GET',
             'http.route': '/api/memory',
             'flag.key': 'localModeOnly',
             'flag.value': 'true',
             'session.state': 'anon-init',
-            'actor.email': 'engineer@better-eng.local',
+            'actor.email': 'engineer@repo-b.local',
           },
         },
         {
           spanId: 'span-be-sqlite',
           parentSpanId: 'span-be-entry',
-          traceId: BETTER_ENG_TRACE_ID,
+          traceId: REPO_B_TRACE_ID,
           name: 'sqlite.query',
           startTimeUnixNano: '1700000100006000000',
           endTimeUnixNano: '1700000100022000000',
           statusCode: 'ok',
           attributes: {
-            'service.name': 'better-eng-api',
+            'service.name': 'repo-b-api',
             'db.system': 'sqlite',
             'db.operation':
               'SELECT id, scope, summary FROM memories WHERE scope = ?',
             'session.state': 'anon-init',
-            'actor.email': 'engineer@better-eng.local',
+            'actor.email': 'engineer@repo-b.local',
           },
         },
         {
           spanId: 'span-be-relevance',
           parentSpanId: 'span-be-entry',
-          traceId: BETTER_ENG_TRACE_ID,
+          traceId: REPO_B_TRACE_ID,
           name: 'relevance.rank',
           startTimeUnixNano: '1700000100023000000',
           endTimeUnixNano: '1700000100026000000',
           statusCode: 'ok',
           attributes: {
-            'service.name': 'better-eng-api',
+            'service.name': 'repo-b-api',
             'code.function': 'computeRelevance',
             'session.state': 'anon-init',
-            'actor.email': 'engineer@better-eng.local',
+            'actor.email': 'engineer@repo-b.local',
           },
         },
         {
           spanId: 'span-be-response',
           parentSpanId: 'span-be-entry',
-          traceId: BETTER_ENG_TRACE_ID,
+          traceId: REPO_B_TRACE_ID,
           name: 'memory.response',
           startTimeUnixNano: '1700000100028000000',
           endTimeUnixNano: '1700000100040000000',
           statusCode: 'ok',
           attributes: {
-            'service.name': 'better-eng-api',
+            'service.name': 'repo-b-api',
             'http.status_code': '200',
             'auth.local_mode': 'true',
             'session.state': 'local-verified',
-            'actor.email': 'engineer@better-eng.local',
+            'actor.email': 'engineer@repo-b.local',
           },
         },
       ],
       logs: [
         {
           logId: 'log-be-complete',
-          traceId: BETTER_ENG_TRACE_ID,
+          traceId: REPO_B_TRACE_ID,
           spanId: 'span-be-response',
           timestampUnixNano: '1700000100038000000',
           severity: 'info',
           body: 'memory.query.complete',
           attributes: {
-            'service.name': 'better-eng-api',
+            'service.name': 'repo-b-api',
             'log.prefix': 'memory.query.complete',
             'flag.key': 'localModeOnly',
             'flag.value': 'true',
@@ -769,11 +769,11 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
 
     const historyEntries: HistoryCommitEntry[] = [
       {
-        commitSha: BETTER_ENG_COMMIT_SHA,
+        commitSha: REPO_B_COMMIT_SHA,
         parentSha: '8e2d01f6a3b790c4d5e1f2a3b4c5d6e7f8091a20',
         isMergeCommit: true,
         tier: 'changed_path',
-        title: 'Merge pull request #11 from better-eng/feat/local-mode-flag',
+        title: 'Merge pull request #11 from repo-b/feat/local-mode-flag',
         authorDateIso: '2026-12-12T16:40:00Z',
         prNumber: 11,
         prWhy:
@@ -804,7 +804,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
         parentSha: '6c0b89d4e1f578a2b3c9d0e1f2a3b4c5d6e7f800',
         isMergeCommit: true,
         tier: 'edited_logic',
-        title: 'Merge pull request #10 from better-eng/fix/memory-log-prefix',
+        title: 'Merge pull request #10 from repo-b/fix/memory-log-prefix',
         authorDateIso: '2026-12-09T19:05:00Z',
         prNumber: 10,
         prWhy:
@@ -835,7 +835,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
         parentSha: '4a8967b2c9d3568091a7b8c9d0e1f2a3b4c5d6e0',
         isMergeCommit: true,
         tier: 'changed_path',
-        title: 'Merge pull request #9 from better-eng/feat/sqlite-memory-store',
+        title: 'Merge pull request #9 from repo-b/feat/sqlite-memory-store',
         authorDateIso: '2026-12-04T15:20:00Z',
         prNumber: 9,
         prWhy:
@@ -865,9 +865,9 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
 
     const historyLedger: HistoryLedger = {
       schemaVersion: SCHEMA_VERSION,
-      appId: 'better-eng',
+      appId: 'repo-b',
       entryPointId: entryPoint.id,
-      headCommitSha: BETTER_ENG_COMMIT_SHA,
+      headCommitSha: REPO_B_COMMIT_SHA,
       baseCommitSha: null,
       entries: historyEntries,
       tierCounts: buildTierCounts(historyEntries),
@@ -877,7 +877,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       codeMap,
       stepModel,
       historyLedger,
-      'better-eng-memory-route',
+      'repo-b-memory-route',
     );
 
     const hops: WorkbenchTraceHop[] = [
@@ -959,9 +959,9 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       },
     ];
 
-    const betterEngManifest: PlaywrightCaptureManifest = {
-      appId: 'better-eng',
-      commitSha: BETTER_ENG_COMMIT_SHA,
+    const repoBManifest: PlaywrightCaptureManifest = {
+      appId: 'repo-b',
+      commitSha: REPO_B_COMMIT_SHA,
       specFiles: ['tests/memory-route.spec.ts'],
       artifacts: [
         {
@@ -969,7 +969,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           timestampOffsetMs: 0,
           label: 'Memory route requested',
           screenshotRef: makeSvgWireframeUri(
-            'Better-Eng · GET /api/memory',
+            'Repo B · GET /api/memory',
             'LOCAL MODE',
             '#60a5fa',
           ),
@@ -982,7 +982,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           timestampOffsetMs: 42,
           label: 'Local SQLite memory list rendered',
           screenshotRef: makeSvgWireframeUri(
-            'Better-Eng · Ranked Memories',
+            'Repo B · Ranked Memories',
             '200 OK',
             '#34d399',
           ),
@@ -994,7 +994,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
     };
 
     const linkedUiFrames = linkPlaywrightFramesToSteps({
-      manifest: betterEngManifest,
+      manifest: repoBManifest,
       stepModel,
       codeMap,
     });
@@ -1018,7 +1018,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           step.symbol.includes('computeRelevance'),
       ) ?? stepModel.steps.find((step) => step.certainty === "Can't tell");
 
-    const betterEngSafetyProperties: SafetyProperty[] = [
+    const repoBSafetyProperties: SafetyProperty[] = [
       ...(sqliteEvidencedStep !== undefined && sqliteEvidenceId !== undefined
         ? [
             {
@@ -1045,14 +1045,14 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       codeMap,
       stepModel,
       linkedUiFrames,
-      safetyProperties: betterEngSafetyProperties,
+      safetyProperties: repoBSafetyProperties,
     });
 
     const prReview = buildPrReviewModel({
       baseCommitSha: '8e2d01f6a3b790c4d5e1f2a3b4c5d6e7f8091a20',
-      headCommitSha: BETTER_ENG_COMMIT_SHA,
+      headCommitSha: REPO_B_COMMIT_SHA,
       prNumber: 11,
-      title: 'Merge pull request #11 from better-eng/feat/local-mode-flag',
+      title: 'Merge pull request #11 from repo-b/feat/local-mode-flag',
       codeMap,
       stepModel,
       historyLedger,
@@ -1094,7 +1094,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       ],
       ghostDiffEntries: [
         {
-          traceId: BETTER_ENG_TRACE_ID,
+          traceId: REPO_B_TRACE_ID,
           status: 'unchanged_path',
           summary: 'Local mode SQLite query path matches baseline trace.',
           ignoredVolatileFields: ['timestamp', 'requestId', 'traceId', 'uuid'],
@@ -1112,17 +1112,17 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
           ignoredVolatileFields: ['timestamp', 'requestId', 'traceId', 'uuid'],
         },
       ],
-      safetyProperties: betterEngSafetyProperties,
+      safetyProperties: repoBSafetyProperties,
     });
 
-    const betterEngCase: WorkbenchCase = {
-      id: 'better-eng-memory-route',
-      title: 'Better-Eng — GET /api/memory Route',
-      appId: 'better-eng',
-      commitSha: BETTER_ENG_COMMIT_SHA,
+    const repoBCase: WorkbenchCase = {
+      id: 'repo-b-memory-route',
+      title: 'Repo B — GET /api/memory Route',
+      appId: 'repo-b',
+      commitSha: REPO_B_COMMIT_SHA,
       branchLabel: 'main',
       source: 'builtin_sample',
-      traceId: BETTER_ENG_TRACE_ID,
+      traceId: REPO_B_TRACE_ID,
       statusLabel: "200 OK · Partial Can't tell",
       totalDurationMs: 42,
       subtitle:
@@ -1149,7 +1149,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       ],
     };
 
-    registerSandboxConfig(betterEngCase, {
+    registerSandboxConfig(repoBCase, {
       baseTrace: rawTrace,
       flagArmTelemetry: {
         localModeOnly: {
@@ -1164,7 +1164,7 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
       },
     });
 
-    return betterEngCase;
+    return repoBCase;
   });
 }
 
@@ -1175,9 +1175,9 @@ function buildBetterEngShowcaseCase(tmpRoot: string): Promise<WorkbenchCase> {
 export async function createBuiltinCases(): Promise<WorkbenchCase[]> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-showcase-'));
   try {
-    const portfolio = await buildPortfolioShowcaseCase(tmpDir);
-    const betterEng = await buildBetterEngShowcaseCase(tmpDir);
-    return [portfolio, betterEng];
+    const repoA = await buildRepoACase(tmpDir);
+    const repoB = await buildRepoBCase(tmpDir);
+    return [repoA, repoB];
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -1315,9 +1315,9 @@ export async function buildCaseFromGitRepo(
   ];
 
   let linkedUiFrames: LinkedUiFramesResult | undefined;
-  if (options.appId === 'portfolio') {
+  if (options.appId === 'repo-a') {
     try {
-      const pwManifest = discoverPortfolioPlaywrightAssets(
+      const pwManifest = discoverPlaywrightAssets(
         options.repoPath,
         ref,
       );

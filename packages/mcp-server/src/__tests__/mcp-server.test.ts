@@ -21,8 +21,8 @@ import {
 
 const VALID_TOKEN = 'rewind-mcp-test-token-123456';
 const WRONG_TOKEN = 'wrong-mcp-test-token-999999';
-const PORTFOLIO_REPO = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
-const PORTFOLIO_REF = '03954ff';
+const REPO_A = process.env['REWIND_REPO_A'] ?? '';
+const REPO_A_REF = '03954ff';
 
 function parseToolText<T>(response: JsonRpcResponse | null): T {
   expect(response).not.toBeNull();
@@ -106,7 +106,7 @@ describe('packages/mcp-server', () => {
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/call',
-        params: { name: 'lookup', arguments: { query: 'portfolio' } },
+        params: { name: 'lookup', arguments: { query: 'repo-a' } },
       }),
     });
     expect(missingAuthRes.status).toBe(401);
@@ -122,7 +122,7 @@ describe('packages/mcp-server', () => {
         jsonrpc: '2.0',
         id: 2,
         method: 'tools/call',
-        params: { name: 'lookup', arguments: { query: 'portfolio' } },
+        params: { name: 'lookup', arguments: { query: 'repo-a' } },
       }),
     });
     expect(wrongAuthRes.status).toBe(401);
@@ -252,23 +252,23 @@ describe('packages/mcp-server', () => {
       });
       const lookupResult = parseToolText<LookupResult>(lookupRpc);
       expect(lookupResult.total).toBe(1);
-      expect(lookupResult.matches[0]?.caseId).toBe('better-eng-memory-route');
+      expect(lookupResult.matches[0]?.caseId).toBe('repo-b-memory-route');
       expect(lookupResult.matches[0]?.entryPoints.length).toBeGreaterThanOrEqual(
         1,
       );
 
       // 2. normal step_through
       const stepNormalRpc = await callToolHttp(2, 'step_through', {
-        caseId: 'better-eng-memory-route',
+        caseId: 'repo-b-memory-route',
       });
       const stepNormal = parseToolText<StepThroughResult>(stepNormalRpc);
       expect(stepNormal.mode).toBe('masked_case');
-      expect(stepNormal.caseId).toBe('better-eng-memory-route');
+      expect(stepNormal.caseId).toBe('repo-b-memory-route');
       expect(stepNormal.stepModel.steps.length).toBeGreaterThan(0);
 
       // 3. sandboxFlagOverrides: { localModeOnly: false }
       const stepSandboxRpc = await callToolHttp(3, 'step_through', {
-        caseId: 'better-eng-memory-route',
+        caseId: 'repo-b-memory-route',
         sandboxFlagOverrides: { localModeOnly: false },
       });
       const stepSandbox = parseToolText<StepThroughResult>(stepSandboxRpc);
@@ -290,7 +290,7 @@ describe('packages/mcp-server', () => {
 
       // 4. history_digest from loaded case
       const digestCaseRpc = await callToolHttp(4, 'history_digest', {
-        caseId: 'better-eng-memory-route',
+        caseId: 'repo-b-memory-route',
       });
       const digestCase = parseToolText<HistoryDigestResult>(digestCaseRpc);
       expect(digestCase.entries).toHaveLength(6);
@@ -299,7 +299,7 @@ describe('packages/mcp-server', () => {
           digestCase.tierCounts.editedLogic +
           digestCase.tierCounts.outsidePath,
       ).toBe(6);
-      expect(digestCase.summaryText).toContain('better-eng');
+      expect(digestCase.summaryText).toContain('repo-b');
 
       // 5. Verify in-memory & JSONL audit records
       const records = srv.getAuditRecords();
@@ -324,8 +324,8 @@ describe('packages/mcp-server', () => {
     }
   });
 
-  it.skipIf(!fs.existsSync(PORTFOLIO_REPO))(
-    'computes read-only history_digest on portfolio @ 03954ff',
+  it.skipIf(!fs.existsSync(REPO_A))(
+    'computes read-only history_digest on repo-a @ 03954ff',
     async () => {
       const srv = createMcpServer({ authToken: VALID_TOKEN });
       activeServers.push(srv);
@@ -338,9 +338,9 @@ describe('packages/mcp-server', () => {
           params: {
             name: 'history_digest',
             arguments: {
-              repoPath: PORTFOLIO_REPO,
-              ref: PORTFOLIO_REF,
-              appId: 'portfolio',
+              repoPath: REPO_A,
+              ref: REPO_A_REF,
+              appId: 'repo-a',
               entryPointId: 'sendMessage',
               maxCommits: 6,
             },
@@ -360,7 +360,7 @@ describe('packages/mcp-server', () => {
 
       const records = srv.getAuditRecords();
       expect(records[0]?.decision).toBe('allowed');
-      expect(records[0]?.targetIdsOnly['repoPath']).toBe(PORTFOLIO_REPO);
+      expect(records[0]?.targetIdsOnly['repoPath']).toBe(REPO_A);
     },
     60_000,
   );
@@ -412,7 +412,7 @@ describe('packages/mcp-server', () => {
     const second = parseToolText<LookupResult>(
       JSON.parse(lines[1]!) as JsonRpcResponse,
     );
-    expect(second.matches[0]?.caseId).toBe('portfolio-send-message');
+    expect(second.matches[0]?.caseId).toBe('repo-a-send-message');
   });
 
   it('rejects -prefixed git refs in history_digest, enforces allowedRepoRoots, bounds limit/maxCommits, returns clean 413, and keeps stdio alive on errors', async () => {
@@ -422,7 +422,7 @@ describe('packages/mcp-server', () => {
     try {
       const srv = createMcpServer({
         authToken: VALID_TOKEN,
-        allowedRepoRoots: [fs.existsSync(PORTFOLIO_REPO) ? PORTFOLIO_REPO : tmpDir],
+        allowedRepoRoots: [fs.existsSync(REPO_A) ? REPO_A : tmpDir],
       });
       activeServers.push(srv);
       const httpInfo = await srv.startHttpServer({ host: '127.0.0.1', port: 0 });
@@ -436,7 +436,7 @@ describe('packages/mcp-server', () => {
           params: {
             name: 'history_digest',
             arguments: {
-              repoPath: fs.existsSync(PORTFOLIO_REPO) ? PORTFOLIO_REPO : tmpDir,
+              repoPath: fs.existsSync(REPO_A) ? REPO_A : tmpDir,
               entryPointId: 'sendMessage',
               ref: `--output=${pwnOut}`,
             },
@@ -485,7 +485,7 @@ describe('packages/mcp-server', () => {
           params: {
             name: 'history_digest',
             arguments: {
-              repoPath: fs.existsSync(PORTFOLIO_REPO) ? PORTFOLIO_REPO : tmpDir,
+              repoPath: fs.existsSync(REPO_A) ? REPO_A : tmpDir,
               maxCommits: 201,
             },
           },
@@ -502,7 +502,7 @@ describe('packages/mcp-server', () => {
           params: {
             name: 'step_through',
             arguments: {
-              caseId: 'better-eng-memory-route',
+              caseId: 'repo-b-memory-route',
               sandboxFlagOverrides: { constructor: false },
             },
           },
@@ -603,7 +603,7 @@ describe('packages/mcp-server', () => {
         params: {
           name: 'history_digest',
           arguments: {
-            caseId: 'better-eng-memory-route',
+            caseId: 'repo-b-memory-route',
             repoPath: '/tmp',
           },
         },
@@ -620,7 +620,7 @@ describe('packages/mcp-server', () => {
         params: {
           name: 'history_digest',
           arguments: {
-            caseId: 'better-eng-memory-route',
+            caseId: 'repo-b-memory-route',
             maxCommits: 201,
           },
         },
@@ -639,7 +639,7 @@ describe('packages/mcp-server', () => {
         params: {
           name: 'history_digest',
           arguments: {
-            caseId: 'better-eng-memory-route',
+            caseId: 'repo-b-memory-route',
             ref: '--output=/tmp/pwn',
           },
         },

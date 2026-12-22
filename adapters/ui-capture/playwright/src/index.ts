@@ -1,5 +1,5 @@
 export {
-  discoverPortfolioPlaywrightAssets,
+  discoverPlaywrightAssets,
   linkPlaywrightFramesToSteps,
   sanitizeScreenshotRef,
 } from './linker.js';

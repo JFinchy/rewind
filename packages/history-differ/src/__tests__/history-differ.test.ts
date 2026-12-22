@@ -17,11 +17,11 @@ import {
   readFirstParentHistory,
 } from '../index.js';
 
-const BETTER_ENG_PATH = process.env['REWIND_BETTER_ENG_REPO'] ?? '';
-const BETTER_ENG_REF = 'effb09f';
+const REPO_B_PATH = process.env['REWIND_REPO_B'] ?? '';
+const REPO_B_REF = 'effb09f';
 
-const PORTFOLIO_PATH = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
-const PORTFOLIO_REF = '03954ff';
+const REPO_A_PATH = process.env['REWIND_REPO_A'] ?? '';
+const REPO_A_REF = '03954ff';
 
 function runGit(repoPath: string, args: readonly string[]): string {
   return execFileSync('git', ['-C', repoPath, ...args], {
@@ -321,16 +321,16 @@ describe('history-differ', () => {
     }
   });
 
-  it('builds valid HistoryLedger on better-eng @ effb09f (merge history)', async () => {
-    if (!fs.existsSync(BETTER_ENG_PATH)) {
+  it('builds valid HistoryLedger on repo-b @ effb09f (merge history)', async () => {
+    if (!fs.existsSync(REPO_B_PATH)) {
       return;
     }
 
     const adapter = createTypeScriptAdapter();
     const headBuilt = await buildCodeMap({
-      repoPath: BETTER_ENG_PATH,
-      ref: BETTER_ENG_REF,
-      appId: 'better-eng',
+      repoPath: REPO_B_PATH,
+      ref: REPO_B_REF,
+      appId: 'repo-b',
       adapters: [adapter],
     });
 
@@ -340,9 +340,9 @@ describe('history-differ', () => {
     expect(routeEntry).toBeDefined();
 
     const ledger = await buildHistoryLedger({
-      repoPath: BETTER_ENG_PATH,
-      ref: BETTER_ENG_REF,
-      appId: 'better-eng',
+      repoPath: REPO_B_PATH,
+      ref: REPO_B_REF,
+      appId: 'repo-b',
       entryPointId: routeEntry!.id,
       adapters: [adapter],
       maxCommits: 6,
@@ -358,16 +358,16 @@ describe('history-differ', () => {
     ).toBe(ledger.entries.length);
   }, 60_000);
 
-  it('builds valid HistoryLedger on portfolio @ 03954ff (linear history)', async () => {
-    if (!fs.existsSync(PORTFOLIO_PATH)) {
+  it('builds valid HistoryLedger on repo-a @ 03954ff (linear history)', async () => {
+    if (!fs.existsSync(REPO_A_PATH)) {
       return;
     }
 
     const adapter = createTypeScriptAdapter();
     const ledger = await buildHistoryLedger({
-      repoPath: PORTFOLIO_PATH,
-      ref: PORTFOLIO_REF,
-      appId: 'portfolio',
+      repoPath: REPO_A_PATH,
+      ref: REPO_A_REF,
+      appId: 'repo-a',
       entryPointId: 'sendMessage',
       adapters: [adapter],
       maxCommits: 6,

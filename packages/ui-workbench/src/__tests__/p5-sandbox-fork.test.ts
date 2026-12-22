@@ -8,7 +8,7 @@ import {
 } from '../index.js';
 
 const FORBIDDEN_RAW_PII = [
-  'engineer@better-eng.local',
+  'engineer@repo-b.local',
   'alice@example.com',
   'Alice Example',
   'baseTrace',
@@ -34,11 +34,11 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     return server;
   }
 
-  it('forks better-eng-memory-route with localModeOnly=false, flips evidence & untakenArms, and exposes zero PII or baseTrace', async () => {
+  it('forks repo-b-memory-route with localModeOnly=false, flips evidence & untakenArms, and exposes zero PII or baseTrace', async () => {
     const srv = await bootServer();
     const base = srv.url();
 
-    const caseRes = await fetch(`${base}/api/cases/better-eng-memory-route`);
+    const caseRes = await fetch(`${base}/api/cases/repo-b-memory-route`);
     expect(caseRes.status).toBe(200);
     const caseRawText = await caseRes.text();
     for (const marker of FORBIDDEN_RAW_PII) {
@@ -55,7 +55,7 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     ]);
 
     const forkRes = await fetch(
-      `${base}/api/cases/better-eng-memory-route/sandbox-fork?flag=localModeOnly&value=false`,
+      `${base}/api/cases/repo-b-memory-route/sandbox-fork?flag=localModeOnly&value=false`,
     );
     expect(forkRes.status).toBe(200);
     const forkRawText = await forkRes.text();
@@ -106,7 +106,7 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     const base = srv.url();
 
     const resetRes = await fetch(
-      `${base}/api/cases/better-eng-memory-route/sandbox-fork`,
+      `${base}/api/cases/repo-b-memory-route/sandbox-fork`,
     );
     expect(resetRes.status).toBe(200);
     const resetJson = (await resetRes.json()) as SandboxForkResponse;
@@ -121,17 +121,17 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     ]);
 
     const unknownFlagRes = await fetch(
-      `${base}/api/cases/better-eng-memory-route/sandbox-fork?flag=unknownFlag&value=false`,
+      `${base}/api/cases/repo-b-memory-route/sandbox-fork?flag=unknownFlag&value=false`,
     );
     expect(unknownFlagRes.status).toBe(400);
 
     const emptyFlagRes = await fetch(
-      `${base}/api/cases/better-eng-memory-route/sandbox-fork?flag=&value=false`,
+      `${base}/api/cases/repo-b-memory-route/sandbox-fork?flag=&value=false`,
     );
     expect(emptyFlagRes.status).toBe(400);
 
     const noConfigRes = await fetch(
-      `${base}/api/cases/portfolio-send-message/sandbox-fork?flag=localModeOnly&value=false`,
+      `${base}/api/cases/repo-a-send-message/sandbox-fork?flag=localModeOnly&value=false`,
     );
     expect(noConfigRes.status).toBe(404);
   });
@@ -141,17 +141,17 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     const base = srv.url();
 
     const revealedRes = await fetch(
-      `${base}/api/cases/better-eng-memory-route/sandbox-fork?flag=localModeOnly&value=false&revealed=true`,
+      `${base}/api/cases/repo-b-memory-route/sandbox-fork?flag=localModeOnly&value=false&revealed=true`,
     );
     expect(revealedRes.status).toBe(403);
 
     const unmaskedRes = await fetch(
-      `${base}/api/cases/better-eng-memory-route/sandbox-fork?flag=localModeOnly&value=false&unmasked=true`,
+      `${base}/api/cases/repo-b-memory-route/sandbox-fork?flag=localModeOnly&value=false&unmasked=true`,
     );
     expect(unmaskedRes.status).toBe(403);
 
     const postRes = await fetch(
-      `${base}/api/cases/better-eng-memory-route/sandbox-fork?flag=localModeOnly&value=false`,
+      `${base}/api/cases/repo-b-memory-route/sandbox-fork?flag=localModeOnly&value=false`,
       { method: 'POST' },
     );
     expect(postRes.status).toBe(405);
@@ -165,7 +165,7 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
       '?unmasked=yes',
     ]) {
       const res = await fetch(
-        `${base}/api/cases/better-eng-memory-route/sandbox-fork${qs}`,
+        `${base}/api/cases/repo-b-memory-route/sandbox-fork${qs}`,
       );
       expect(res.status).toBe(403);
     }
@@ -176,7 +176,7 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     const base = srv.url();
 
     const forkRes = await fetch(
-      `${base}/api/cases/better-eng-memory-route/sandbox-fork?flag=localModeOnly&value=false`,
+      `${base}/api/cases/repo-b-memory-route/sandbox-fork?flag=localModeOnly&value=false`,
     );
     expect(forkRes.status).toBe(200);
     const forkJson = (await forkRes.json()) as SandboxForkResponse;
@@ -191,7 +191,7 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     expect(remoteStep).toBeDefined();
 
     const explainRes = await fetch(
-      `${base}/api/explain?caseId=better-eng-memory-route&stepId=${encodeURIComponent(remoteStep!.stepId)}&nodeId=${encodeURIComponent(remoteStep!.nodeId)}`,
+      `${base}/api/explain?caseId=repo-b-memory-route&stepId=${encodeURIComponent(remoteStep!.stepId)}&nodeId=${encodeURIComponent(remoteStep!.nodeId)}`,
     );
     expect(explainRes.status).toBe(200);
     const explainJson = (await explainRes.json()) as {
@@ -208,7 +208,7 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     expect(explainJson.explanation.traceBytesRead).toBe(0);
 
     // Second server with a custom case sharing the same ID must NOT inherit builtin SandboxCaseConfig
-    const baseCaseRes = await fetch(`${base}/api/cases/better-eng-memory-route`);
+    const baseCaseRes = await fetch(`${base}/api/cases/repo-b-memory-route`);
     const { case: builtinCase } = (await baseCaseRes.json()) as {
       case: WorkbenchCase;
     };
@@ -222,7 +222,7 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     activeServers.push(isolatedServer);
 
     const isolatedFork = await fetch(
-      `${isolatedServer.url()}/api/cases/better-eng-memory-route/sandbox-fork?flag=localModeOnly&value=false`,
+      `${isolatedServer.url()}/api/cases/repo-b-memory-route/sandbox-fork?flag=localModeOnly&value=false`,
     );
     expect(isolatedFork.status).toBe(404);
   });

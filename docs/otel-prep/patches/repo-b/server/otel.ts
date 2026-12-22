@@ -5,7 +5,7 @@ import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 
 /**
- * Opt-in OpenTelemetry bootstrap for the `better-eng` Express + Vite server.
+ * Opt-in OpenTelemetry bootstrap for the `repo-b` Express + Vite server.
  *
  * Load via:
  *   REWIND_OTEL_ENABLED=1 tsx --import ./server/otel.ts server.ts
@@ -22,7 +22,7 @@ function bootstrapServerOtel(): void {
   ).replace(/\/+$/, '');
 
   const sdk = new NodeSDK({
-    serviceName: 'better-eng-server',
+    serviceName: 'repo-b-server',
     traceExporter: new OTLPTraceExporter({
       url: `${baseEndpoint}/v1/traces`,
     }),

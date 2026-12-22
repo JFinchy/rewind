@@ -1,4 +1,4 @@
-const GLOBAL_SDK_KEY = Symbol.for('rewind.portfolio.otelSdk');
+const GLOBAL_SDK_KEY = Symbol.for('rewind.repo-a.otelSdk');
 
 type GlobalWithOtel = typeof globalThis & {
   [GLOBAL_SDK_KEY]?: { start(): void };
@@ -35,7 +35,7 @@ export async function register(): Promise<void> {
   ).replace(/\/+$/, '');
 
   const sdk = new NodeSDK({
-    serviceName: 'portfolio',
+    serviceName: 'repo-a',
     traceExporter: new OTLPTraceExporter({
       url: `${baseEndpoint}/v1/traces`,
     }),

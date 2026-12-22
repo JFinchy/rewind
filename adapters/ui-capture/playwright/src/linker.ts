@@ -361,7 +361,7 @@ function formatArtifactLabel(filePath: string): string {
   return sentence.charAt(0).toUpperCase() + sentence.slice(1);
 }
 
-function inferPortfolioPhase(filePath: string): Phase {
+function inferSpecPhase(filePath: string): Phase {
   const lower = filePath.toLowerCase();
   if (lower.includes('error') || lower.includes('fail')) {
     return 'error';
@@ -384,7 +384,7 @@ function inferPortfolioPhase(filePath: string): Phase {
  * Discovers committed Playwright test specs and screenshot assets from a target
  * repository commit strictly via read-only `git rev-parse` and `git ls-tree`.
  */
-export function discoverPortfolioPlaywrightAssets(
+export function discoverPlaywrightAssets(
   repoPath: string,
   ref: string,
 ): PlaywrightCaptureManifest {
@@ -425,11 +425,11 @@ export function discoverPortfolioPlaywrightAssets(
     screenshotRef: filePath,
     viewport: { width: 1280, height: 800 },
     stepMatchHint: {
-      phase: inferPortfolioPhase(filePath),
+      phase: inferSpecPhase(filePath),
     },
   }));
 
-  const appId = path.basename(path.resolve(repoPath)) || 'portfolio';
+  const appId = path.basename(path.resolve(repoPath)) || 'repo-a';
 
   return {
     appId,

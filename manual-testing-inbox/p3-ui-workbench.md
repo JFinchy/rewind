@@ -21,7 +21,7 @@ Verifies the light-mode Vanilla ES Modules workbench served on `127.0.0.1` acros
    - Press `Space` on a foldable `SERVICE` helper pill (or click `Fold / Expand`) and confirm child steps collapse/expand cleanly.
    - Switch between **Evidence & Data** (inspect Data Timeline HMAC mutation callout), **PR & Diff**, and **AI Explain** (verify `Code-only · 0 trace bytes` provenance).
 4. **History & Living Docs lens:**
-   - Switch cases via the sidebar dropdown to `better-eng` (`GET /api/memory`).
+   - Switch cases via the sidebar dropdown to `repo-b` (`GET /api/memory`).
    - Click `Weekly Digest` (`0 LLM tokens`) and click commit dots across the 3-tier SVG swimlane (`Changed path`, `Edited logic`, `Outside path`); toggle `Show commits outside path`.
 5. **Overlays & Share Link:**
    - Press `⌘K` (or `/`) to open the Command Palette `<dialog>`, filter with typing, and jump with `ArrowDown` + `Enter`.

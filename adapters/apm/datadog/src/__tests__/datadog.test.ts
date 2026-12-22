@@ -264,7 +264,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
                       parent_id: SPAN_HEX_1,
                       resource_name: 'resend.emails.send',
                       operation_name: 'http.client',
-                      service: 'mouthpiece',
+                      service: 'repo-c',
                       start_timestamp: '2024-03-14T14:00:00.200000500+02:00',
                       end_timestamp: '2024-03-14T12:00:00.350000750Z',
                       status: 'error',
@@ -287,7 +287,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
                       parent_id: '0000000000000000',
                       resource_name: 'POST /api/send',
                       operation_name: 'http.server',
-                      service: 'mouthpiece',
+                      service: 'repo-c',
                       start_timestamp: '2024-03-14T12:00:00.100000123Z',
                       end_timestamp: '2024-03-14T12:00:00.400000999Z',
                       status: 'ok',
@@ -347,7 +347,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
                     span_id: SPAN_HEX_2,
                     parent_id: SPAN_HEX_1,
                     resource_name: 'db.query',
-                    service: 'mouthpiece',
+                    service: 'repo-c',
                     start_timestamp: '2024-03-14T12:00:00.200000000Z',
                     end_timestamp: '2024-03-14T12:00:00.250000000Z',
                     status: 'ok',
@@ -362,7 +362,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
                     span_id: SPAN_HEX_1,
                     parent_id: '0',
                     resource_name: 'POST /api/send',
-                    service: 'mouthpiece',
+                    service: 'repo-c',
                     start_timestamp: '2024-03-14T12:00:00.100000000Z',
                     end_timestamp: '2024-03-14T12:00:00.400000000Z',
                     status: 'ok',
@@ -401,7 +401,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
     expect(rootSpan?.endTimeUnixNano).toBe('1710417600400000999');
     expect(rootSpan?.statusCode).toBe('ok');
     expect(getField(rootSpan?.attributes ?? [], 'service.name')?.display).toBe(
-      'mouthpiece',
+      'repo-c',
     );
     expect(getField(rootSpan?.attributes ?? [], 'http.method')?.display).toBe(
       'POST',
@@ -439,7 +439,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
 
     // searchTraces returns sanitized summary preferring root span
     const summaries = await adapter.searchTraces({
-      service: 'mouthpiece',
+      service: 'repo-c',
       limit: 25,
       from: 'now-1h',
       to: 'now',
@@ -447,7 +447,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
     expect(summaries).toEqual([
       {
         traceId: TRACE_HEX_1,
-        service: 'mouthpiece',
+        service: 'repo-c',
         resourceName: 'POST /api/send',
         spanName: 'POST /api/send',
         startTimeUnixNano: '1710417600100000000',
@@ -490,7 +490,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
     await expect(adapter.searchTraces({ limit: 201 })).rejects.toThrow(/limit/);
     await expect(adapter.searchTraces({ limit: 1.5 })).rejects.toThrow(/limit/);
     await expect(
-      adapter.searchTraces({ service: 'mouthpiece OR *' }),
+      adapter.searchTraces({ service: 'repo-c OR *' }),
     ).rejects.toThrow(/service token/);
   });
 
@@ -597,7 +597,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
                   span_id: SPAN_HEX_1,
                   parent_id: '0',
                   resource_name: 'POST /api/send',
-                  service: 'mouthpiece',
+                  service: 'repo-c',
                   start_timestamp: '2024-03-14T12:00:00.100000000Z',
                   end_timestamp: '2024-03-14T12:00:00.400000000Z',
                   status: 'ok',
@@ -615,7 +615,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
                   span_id: SPAN_HEX_3,
                   parent_id: SPAN_HEX_1,
                   resource_name: 'emails.send',
-                  service: 'mouthpiece',
+                  service: 'repo-c',
                   start_timestamp: '2024-03-14T12:00:00.200000000Z',
                   end_timestamp: '2024-03-14T12:00:00.300000000Z',
                   status: 'ok',
@@ -648,7 +648,7 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
     const map: CodeMap = {
       manifest: {
         schemaVersion: SCHEMA_VERSION,
-        appId: 'mouthpiece',
+        appId: 'repo-c',
         commitSha: 'deadbeef1234',
         compilerVersion: 'ts:5.9.3',
         contentHash: 'sha256:dd-test',

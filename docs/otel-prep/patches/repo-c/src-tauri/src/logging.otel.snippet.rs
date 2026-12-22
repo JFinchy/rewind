@@ -1,4 +1,4 @@
-//! Merge into `<path-to-mouthpiece>/src-tauri/src/logging.rs`.
+//! Merge into `<path-to-repo-c>/src-tauri/src/logging.rs`.
 //!
 //! Additive bridge inside `emit()` / `applog!` under `#[cfg(feature = "otel")]`.
 //! Strictly respects `LOG_TRANSCRIPTS` (already enforced by `said()`): keep
@@ -12,7 +12,7 @@ pub fn forward_to_otel(message: &str) {
     if std::env::var("REWIND_OTEL_ENABLED").as_deref() == Ok("1") {
         // `message` has already passed through callers using `logging::said()`, which
         // emits `<N chars>` when `LOG_TRANSCRIPTS` is false (the default).
-        tracing::info!(target: "mouthpiece::applog", applog_message = %message);
+        tracing::info!(target: "repo-c::applog", applog_message = %message);
     }
 
     #[cfg(not(feature = "otel"))]

@@ -12,7 +12,7 @@ let initialized = false;
  * Lazily registers a browser WebTracerProvider when `VITE_REWIND_OTEL_ENABLED === '1'`.
  * Exports spans to `/otel/v1/traces`, proxied in Vite dev (`vite.config.ts`) to `127.0.0.1:4318`.
  */
-export function initMouthpieceWebOtel(): void {
+export function initRepoCWebOtel(): void {
   if (!OTEL_ENABLED || initialized) {
     return;
   }
@@ -20,7 +20,7 @@ export function initMouthpieceWebOtel(): void {
 
   const provider = new WebTracerProvider({
     resource: resourceFromAttributes({
-      'service.name': 'mouthpiece-webview',
+      'service.name': 'repo-c-webview',
     }),
     spanProcessors: [
       new BatchSpanProcessor(
@@ -63,9 +63,9 @@ export async function tracedInvoke<T>(
     return invoke<T>(cmd, args, options);
   }
 
-  initMouthpieceWebOtel();
+  initRepoCWebOtel();
 
-  const tracer = trace.getTracer('mouthpiece.ipc');
+  const tracer = trace.getTracer('repo-c.ipc');
   return tracer.startActiveSpan(
     `tauri.invoke.${cmd}`,
     {

@@ -1,5 +1,5 @@
 /**
- * Merge into `<path-to-mouthpiece>/vite.config.ts`.
+ * Merge into `<path-to-repo-c>/vite.config.ts`.
  *
  * Proxies `/otel/v1/traces` -> `http://127.0.0.1:4318/v1/traces` during local
  * dev (`vite` on :1420 or `dev:mock` on :1430) ONLY when `VITE_REWIND_OTEL_ENABLED === '1'`.

@@ -1,7 +1,7 @@
 import { context, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 
-const tracer = trace.getTracer('better-eng.express');
+const tracer = trace.getTracer('repo-b.express');
 
 /**
  * Mounts the dev-only browser OTLP trace proxy (`POST /otel/v1/traces`).

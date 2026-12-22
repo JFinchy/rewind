@@ -55,14 +55,14 @@ pub fn init_otel() -> Option<OtelGuard> {
         .with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
         .with_resource(Resource::new(vec![KeyValue::new(
             "service.name",
-            "mouthpiece-rust",
+            "repo-c-rust",
         )]))
         .build();
 
     global::set_text_map_propagator(TraceContextPropagator::new());
     global::set_tracer_provider(provider.clone());
 
-    let tracer = provider.tracer("mouthpiece-rust");
+    let tracer = provider.tracer("repo-c-rust");
     let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 

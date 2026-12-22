@@ -98,7 +98,7 @@ describe('ui-workbench server & code-only explain', () => {
               ],
               processes: {
                 p1: {
-                  serviceName: 'portfolio-web',
+                  serviceName: 'repo-a-web',
                   tags: [],
                 },
               },
@@ -445,14 +445,14 @@ describe('ui-workbench server & code-only explain', () => {
     expect(expB.explanation.cacheKey).toBe(`${sharedAstHash}:${customCase.commitSha}`);
   });
 
-  const PORTFOLIO_REPO = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
-  it.skipIf(PORTFOLIO_REPO.length === 0 || !fs.existsSync(PORTFOLIO_REPO))(
-    'builds a real read-only WorkbenchCase from portfolio @ 03954ff via git archive',
+  const REPO_A = process.env['REWIND_REPO_A'] ?? '';
+  it.skipIf(REPO_A.length === 0 || !fs.existsSync(REPO_A))(
+    'builds a real read-only WorkbenchCase from repo-a @ 03954ff via git archive',
     async () => {
       const realCase = await buildCaseFromGitRepo({
-        repoPath: PORTFOLIO_REPO,
+        repoPath: REPO_A,
         ref: '03954ff',
-        appId: 'portfolio',
+        appId: 'repo-a',
         entryPointId: 'sendMessage',
       });
       expect(realCase.source).toBe('real_codemap');

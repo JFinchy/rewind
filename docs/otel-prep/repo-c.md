@@ -1,11 +1,11 @@
-# OTel Prep Guide — `mouthpiece`
+# OTel Prep Guide — `repo-c`
 
 > [!WARNING]
-> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/mouthpiece/` and have NOT been applied to `<path-to-mouthpiece>`.
+> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/repo-c/` and have NOT been applied to `<path-to-repo-c>`.
 
-## 1. Target Repo Facts (`origin/main` `210eef9`, v0.6.8)
-- **Path:** `<path-to-mouthpiece>`
-- **Git Status:** Local `main` (`a3c88d8`, v0.6.1) is **57 commits behind** `origin/main` (`210eef9`, v0.6.8), and the working tree currently has local edits.
+## 1. Target Repo Facts (`origin/main`)
+- **Path:** `<path-to-repo-c>`
+- **Git Status:** Local `main` is **behind** `origin/main`, and the working tree currently has local edits.
 - **Stack:** Tauri v2 (`tauri = "2"`), React `19.1.0` + Vite `7.3.x`, TypeScript `~5.8.3`, Rust edition `2021` (`src-tauri/Cargo.toml`)
 - **IPC Surface:** 137 `#[tauri::command]` / `#[tauri::command(async)]` handlers registered in `src-tauri/src/lib.rs:437` (`tauri::generate_handler![...]`) and ~159 `invoke(...)` calls across `src/`
 - **Logging & Dev Modes:**
@@ -17,7 +17,7 @@
 
 ## 2. Git Pre-Flight & Package Install
 
-Run in `<path-to-mouthpiece>` **before** applying any patch:
+Run in `<path-to-repo-c>` **before** applying any patch:
 
 ```bash
 git status
@@ -43,26 +43,26 @@ bun add -D \
 
 1. **Copy frontend `tracedInvoke` wrapper (`src/lib/tracedInvoke.ts`):**
    ```bash
-   cp docs/otel-prep/patches/mouthpiece/src/lib/tracedInvoke.ts \
-      <path-to-mouthpiece>/src/lib/tracedInvoke.ts
+   cp docs/otel-prep/patches/repo-c/src/lib/tracedInvoke.ts \
+      <path-to-repo-c>/src/lib/tracedInvoke.ts
    ```
    - Guarded by `import.meta.env.VITE_REWIND_OTEL_ENABLED === '1'`.
    - Passes W3C `traceparent` via **Tauri v2 IPC HTTP headers** (`invoke<T>(cmd, args, { headers: { traceparent } })`) — zero changes to Rust command argument structs.
 
 2. **Add Vite dev proxy (`vite.config.ts`):**
-   - Merge the `server.proxy` block from [`patches/mouthpiece/vite.config.otel.snippet.ts`](./patches/mouthpiece/vite.config.otel.snippet.ts) into `vite.config.ts`.
+   - Merge the `server.proxy` block from [`patches/repo-c/vite.config.otel.snippet.ts`](./patches/repo-c/vite.config.otel.snippet.ts) into `vite.config.ts`.
    - Proxies `/otel/v1/traces` -> `http://127.0.0.1:4318/v1/traces` only when `VITE_REWIND_OTEL_ENABLED === '1'`.
 
 3. **Add optional `otel` Cargo feature (`src-tauri/Cargo.toml`):**
-   - Merge [`patches/mouthpiece/src-tauri/Cargo.otel.snippet.toml`](./patches/mouthpiece/src-tauri/Cargo.otel.snippet.toml) into `src-tauri/Cargo.toml`.
+   - Merge [`patches/repo-c/src-tauri/Cargo.otel.snippet.toml`](./patches/repo-c/src-tauri/Cargo.otel.snippet.toml) into `src-tauri/Cargo.toml`.
    - Feature `otel` is **OFF by default**, so standard builds and `cargo test --lib` are untouched.
    - Uses `opentelemetry_sdk = "0.27"` with `rt-tokio` (aligning with Tauri v2's `tauri::async_runtime`) and `opentelemetry-otlp = "0.27"` (`http-proto` + `reqwest-client`).
    - Run `cd src-tauri && cargo check --features otel` immediately after merging to verify exact feature/version resolution against `Cargo.lock`.
 
 4. **Copy Rust OTel module (`src-tauri/src/otel.rs`) & wire into `src-tauri/src/lib.rs`:**
    ```bash
-   cp docs/otel-prep/patches/mouthpiece/src-tauri/src/otel.rs \
-      <path-to-mouthpiece>/src-tauri/src/otel.rs
+   cp docs/otel-prep/patches/repo-c/src-tauri/src/otel.rs \
+      <path-to-repo-c>/src-tauri/src/otel.rs
    ```
    In `src-tauri/src/lib.rs`:
    - Declare the gated module:
@@ -89,7 +89,7 @@ bun add -D \
      *(Or wrap via a tiny `#[cfg(feature = "otel")]` helper function that takes `tauri::generate_handler![...]` directly.)*
 
 5. **Add additive `applog!` bridge (`src-tauri/src/logging.rs`):**
-   - Merge the `#[cfg(feature = "otel")]` `tracing::info!` hook from [`patches/mouthpiece/src-tauri/src/logging.otel.snippet.rs`](./patches/mouthpiece/src-tauri/src/logging.otel.snippet.rs) into `logging::emit()`.
+   - Merge the `#[cfg(feature = "otel")]` `tracing::info!` hook from [`patches/repo-c/src-tauri/src/logging.otel.snippet.rs`](./patches/repo-c/src-tauri/src/logging.otel.snippet.rs) into `logging::emit()`.
 
 ---
 
@@ -103,13 +103,13 @@ bun add -D \
 
 ## 5. Running & Port Collision Check
 
-Mouthpiece runs Vite on `:1420` (Tauri dev) and `:1430` (`dev:mock`), so it has **no `:3000` port collision** with Grafana (`:3000`).
+Repo C runs Vite on `:1420` (Tauri dev) and `:1430` (`dev:mock`), so it has **no `:3000` port collision** with Grafana (`:3000`).
 
 ### Option A — Mock Frontend Mode (`dev:mock`, no Rust compilation needed)
 ```bash
 VITE_REWIND_OTEL_ENABLED=1 bun run dev:mock
 ```
-Open `http://127.0.0.1:1430` and verify `mouthpiece-webview` spans arrive in Grafana Tempo (`http://127.0.0.1:3000`).
+Open `http://127.0.0.1:1430` and verify `repo-c-webview` spans arrive in Grafana Tempo (`http://127.0.0.1:3000`).
 
 ### Option B — Full Tauri IPC Mode (Browser -> Tauri HTTP `traceparent` -> Rust `tracing`)
 ```bash
@@ -117,4 +117,4 @@ REWIND_OTEL_ENABLED=1 \
 VITE_REWIND_OTEL_ENABLED=1 \
 bun run tauri dev -- --features otel
 ```
-Trigger any IPC command wrapped by `tracedInvoke` and verify the linked `mouthpiece-webview` (`tauri.invoke.<cmd>`) -> `mouthpiece-rust` (`tauri.ipc`) span tree in Tempo.
+Trigger any IPC command wrapped by `tracedInvoke` and verify the linked `repo-c-webview` (`tauri.invoke.<cmd>`) -> `repo-c-rust` (`tauri.ipc`) span tree in Tempo.

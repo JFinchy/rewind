@@ -67,7 +67,7 @@ To support Next.js, generic TypeScript apps, GraphQL Federation, and Tauri IPC w
 - **Zero-PII Persistence:** Ephemeral case imports live under `.rewind/cases/<case-id>/` (git-ignored, deleted on close), re-masked on import, and refuse any payload flagged `revealed: true`.
 
 ## 4. Local OTel Hub (`grafana/otel-lgtm`)
-All three starter repos (`portfolio`, `better-eng`, `mouthpiece`) export telemetry to one shared local Docker container bound strictly to loopback (see `ops/otel-lgtm/docker-compose.yml`):
+All three starter repos (`repo-a`, `repo-b`, `repo-c`) export telemetry to one shared local Docker container bound strictly to loopback (see `ops/otel-lgtm/docker-compose.yml`):
 
 ```bash
 docker run -d --name otel-lgtm \
@@ -83,7 +83,7 @@ docker run -d --name otel-lgtm \
 - **Ingestion:** OTLP gRPC `127.0.0.1:4317`, OTLP HTTP `http://127.0.0.1:4318`.
 - **Querying:** Grafana UI `http://127.0.0.1:3000` (`admin`/`admin`), Loki `http://127.0.0.1:3100`, Tempo `http://127.0.0.1:3200`.
 - **Browser CORS:** OTLP HTTP does not allow browser origins by default. Vite/Next.js dev servers should proxy `/otel/v1/traces` $\rightarrow$ `http://127.0.0.1:4318/v1/traces` during local development.
-- **Tauri IPC Propagation (`mouthpiece`):** React webview injects W3C `traceparent` via Tauri v2 IPC HTTP headers (`invoke(cmd, args, { headers: { traceparent } })`); Rust `#[tauri::command]` wrapper extracts it into the active `tracing-opentelemetry` span without altering command argument structs.
+- **Tauri IPC Propagation (`repo-c`):** React webview injects W3C `traceparent` via Tauri v2 IPC HTTP headers (`invoke(cmd, args, { headers: { traceparent } })`); Rust `#[tauri::command]` wrapper extracts it into the active `tracing-opentelemetry` span without altering command argument structs.
 
 ## 5. UI Prototype Handoff
 The file `docs/prototypes/rewind_workbench.html` defines the exact visual hierarchy, light-mode workbench palette, high-contrast dark Visual Stage canvas, keyboard navigation (`j`/`k`, `Space`, `ArrowLeft`/`ArrowRight`, `⌘K`), and component structure for Phases P3 and P4. Builders should port its structure into `packages/ui-workbench` rather than inventing a new layout.

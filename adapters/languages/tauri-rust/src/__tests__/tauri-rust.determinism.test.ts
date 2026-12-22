@@ -8,10 +8,10 @@ import { buildCodeMap } from '@rewind/map-builder';
 import { createTypeScriptAdapter } from '@rewind/adapter-typescript';
 import { createTauriRustAdapter } from '../index.js';
 
-const MOUTHPIECE_REPO = process.env['REWIND_MOUTHPIECE_REPO'] ?? '';
-const MOUTHPIECE_REF = 'origin/main';
-const hasMouthpieceRepo =
-  MOUTHPIECE_REPO.length > 0 && fs.existsSync(MOUTHPIECE_REPO);
+const REPO_C = process.env['REWIND_REPO_C'] ?? '';
+const REPO_C_REF = 'origin/main';
+const hasRepoCRepo =
+  REPO_C.length > 0 && fs.existsSync(REPO_C);
 
 function runGit(repoPath: string, args: readonly string[]): string {
   return execFileSync('git', ['-C', repoPath, ...args], {
@@ -99,23 +99,23 @@ describe('tauri-rust synthetic IPC determinism', () => {
   });
 });
 
-describe.skipIf(!hasMouthpieceRepo)(
-  'tauri-rust real-repo determinism (mouthpiece)',
+describe.skipIf(!hasRepoCRepo)(
+  'tauri-rust real-repo determinism (repo-c)',
   () => {
     it('produces byte-identical CodeMaps and links TS invoke() edges to Rust ipc_commands', async () => {
       const adapters = [createTypeScriptAdapter(), createTauriRustAdapter()];
 
       const first = await buildCodeMap({
-        repoPath: MOUTHPIECE_REPO,
-        ref: MOUTHPIECE_REF,
-        appId: 'mouthpiece',
+        repoPath: REPO_C,
+        ref: REPO_C_REF,
+        appId: 'repo-c',
         adapters,
       });
 
       const second = await buildCodeMap({
-        repoPath: MOUTHPIECE_REPO,
-        ref: MOUTHPIECE_REF,
-        appId: 'mouthpiece',
+        repoPath: REPO_C,
+        ref: REPO_C_REF,
+        appId: 'repo-c',
         adapters,
       });
 
@@ -134,7 +134,7 @@ describe.skipIf(!hasMouthpieceRepo)(
       );
       expect(rustCommands.length).toBeGreaterThanOrEqual(100);
 
-      // Verify cross-language IPC linking for known mouthpiece commands
+      // Verify cross-language IPC linking for known repo-c commands
       const linkedIpcEdges = first.map.boundaryEdges.filter(
         (edge) =>
           edge.kind === 'ipc_invoke' &&

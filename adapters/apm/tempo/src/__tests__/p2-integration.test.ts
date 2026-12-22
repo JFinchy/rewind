@@ -11,14 +11,14 @@ import { buildCodeMap } from '@rewind/map-builder';
 import { MaskerRefusalError, createSessionMasker } from '@rewind/masker';
 import { createTempoAdapter, parseOtlpTrace } from '../index.js';
 
-const PORTFOLIO_REPO = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
-const PORTFOLIO_REF = '03954ff';
+const REPO_A = process.env['REWIND_REPO_A'] ?? '';
+const REPO_A_REF = '03954ff';
 
-const BETTER_ENG_REPO = process.env['REWIND_BETTER_ENG_REPO'] ?? '';
-const BETTER_ENG_REF = 'effb09f';
+const REPO_B = process.env['REWIND_REPO_B'] ?? '';
+const REPO_B_REF = 'effb09f';
 
-const MOUTHPIECE_REPO = process.env['REWIND_MOUTHPIECE_REPO'] ?? '';
-const MOUTHPIECE_REF = 'origin/main';
+const REPO_C = process.env['REWIND_REPO_C'] ?? '';
+const REPO_C_REF = 'origin/main';
 
 const TRACE_HEX_1 = '4bf92f3577b34da6a3ce929d0e0e4736';
 const SPAN_HEX_1 = '00f067aa0ba902b7';
@@ -78,7 +78,7 @@ describe('parseOtlpTrace & TempoAdapter units', () => {
         {
           resource: {
             attributes: [
-              { key: 'service.name', value: { stringValue: 'portfolio' } },
+              { key: 'service.name', value: { stringValue: 'repo-a' } },
               { key: 'commit.sha', value: { stringValue: '03954ff' } },
               { key: 'host.secret', value: { stringValue: 'secret-node-1' } },
             ],
@@ -186,7 +186,7 @@ describe('parseOtlpTrace & TempoAdapter units', () => {
     expect(rootSpan?.parentSpanId).toBeUndefined();
     expect(rootSpan?.statusCode).toBe('ok');
     expect(getField(rootSpan?.attributes ?? [], 'service.name')?.display).toBe(
-      'portfolio',
+      'repo-a',
     );
     expect(getField(rootSpan?.attributes ?? [], 'action.name')?.display).toBe(
       'sendMessage',
@@ -270,7 +270,7 @@ describe('parseOtlpTrace & TempoAdapter units', () => {
             traces: [
               {
                 traceID: TRACE_HEX_1.toUpperCase(),
-                rootServiceName: 'portfolio',
+                rootServiceName: 'repo-a',
                 rootTraceName: 'sendMessage',
                 startTimeUnixNano: '1700000000100000000',
                 durationMs: 300,
@@ -289,7 +289,7 @@ describe('parseOtlpTrace & TempoAdapter units', () => {
               {
                 resource: {
                   attributes: [
-                    { key: 'service.name', value: { stringValue: 'portfolio' } },
+                    { key: 'service.name', value: { stringValue: 'repo-a' } },
                   ],
                 },
                 scopeSpans: [
@@ -322,7 +322,7 @@ describe('parseOtlpTrace & TempoAdapter units', () => {
     expect(await tempo.checkReady()).toBe(true);
 
     const summaries = await tempo.searchTraces({
-      serviceName: 'portfolio',
+      serviceName: 'repo-a',
       tags: { 'http.route': '/contact' },
       limit: 10,
       startEpochSec: 1700000000,
@@ -331,7 +331,7 @@ describe('parseOtlpTrace & TempoAdapter units', () => {
     expect(summaries).toEqual([
       {
         traceID: TRACE_HEX_1,
-        rootServiceName: 'portfolio',
+        rootServiceName: 'repo-a',
         rootTraceName: 'sendMessage',
         startTimeUnixNano: '1700000000100000000',
         durationMs: 300,
@@ -590,13 +590,13 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
     };
   }
 
-  it.skipIf(!fs.existsSync(PORTFOLIO_REPO))(
-    'portfolio (03954ff): sendMessage evidences entry + Resend egress + Email sent log, leaves validation arm untaken, masks all PII',
+  it.skipIf(!fs.existsSync(REPO_A))(
+    'repo-a (03954ff): sendMessage evidences entry + Resend egress + Email sent log, leaves validation arm untaken, masks all PII',
     async () => {
       const { map } = await buildCodeMap({
-        repoPath: PORTFOLIO_REPO,
-        ref: PORTFOLIO_REF,
-        appId: 'portfolio',
+        repoPath: REPO_A,
+        ref: REPO_A_REF,
+        appId: 'repo-a',
         adapters: [createTypeScriptAdapter()],
       });
 
@@ -611,7 +611,7 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
               {
                 resource: {
                   attributes: [
-                    { key: 'service.name', value: { stringValue: 'portfolio' } },
+                    { key: 'service.name', value: { stringValue: 'repo-a' } },
                     {
                       key: 'commit.sha',
                       value: { stringValue: map.manifest.commitSha },
@@ -692,7 +692,7 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
               result: [
                 {
                   stream: {
-                    service_name: 'portfolio',
+                    service_name: 'repo-a',
                     severity_text: 'INFO',
                   },
                   values: [
@@ -777,13 +777,13 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
     30_000,
   );
 
-  it.skipIf(!fs.existsSync(BETTER_ENG_REPO))(
-    'better-eng (effb09f): GET /api/memory evidences DB query + Loki log correlation + DataTimeline across hops',
+  it.skipIf(!fs.existsSync(REPO_B))(
+    'repo-b (effb09f): GET /api/memory evidences DB query + Loki log correlation + DataTimeline across hops',
     async () => {
       const { map } = await buildCodeMap({
-        repoPath: BETTER_ENG_REPO,
-        ref: BETTER_ENG_REF,
-        appId: 'better-eng',
+        repoPath: REPO_B,
+        ref: REPO_B_REF,
+        appId: 'repo-b',
         adapters: [createTypeScriptAdapter()],
       });
 
@@ -800,7 +800,7 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
                   attributes: [
                     {
                       key: 'service.name',
-                      value: { stringValue: 'better-eng' },
+                      value: { stringValue: 'repo-b' },
                     },
                     {
                       key: 'commit.sha',
@@ -874,7 +874,7 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
               result: [
                 {
                   stream: {
-                    service_name: 'better-eng',
+                    service_name: 'repo-b',
                     level: 'error',
                   },
                   values: [
@@ -961,13 +961,13 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
     30_000,
   );
 
-  it.skipIf(!fs.existsSync(MOUTHPIECE_REPO))(
-    'mouthpiece (origin/main 210eef9): cross-IPC trace links TS ipc_invoke to Rust ipc_command',
+  it.skipIf(!fs.existsSync(REPO_C))(
+    'repo-c (origin/main): cross-IPC trace links TS ipc_invoke to Rust ipc_command',
     async () => {
       const { map } = await buildCodeMap({
-        repoPath: MOUTHPIECE_REPO,
-        ref: MOUTHPIECE_REF,
-        appId: 'mouthpiece',
+        repoPath: REPO_C,
+        ref: REPO_C_REF,
+        appId: 'repo-c',
         adapters: [createTypeScriptAdapter(), createTauriRustAdapter()],
       });
 
@@ -1001,7 +1001,7 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
                   attributes: [
                     {
                       key: 'service.name',
-                      value: { stringValue: 'mouthpiece' },
+                      value: { stringValue: 'repo-c' },
                     },
                     {
                       key: 'commit.sha',

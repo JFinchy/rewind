@@ -15,7 +15,7 @@ const FORBIDDEN_PII_AND_TOKEN_MARKERS = [
   'alice@example.com',
   'Alice Example',
   'Contract inquiry regarding Q2 platform rollout',
-  'engineer@better-eng.local',
+  'engineer@repo-b.local',
   AUTH_TOKEN,
   WRONG_TOKEN,
   'super-secret-password-value',
@@ -47,7 +47,7 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
         params: {
           name: 'step_through',
           arguments: {
-            caseId: 'portfolio-send-message',
+            caseId: 'repo-a-send-message',
             revealed: true,
           },
         },
@@ -71,7 +71,7 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
         params: {
           name: 'step_through',
           arguments: {
-            caseId: 'better-eng-memory-route',
+            caseId: 'repo-b-memory-route',
             revealed: true,
             sandboxFlagOverrides: { localModeOnly: false },
           },
@@ -104,7 +104,7 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
         params: {
           name: 'step_through',
           arguments: {
-            caseId: 'better-eng-memory-route',
+            caseId: 'repo-b-memory-route',
             sandboxFlagOverrides: { localModeOnly: false },
             sandboxUrl: 'https://api.prod.example.com/replay',
           },
@@ -128,7 +128,7 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
         params: {
           name: 'step_through',
           arguments: {
-            caseId: 'better-eng-memory-route',
+            caseId: 'repo-b-memory-route',
             sandboxUrl: 'https://api.prod.example.com/replay',
           },
         },
@@ -147,15 +147,15 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
     const refusedPayloads: readonly { name: string; args: Record<string, unknown> }[] = [
       {
         name: 'step_through',
-        args: { caseId: 'portfolio-send-message', unmasked: 'true' },
+        args: { caseId: 'repo-a-send-message', unmasked: 'true' },
       },
       {
         name: 'step_through',
-        args: { caseId: 'portfolio-send-message', unmasked: 1 },
+        args: { caseId: 'repo-a-send-message', unmasked: 1 },
       },
       {
         name: 'step_through',
-        args: { caseId: 'portfolio-send-message', REVEALED: true },
+        args: { caseId: 'repo-a-send-message', REVEALED: true },
       },
       {
         name: 'lookup',
@@ -163,7 +163,7 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
       },
       {
         name: 'history_digest',
-        args: { caseId: 'portfolio-send-message', unmasked: true },
+        args: { caseId: 'repo-a-send-message', unmasked: true },
       },
     ];
 
@@ -199,7 +199,7 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
 
   it('strips all sensitive PII and token keys in sanitizeAuditTargets', () => {
     const sanitized = sanitizeAuditTargets({
-      caseId: 'portfolio-send-message',
+      caseId: 'repo-a-send-message',
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
       queryLength: 17,
       token: AUTH_TOKEN,
@@ -215,7 +215,7 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
     });
 
     expect(sanitized).toEqual({
-      caseId: 'portfolio-send-message',
+      caseId: 'repo-a-send-message',
       queryLength: '17',
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     });
@@ -259,18 +259,18 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
         { name: 'lookup', arguments: {} },
         {
           name: 'step_through',
-          arguments: { caseId: 'portfolio-send-message' },
+          arguments: { caseId: 'repo-a-send-message' },
         },
         {
           name: 'step_through',
           arguments: {
-            caseId: 'better-eng-memory-route',
+            caseId: 'repo-b-memory-route',
             sandboxFlagOverrides: { localModeOnly: false },
           },
         },
         {
           name: 'history_digest',
-          arguments: { caseId: 'portfolio-send-message' },
+          arguments: { caseId: 'repo-a-send-message' },
         },
       ].entries()) {
         const res = await fetch(`${httpInfo.url}/mcp`, {
@@ -303,7 +303,7 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
           method: 'tools/call',
           params: {
             name: 'step_through',
-            arguments: { caseId: 'portfolio-send-message' },
+            arguments: { caseId: 'repo-a-send-message' },
           },
         }),
       });

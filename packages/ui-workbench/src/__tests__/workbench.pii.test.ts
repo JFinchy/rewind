@@ -43,7 +43,7 @@ describe('ui-workbench PII refusal & zero-PII guarantees', () => {
     expect(revealedJson.error).toMatch(/refused/i);
 
     const unmaskedRes = await fetch(
-      `${base}/api/cases/portfolio-send-message?unmasked=true`,
+      `${base}/api/cases/repo-a-send-message?unmasked=true`,
     );
     expect(unmaskedRes.status).toBe(403);
   });

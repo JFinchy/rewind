@@ -1,5 +1,5 @@
 /**
- * Merge into `<path-to-portfolio>/next.config.js`.
+ * Merge into `<path-to-repo-a>/next.config.js`.
  *
  * Preserves existing `serverExternalPackages` and `images` config while adding
  * a dev-only rewrite from `/otel/v1/traces` -> `http://127.0.0.1:4318/v1/traces`

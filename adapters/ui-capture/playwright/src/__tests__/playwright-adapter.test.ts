@@ -10,14 +10,14 @@ import {
   type VisualStage,
 } from '@rewind/core-model';
 import {
-  discoverPortfolioPlaywrightAssets,
+  discoverPlaywrightAssets,
   linkPlaywrightFramesToSteps,
   sanitizeScreenshotRef,
   type PlaywrightCaptureManifest,
 } from '../index.js';
 
-const PORTFOLIO_REPO = process.env['REWIND_PORTFOLIO_REPO'] ?? '';
-const PORTFOLIO_REF = '03954ff';
+const REPO_A = process.env['REWIND_REPO_A'] ?? '';
+const REPO_A_REF = '03954ff';
 
 function makeCodeMap(
   entryPointId: string,
@@ -27,7 +27,7 @@ function makeCodeMap(
   return {
     manifest: {
       schemaVersion: SCHEMA_VERSION,
-      appId: 'portfolio',
+      appId: 'repo-a',
       commitSha,
       compilerVersion: 'typescript@5.9.3',
       contentHash: 'hash-1',
@@ -174,7 +174,7 @@ describe('sanitizeScreenshotRef', () => {
     expect(sanitizeScreenshotRef('data:image/png;base64,not!base64')).toBeUndefined();
 
     const wireframeSvg = `data:image/svg+xml;utf8,${encodeURIComponent(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" rx="12" fill="#0f172a"/><text x="116" y="51" font-family="sans-serif">Portfolio</text></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" rx="12" fill="#0f172a"/><text x="116" y="51" font-family="sans-serif">Repo A</text></svg>',
     )}`;
     expect(sanitizeScreenshotRef(wireframeSvg)).toBe(wireframeSvg);
   });
@@ -189,9 +189,9 @@ describe('linkPlaywrightFramesToSteps', () => {
       makeStep(3, 'return', 'sendMessage'),
     ]);
     const manifest: PlaywrightCaptureManifest = {
-      appId: 'portfolio',
+      appId: 'repo-a',
       commitSha: codeMap.manifest.commitSha,
-      specFiles: ['tests/portfolio.spec.ts'],
+      specFiles: ['tests/repo-a.spec.ts'],
       artifacts: [],
     };
 
@@ -216,9 +216,9 @@ describe('linkPlaywrightFramesToSteps', () => {
     ]);
 
     const manifest: PlaywrightCaptureManifest = {
-      appId: 'portfolio',
+      appId: 'repo-a',
       commitSha: codeMap.manifest.commitSha,
-      specFiles: ['tests/portfolio.spec.ts'],
+      specFiles: ['tests/repo-a.spec.ts'],
       artifacts: [
         {
           frameId: 'frame-after',
@@ -306,9 +306,9 @@ describe('linkPlaywrightFramesToSteps', () => {
       makeStep(3, 'throw', 'ResendError'),
     ]);
     const manifest: PlaywrightCaptureManifest = {
-      appId: 'portfolio',
+      appId: 'repo-a',
       commitSha: codeMap.manifest.commitSha,
-      specFiles: ['tests/portfolio.spec.ts'],
+      specFiles: ['tests/repo-a.spec.ts'],
       artifacts: [
         {
           frameId: 'frame-flight',
@@ -352,7 +352,7 @@ describe('linkPlaywrightFramesToSteps', () => {
     ]);
 
     const manifest: PlaywrightCaptureManifest = {
-      appId: 'portfolio',
+      appId: 'repo-a',
       commitSha: codeMap.manifest.commitSha,
       specFiles: ['tests/button-debug.spec.ts'],
       artifacts: [
@@ -401,32 +401,32 @@ describe('linkPlaywrightFramesToSteps', () => {
   });
 });
 
-describe('discoverPortfolioPlaywrightAssets', () => {
-  const hasPortfolioRepo =
-    PORTFOLIO_REPO.length > 0 && fs.existsSync(PORTFOLIO_REPO);
+describe('discoverPlaywrightAssets', () => {
+  const hasRepoARepo =
+    REPO_A.length > 0 && fs.existsSync(REPO_A);
 
   it('rejects option-like or unsafe git refs before invoking git', () => {
     expect(() =>
-      discoverPortfolioPlaywrightAssets(process.cwd(), '--output=/tmp/pwn'),
+      discoverPlaywrightAssets(process.cwd(), '--output=/tmp/pwn'),
     ).toThrow(/unsafe git ref/i);
     expect(() =>
-      discoverPortfolioPlaywrightAssets(process.cwd(), '-n1'),
+      discoverPlaywrightAssets(process.cwd(), '-n1'),
     ).toThrow(/unsafe git ref/i);
     expect(() =>
-      discoverPortfolioPlaywrightAssets(process.cwd(), 'main;echo pwn'),
+      discoverPlaywrightAssets(process.cwd(), 'main;echo pwn'),
     ).toThrow(/unsafe git ref/i);
   });
 
-  it.skipIf(!hasPortfolioRepo)(
-    'discovers portfolio specs and committed screenshots deterministically via read-only git',
+  it.skipIf(!hasRepoARepo)(
+    'discovers repo-a specs and committed screenshots deterministically via read-only git',
     () => {
-      const first = discoverPortfolioPlaywrightAssets(PORTFOLIO_REPO, PORTFOLIO_REF);
-      const second = discoverPortfolioPlaywrightAssets(PORTFOLIO_REPO, PORTFOLIO_REF);
+      const first = discoverPlaywrightAssets(REPO_A, REPO_A_REF);
+      const second = discoverPlaywrightAssets(REPO_A, REPO_A_REF);
 
       expect(JSON.stringify(first)).toBe(JSON.stringify(second));
-      expect(first.appId).toBe('portfolio');
-      expect(first.commitSha.startsWith(PORTFOLIO_REF)).toBe(true);
-      expect(first.specFiles).toContain('tests/portfolio.spec.ts');
+      expect(first.appId).toBe('repo-a');
+      expect(first.commitSha.startsWith(REPO_A_REF)).toBe(true);
+      expect(first.specFiles).toContain('tests/repo-a.spec.ts');
       expect(first.specFiles).toContain('tests/performance.spec.ts');
 
       const refs = first.artifacts.map((artifact) => artifact.screenshotRef);

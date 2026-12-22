@@ -29,7 +29,7 @@ describe('parseLokiQueryRange', () => {
         result: [
           {
             stream: {
-              service_name: 'portfolio',
+              service_name: 'repo-a',
               detected_level: 'info',
               custom_secret: 'internal-host-secret',
             },
@@ -57,7 +57,7 @@ describe('parseLokiQueryRange', () => {
           },
           {
             stream: {
-              service_name: 'better-eng',
+              service_name: 'repo-b',
               level: 'WARN',
               trace_id: TRACE_HEX,
             },
@@ -94,7 +94,7 @@ describe('parseLokiQueryRange', () => {
       'allowed',
     );
     expect(getField(plainLog?.attributes ?? [], 'service.name')?.display).toBe(
-      'portfolio',
+      'repo-a',
     );
     expect(getField(plainLog?.attributes ?? [], 'custom_secret')?.state).toBe(
       'masked',
@@ -228,7 +228,7 @@ describe('createLokiAdapter HTTP client', () => {
               result: [
                 {
                   stream: {
-                    service_name: 'portfolio',
+                    service_name: 'repo-a',
                     severity_text: 'INFO',
                   },
                   values: [

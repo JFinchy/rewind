@@ -1,23 +1,23 @@
-# OTel Prep Guide — `portfolio`
+# OTel Prep Guide — `repo-a`
 
 > [!WARNING]
-> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/portfolio/` and have NOT been applied to `<path-to-portfolio>`.
+> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/repo-a/` and have NOT been applied to `<path-to-repo-a>`.
 
 ## 1. Target Repo Facts
-- **Path:** `<path-to-portfolio>`
-- **Git Status:** `main` == `origin/main` (`03954ff`, 0 commits behind)
+- **Path:** `<path-to-repo-a>`
+- **Git Status:** `main` == `origin/main` (in sync)
 - **Framework:** Next.js `16.1.6` (App Router under `src/app/`), React `19.2.4`, TypeScript `5.9.3`
 - **Key Files:**
   - `next.config.js` — declares `serverExternalPackages: ['resend', '@react-email/render', 'html-to-text']` and `images`
   - `tsconfig.json` — defines `@/lib/*` -> `./src/app/lib/*`
   - `src/app/actions/send-message.ts` — `'use server'` Server Action using Zod v4 + `resend.emails.send(...)`
-  - Playwright specs: `portfolio.spec.ts`, `visual-regression.spec.ts`, `interactions.spec.ts`, `accessibility.spec.ts`, `performance.spec.ts`
+  - Playwright specs: `repo-a.spec.ts`, `visual-regression.spec.ts`, `interactions.spec.ts`, `accessibility.spec.ts`, `performance.spec.ts`
 
 ---
 
 ## 2. Git Pre-Flight & Package Install
 
-Run in `<path-to-portfolio>` after approval:
+Run in `<path-to-repo-a>` after approval:
 
 ```bash
 git status
@@ -37,22 +37,22 @@ npm install --save-dev \
 
 1. **Copy Node OTel bootstrap:**
    ```bash
-   cp docs/otel-prep/patches/portfolio/src/instrumentation.ts \
-      <path-to-portfolio>/src/instrumentation.ts
+   cp docs/otel-prep/patches/repo-a/src/instrumentation.ts \
+      <path-to-repo-a>/src/instrumentation.ts
    ```
    - Uses Next.js 16 native `register()` in `src/instrumentation.ts` (no `experimental.instrumentationHook` flag needed).
    - Strict opt-in: no-op unless `REWIND_OTEL_ENABLED=1` and `NEXT_RUNTIME=nodejs`.
-   - Exports traces to `${OTEL_EXPORTER_OTLP_ENDPOINT || 'http://127.0.0.1:4318'}/v1/traces` with `service.name: 'portfolio'`.
+   - Exports traces to `${OTEL_EXPORTER_OTLP_ENDPOINT || 'http://127.0.0.1:4318'}/v1/traces` with `service.name: 'repo-a'`.
 
 2. **Copy Server Action zero-PII span helper:**
    ```bash
-   mkdir -p <path-to-portfolio>/src/app/lib
-   cp docs/otel-prep/patches/portfolio/src/app/lib/otel-action.ts \
-      <path-to-portfolio>/src/app/lib/otel-action.ts
+   mkdir -p <path-to-repo-a>/src/app/lib
+   cp docs/otel-prep/patches/repo-a/src/app/lib/otel-action.ts \
+      <path-to-repo-a>/src/app/lib/otel-action.ts
    ```
 
 3. **Update `next.config.js`:**
-   - Merge the `rewrites()` block from [`patches/portfolio/next.config.otel.snippet.js`](./patches/portfolio/next.config.otel.snippet.js) into `<path-to-portfolio>/next.config.js`, preserving `serverExternalPackages` and `images`.
+   - Merge the `rewrites()` block from [`patches/repo-a/next.config.otel.snippet.js`](./patches/repo-a/next.config.otel.snippet.js) into `<path-to-repo-a>/next.config.js`, preserving `serverExternalPackages` and `images`.
    - Maps `/otel/v1/traces` -> `http://127.0.0.1:4318/v1/traces` ONLY when `REWIND_OTEL_ENABLED === '1'` and `NODE_ENV !== 'production'`.
 
 4. **Instrument `sendMessage` in `src/app/actions/send-message.ts`:**
@@ -121,14 +121,14 @@ npm install --save-dev \
 Because `grafana/otel-lgtm` binds `:3000` by default, run Next.js on port `3001` (or launch Grafana with `REWIND_GRAFANA_PORT=3005`):
 
 ```bash
-# Terminal 1: Start portfolio on :3001 with opt-in OTel enabled
+# Terminal 1: Start repo-a on :3001 with opt-in OTel enabled
 PORT=3001 REWIND_OTEL_ENABLED=1 npm run dev
 ```
 
 ### Option A — Validation-Failure Path (zero Resend key required)
 1. Open `http://127.0.0.1:3001` and submit the contact form with invalid/short fields (e.g., empty name or `< 10` char message).
 2. `sendMessage` enters `withSendMessageSpan`, emits `server_action.sendMessage` with `action.name="sendMessage"` and `validation.ok=false`, and returns early without calling `resend.emails.send`.
-3. Verify in Grafana Tempo (`http://127.0.0.1:3000` -> Explore -> Tempo -> Service `portfolio`).
+3. Verify in Grafana Tempo (`http://127.0.0.1:3000` -> Explore -> Tempo -> Service `repo-a`).
 
 ### Option B — Mock Resend Path (exercises `egress.provider='resend'`)
 1. Start with a dummy key so `new Resend(...)` initializes and returns an API error response without sending live email:

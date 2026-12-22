@@ -1,11 +1,11 @@
-# OTel Prep Guide — `better-eng`
+# OTel Prep Guide — `repo-b`
 
 > [!WARNING]
-> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/better-eng/` and have NOT been applied to `<path-to-better-eng>`.
+> **Apply only after approval.** These templates live in Rewind under `docs/otel-prep/patches/repo-b/` and have NOT been applied to `<path-to-repo-b>`.
 
 ## 1. Target Repo Facts
-- **Path:** `<path-to-better-eng>`
-- **Git Status:** `main` == `origin/main` (0 commits behind), currently checked out on `feat/phase0-content-foundation`
+- **Path:** `<path-to-repo-b>`
+- **Git Status:** `main` == `origin/main` (in sync); worktree on a feature branch
 - **Stack:** React `19.0.0` + Vite `6.2.0` + Express `4.21.2` (`tsx server.ts` embeds `vite.middlewares` in dev), TypeScript `~5.8.2`
 - **Key Files:**
   - `server.ts` — Express server + middleware registration (`requestLogger`, `applySecurity`, `/healthz`, `app.use("/api", requireUser, appCheckGuard)`, `PORT = Number(process.env.PORT) || 3000`)
@@ -18,7 +18,7 @@
 
 ## 2. Git Pre-Flight & Package Install
 
-Run in `<path-to-better-eng>` after approval:
+Run in `<path-to-repo-b>` after approval:
 
 ```bash
 git status
@@ -42,21 +42,21 @@ npm install --save-dev \
 
 1. **Copy server bootstrap (`server/otel.ts`):**
    ```bash
-   cp docs/otel-prep/patches/better-eng/server/otel.ts \
-      <path-to-better-eng>/server/otel.ts
+   cp docs/otel-prep/patches/repo-b/server/otel.ts \
+      <path-to-repo-b>/server/otel.ts
    ```
    - Loaded via `tsx --import ./server/otel.ts server.ts` so OTel hooks load before Express/HTTP imports.
    - Inert unless `REWIND_OTEL_ENABLED=1`.
-   - Exports OTLP HTTP traces (`/v1/traces`) and OTLP HTTP logs (`/v1/logs`) under `service.name: 'better-eng-server'`.
+   - Exports OTLP HTTP traces (`/v1/traces`) and OTLP HTTP logs (`/v1/logs`) under `service.name: 'repo-b-server'`.
 
 2. **Copy Express OTLP proxy & route span middleware (`server/otelMiddleware.ts`):**
    ```bash
-   cp docs/otel-prep/patches/better-eng/server/otelMiddleware.ts \
-      <path-to-better-eng>/server/otelMiddleware.ts
+   cp docs/otel-prep/patches/repo-b/server/otelMiddleware.ts \
+      <path-to-repo-b>/server/otelMiddleware.ts
    ```
 
 3. **Mount in `server.ts` (CRITICAL MOUNT ORDER):**
-   In `startServer()` inside `<path-to-better-eng>/server.ts`, mount `mountOtelProxy(app)` and `otelRouteMiddleware` **BEFORE** `app.use("/api", requireUser, appCheckGuard)`:
+   In `startServer()` inside `<path-to-repo-b>/server.ts`, mount `mountOtelProxy(app)` and `otelRouteMiddleware` **BEFORE** `app.use("/api", requireUser, appCheckGuard)`:
 
    ```ts
    import { mountOtelProxy, otelRouteMiddleware } from "./server/otelMiddleware";
@@ -85,13 +85,13 @@ npm install --save-dev \
    - **Why `otelRouteMiddleware` stays zero-PII:** it computes `route` inside `res.on('finish')` using `req.route?.path ? `${req.baseUrl}${req.route.path}` : req.baseUrl || '(unmatched)'` and reads `Boolean(req.isLocalUser)` after `requireUser` has run.
 
 4. **Update `server/logger.ts` for W3C `traceparent` + OTel span correlation:**
-   - Merge `parseTraceparent()` and `trace.getActiveSpan()` correlation from [`patches/better-eng/server/logger.traceparent.snippet.ts`](./patches/better-eng/server/logger.traceparent.snippet.ts) into `server/logger.ts`.
+   - Merge `parseTraceparent()` and `trace.getActiveSpan()` correlation from [`patches/repo-b/server/logger.traceparent.snippet.ts`](./patches/repo-b/server/logger.traceparent.snippet.ts) into `server/logger.ts`.
    - Keeps `redact()` and `scrubString()` in place on every log entry.
 
 5. **Copy browser tracer & `tracedApiFetch` (`src/lib/otelClient.ts`):**
    ```bash
-   cp docs/otel-prep/patches/better-eng/src/lib/otelClient.ts \
-      <path-to-better-eng>/src/lib/otelClient.ts
+   cp docs/otel-prep/patches/repo-b/src/lib/otelClient.ts \
+      <path-to-repo-b>/src/lib/otelClient.ts
    ```
    - Guarded by `import.meta.env.VITE_REWIND_OTEL_ENABLED === '1'`.
    - Use `tracedApiFetch(...)` in place of `apiFetch(...)` (or call it from test/interactive entry points) to emit browser spans to `/otel/v1/traces` and inject W3C `traceparent` into `/api/*` requests.
@@ -108,7 +108,7 @@ npm install --save-dev \
 
 ## 5. Running Without `:3000` Port Collision
 
-Express defaults to `PORT=3000`, which collides with Grafana's UI port (`3000`) in `grafana/otel-lgtm`. Run `better-eng` on `PORT=3010`:
+Express defaults to `PORT=3000`, which collides with Grafana's UI port (`3000`) in `grafana/otel-lgtm`. Run `repo-b` on `PORT=3010`:
 
 ```bash
 PORT=3010 \
@@ -119,4 +119,4 @@ npx tsx --import ./server/otel.ts server.ts
 
 1. Open `http://127.0.0.1:3010` in the browser (Local Mode works automatically on `127.0.0.1` / `localhost`).
 2. Trigger any `/api/*` call (e.g., `/api/content` or `/api/jobs`) via `tracedApiFetch`.
-3. Inspect the linked `better-eng-web` -> `better-eng-server` distributed trace in Grafana Tempo (`http://127.0.0.1:3000`) and correlated `traceId`/`spanId` logs in Loki.
+3. Inspect the linked `repo-b-web` -> `repo-b-server` distributed trace in Grafana Tempo (`http://127.0.0.1:3000`) and correlated `traceId`/`spanId` logs in Loki.
