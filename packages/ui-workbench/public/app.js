@@ -7,6 +7,7 @@ import {
   showToast,
   writeHashState,
 } from './lib/dom.js';
+import { nextReplayStep } from './lib/journey-view.js';
 import { lookupState, toggleCompare } from './lib/lookup-state.js';
 import { initHistoryView, renderHistoryView } from './lenses/history.js';
 import { initPrView, renderPrView } from './lenses/pr.js';
@@ -776,6 +777,30 @@ async function handleOpenRow(traceId, mode) {
 }
 
 /**
+ * Plays a run's next read-only step, naming every step it passes over. The
+ * server refuses anything that is not read-only, whatever is asked here.
+ * @param {string} ref
+ * @param {number} journeyIndex
+ * @param {number} runIndex
+ */
+async function handleJourneyReplay(ref, journeyIndex, runIndex) {
+  const view = state.subjectViews[ref];
+  const run = view?.journeys?.data?.journeys[journeyIndex]?.runs[runIndex];
+  if (!run) return;
+  const cursors = (view.replayCursors ??= {});
+  const key = `${journeyIndex}:${runIndex}`;
+  const next = nextReplayStep(run.steps, cursors[key] ?? 0);
+  // After the last step the next click starts again.
+  cursors[key] = next.step ? next.index + 1 : 0;
+  if (next.passed.length > 0) showToast(next.passed.join('; '), 'info');
+  if (!next.step) {
+    showToast('No further read-only step in this run.', 'info');
+    return;
+  }
+  await handleOpenRow(next.step.traceId, 'replay');
+}
+
+/**
  * Selects a history row; the second selection for a subject compares the two.
  * @param {string} ref
  * @param {string} traceId
@@ -987,6 +1012,7 @@ function bindEvents() {
       onSubject: (ref, part) => void handleSubject(ref, part),
       onOpenRow: (traceId, mode) => void handleOpenRow(traceId, mode),
       onCompare: (ref, traceId) => void handleCompare(ref, traceId),
+      onJourneyReplay: (ref, journey, run) => void handleJourneyReplay(ref, journey, run),
     });
   }
 

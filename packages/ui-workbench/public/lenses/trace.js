@@ -1,4 +1,5 @@
 import { escapeHtml, formatDurationMs, qs, qsa, shortSha } from '../lib/dom.js';
+import { renderJourneys } from '../lib/journey-view.js';
 import { renderCard, renderComparison, renderHistory } from '../lib/subject-view.js';
 import { UNMAPPED_MESSAGE } from '../lib/unmapped.js';
 
@@ -227,6 +228,14 @@ export function initTraceView(container, callbacks) {
       callbacks.onSubject(ref, 'card');
     } else if (action === 'subject-history' && ref) {
       callbacks.onSubject(ref, 'history');
+    } else if (action === 'subject-journeys' && ref) {
+      callbacks.onSubject(ref, 'journeys');
+    } else if (action === 'journey-replay' && ref) {
+      callbacks.onJourneyReplay(
+        ref,
+        Number(btn.getAttribute('data-journey')),
+        Number(btn.getAttribute('data-run'))
+      );
     } else if (action === 'row-step' && traceId) {
       callbacks.onOpenRow(traceId, 'case');
     } else if (action === 'row-replay' && traceId) {
@@ -314,10 +323,12 @@ export function renderLookupResult(result, views = {}) {
         <div class="op-fields-row">
           <button type="button" class="btn btn-sm" data-action="subject-card" data-ref="${ref}">Subject card</button>
           <button type="button" class="btn btn-sm" data-action="subject-history" data-ref="${ref}">Request history</button>
+          <button type="button" class="btn btn-sm" data-action="subject-journeys" data-ref="${ref}">Journeys</button>
         </div>
         ${renderCard(view.card)}
         ${renderHistory(view.history, view.compareIds, s.ref)}
-        ${renderComparison(view.comparison)}`;
+        ${renderComparison(view.comparison)}
+        ${renderJourneys(view.journeys, s.ref)}`;
     })
     .join('');
   return `
