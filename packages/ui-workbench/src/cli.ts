@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { DomainPack } from '@rewind/core-model';
 import { createWorkbenchServer, validateTelemetryBaseUrl } from './server.js';
 import type { BuildRepoCaseOptions, WorkbenchServerOptions } from './types.js';
 
@@ -12,6 +13,7 @@ interface ParsedCliArgs {
   readonly tempo?: string;
   readonly loki?: string;
   readonly jaeger?: string;
+  readonly pack?: string;
   readonly help: boolean;
 }
 
@@ -24,6 +26,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let tempo: string | undefined;
   let loki: string | undefined;
   let jaeger: string | undefined;
+  let pack: string | undefined;
   let help = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -88,6 +91,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case '--jaeger':
         jaeger = validateTelemetryBaseUrl(consumeNext(), '--jaeger');
         break;
+      case '--pack':
+        pack = consumeNext();
+        break;
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -102,6 +108,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ...(tempo !== undefined ? { tempo } : {}),
     ...(loki !== undefined ? { loki } : {}),
     ...(jaeger !== undefined ? { jaeger } : {}),
+    ...(pack !== undefined ? { pack } : {}),
     help,
   };
 }
@@ -122,9 +129,21 @@ function printHelp(): void {
       '  --tempo <url>     Optional local Tempo base URL',
       '  --loki <url>      Optional local Loki base URL',
       '  --jaeger <url>    Optional local Jaeger Query API base URL',
+      '  --pack <module>   Domain pack module to load (runs its code; trust it first)',
       '  --help, -h        Show this help message',
     ].join('\n'),
   );
+}
+
+/** Import a domain pack module from disk; it must export `domainPack`. */
+async function loadDomainPack(modulePath: string): Promise<DomainPack> {
+  const loaded = (await import(pathToFileURL(path.resolve(modulePath)).href)) as {
+    readonly domainPack?: DomainPack;
+  };
+  if (loaded.domainPack === undefined) {
+    throw new Error(`--pack module "${modulePath}" does not export domainPack`);
+  }
+  return loaded.domainPack;
 }
 
 /** CLI entrypoint launching the loopback Rewind workbench server. */
@@ -148,7 +167,11 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     repoConfigs = [repoConfig];
   }
 
+  const domainPack =
+    args.pack !== undefined ? await loadDomainPack(args.pack) : undefined;
+
   const serverOptions: WorkbenchServerOptions = {
+    ...(domainPack !== undefined ? { domainPack } : {}),
     host: '127.0.0.1',
     ...(args.port !== undefined ? { port: args.port } : {}),
     ...(repoConfigs !== undefined ? { repoConfigs } : {}),

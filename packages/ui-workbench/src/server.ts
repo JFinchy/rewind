@@ -32,6 +32,12 @@ import {
   buildCodeOnlyExplanation,
   createExplainCache,
 } from './explain.js';
+import {
+  createIdentifierLookup,
+  IDENTIFIER_HEADER,
+  isLoopbackHostHeader,
+  readIdentifierHeader,
+} from './lookup.js';
 import { buildPrReviewModel } from './pr-review.js';
 import type {
   PrReviewResponse,
@@ -382,6 +388,7 @@ function toCaseSummary(item: WorkbenchCase): WorkbenchCaseSummary {
 function findMatchingLocalCase(
   cases: ReadonlyMap<string, WorkbenchCase>,
   query: string,
+  allowPrefix = true,
 ): WorkbenchCase | undefined {
   const qLower = query.trim().toLowerCase();
   if (qLower.length === 0) {
@@ -394,7 +401,7 @@ function findMatchingLocalCase(
     }
   }
   for (const item of cases.values()) {
-    if (item.traceId.toLowerCase().startsWith(qLower)) {
+    if (allowPrefix && item.traceId.toLowerCase().startsWith(qLower)) {
       return item;
     }
   }
@@ -468,6 +475,7 @@ export function createWorkbenchServer(
   const cases = new Map<string, WorkbenchCase>();
   const sandboxConfigs = new Map<string, SandboxCaseConfig>();
   const explainCache = createExplainCache();
+  const identifierLookup = createIdentifierLookup(options?.domainPack);
   let initializedExternalSources = false;
 
   if (options?.sandboxConfigs !== undefined) {
@@ -881,6 +889,58 @@ export function createWorkbenchServer(
       }
 
       sendJson(res, 404, { error: 'Trace not found' }, headOnly);
+      return;
+    }
+
+    if (pathname === '/api/lookup') {
+      // The identifier may be personal data, so it travels in a header and
+      // never in the URL. The Host check blocks DNS-rebinding reads.
+      if (!isLoopbackHostHeader(req.headers.host)) {
+        sendJson(res, 403, { error: 'Forbidden host' }, headOnly);
+        return;
+      }
+      if ([...parsedUrl.searchParams.keys()].some((key) => key !== 'kind')) {
+        sendJson(
+          res,
+          400,
+          { error: `Send the identifier in the ${IDENTIFIER_HEADER} header, not the URL` },
+          headOnly,
+        );
+        return;
+      }
+      const identifier = readIdentifierHeader(req.headers[IDENTIFIER_HEADER]);
+      if (identifier === undefined) {
+        sendJson(res, 400, { error: 'Missing or malformed identifier header' }, headOnly);
+        return;
+      }
+      const chosenKind = parsedUrl.searchParams.get('kind') ?? undefined;
+      const result = await identifierLookup(identifier, chosenKind);
+      if (result === undefined) {
+        sendJson(res, 400, { error: 'Kind is not a candidate for this identifier' }, headOnly);
+        return;
+      }
+
+      // Trace/case matching only when the pack does not claim the identifier:
+      // never send a sensitive value to a telemetry backend, and never let a
+      // short number silently prefix-match a trace id.
+      const { candidates } = result.detection;
+      const mayBeCase =
+        chosenKind === undefined &&
+        !candidates.some((c) => c.sensitive || c.confidence === 'exact');
+      if (mayBeCase) {
+        const local = findMatchingLocalCase(cases, identifier, candidates.length === 0);
+        if (local !== undefined) {
+          sendJson(res, 200, { ...result, case: local, matchedBy: 'local_index' }, headOnly);
+          return;
+        }
+        const live = await tryLiveTraceLookup(identifier);
+        if (live !== undefined) {
+          registerCase(live);
+          sendJson(res, 200, { ...result, case: live, matchedBy: 'live_otel' }, headOnly);
+          return;
+        }
+      }
+      sendJson(res, 200, result, headOnly);
       return;
     }
 

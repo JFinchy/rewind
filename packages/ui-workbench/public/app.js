@@ -55,7 +55,10 @@ const state = {
   sandboxOverrideByCase: new Map(),
   paletteIdx: 0,
   lookupQuery: '',
+  lookupResult: null,
 };
+
+let lookupSeq = 0;
 
 /** @type {AbortController | null} */
 let sandboxAbortController = null;
@@ -445,7 +448,11 @@ function renderActiveLens() {
   if (state.lens === 'trace') {
     const el = qs('#view-trace');
     if (el instanceof HTMLElement) {
-      renderTraceView(el, { activeCase, lookupQuery: state.lookupQuery });
+      renderTraceView(el, {
+        activeCase,
+        lookupQuery: state.lookupQuery,
+        lookupResult: state.lookupResult,
+      });
     }
   } else if (state.lens === 'step') {
     const el = qs('#view-step');
@@ -655,20 +662,31 @@ function handleResetSandbox() {
 }
 
 /**
- * Looks up a trace or case ID via GET /api/trace/lookup?id=...
+ * Looks up any identifier via GET /api/lookup. The identifier is sent in a
+ * header so it never appears in a URL, and is dropped from state when sensitive.
  * @param {string} query
+ * @param {string} [kind] Kind the engineer chose when detection was not exact.
  */
-async function handleTraceLookup(query) {
-  state.lookupQuery = query;
+async function handleTraceLookup(query, kind) {
+  const seq = ++lookupSeq;
+  const suffix = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  state.lookupQuery = '';
+  state.lookupResult = null;
   try {
-    const data = await fetchJson(`/api/trace/lookup?id=${encodeURIComponent(query)}`);
-    if (!data?.case) {
-      showToast(`No matching trace or case for "${query}".`, 'err');
+    const data = await fetchJson(`/api/lookup${suffix}`, {
+      headers: { 'x-rewind-identifier': encodeURIComponent(query) },
+    });
+    if (seq !== lookupSeq) return;
+    const sensitive = (data.detection?.candidates ?? []).some((c) => c.sensitive);
+    state.lookupQuery = sensitive ? '' : query;
+    const foundCase = data.case;
+    if (!foundCase) {
+      state.lookupResult = { ...data, query };
+      renderActiveLens();
       return;
     }
     stopStagePlayback();
     cancelPendingSandboxFork();
-    const foundCase = data.case;
     state.caseCache.set(foundCase.id, foundCase);
     if (!state.cases.some((c) => c.id === foundCase.id)) {
       state.cases.push(foundCase);
@@ -680,8 +698,8 @@ async function handleTraceLookup(query) {
     showToast(`Loaded ${foundCase.title || foundCase.id}${matchInfo}.`, 'ok');
     renderActiveLens();
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Trace lookup failed';
-    showToast(`Trace lookup failed: ${msg}`, 'err');
+    const msg = err instanceof Error ? err.message : 'Lookup failed';
+    showToast(`Lookup failed: ${msg}`, 'err');
   }
 }
 
@@ -863,7 +881,8 @@ function bindEvents() {
   if (traceEl instanceof HTMLElement) {
     initTraceView(traceEl, {
       onJumpLens: (lens, entryPointId) => switchLens(lens, { entryPointId }),
-      onTraceLookup: (query) => void handleTraceLookup(query),
+      onTraceLookup: (query, kind) => void handleTraceLookup(query, kind),
+      getLookupQuery: () => state.lookupResult?.query ?? '',
     });
   }
 

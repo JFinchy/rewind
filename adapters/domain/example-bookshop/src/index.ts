@@ -1,0 +1,73 @@
+import {
+  SCHEMA_VERSION,
+  type DomainPack,
+  type DomainPackManifest,
+  type RawSubjectResolution,
+  type SubjectAdapter,
+  type SubjectQuery,
+} from '@rewind/core-model';
+
+/** Manifest for a fictional bookshop. Every identifier format here is invented. */
+export const BOOKSHOP_MANIFEST: DomainPackManifest = {
+  schemaVersion: SCHEMA_VERSION,
+  packId: 'example-bookshop',
+  subjectType: 'customer',
+  identifierKinds: [
+    {
+      kind: 'customer_email',
+      label: 'Customer email',
+      sensitive: true,
+      exactPattern: '^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$',
+    },
+    {
+      kind: 'customer_id',
+      label: 'Customer id',
+      sensitive: false,
+      exactPattern: '^CUS-\\d{4}$',
+      likelyPattern: '^\\d{4,6}$',
+    },
+    {
+      kind: 'order_number',
+      label: 'Order number',
+      sensitive: false,
+      exactPattern: '^BK-\\d{6}$',
+      likelyPattern: '^\\d{6}$',
+    },
+    {
+      kind: 'gift_card',
+      label: 'Gift card',
+      sensitive: true,
+      exactPattern: '^GC-\\d{4}-\\d{4}$',
+    },
+  ],
+};
+
+/** Synthetic fixture rows: identifier value to fixture customer ids. */
+const FIXTURES: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  customer_email: {
+    'ada.reader@example.com': ['CUS-0001'],
+    'shared.household@example.com': ['CUS-0002', 'CUS-0003'],
+  },
+  customer_id: { 'CUS-0001': ['CUS-0001'], 'CUS-0002': ['CUS-0002'] },
+  order_number: { 'BK-000123': ['CUS-0001'], 'BK-000456': ['CUS-0002'] },
+};
+
+/** Fixture-backed subject adapter. It cannot search gift cards, and says so. */
+export function createBookshopSubjectAdapter(): SubjectAdapter {
+  return {
+    async resolveSubject(query: SubjectQuery): Promise<RawSubjectResolution> {
+      if (!Object.hasOwn(FIXTURES, query.kind)) return { status: 'unsupported' };
+      const rows = FIXTURES[query.kind]!;
+      const key =
+        query.kind === 'customer_email' ? query.value.toLowerCase() : query.value;
+      if (!Object.hasOwn(rows, key)) return { status: 'not_found' };
+      return { status: 'found', nativeIds: rows[key]! };
+    },
+  };
+}
+
+/** The example pack, loadable with `--pack`. */
+export const domainPack: DomainPack = {
+  manifest: BOOKSHOP_MANIFEST,
+  subjectAdapter: createBookshopSubjectAdapter(),
+};

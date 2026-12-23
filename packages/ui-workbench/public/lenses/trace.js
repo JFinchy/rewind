@@ -199,7 +199,7 @@ function setHopHighlight(container, hopId, active) {
 /**
  * Attaches delegated listeners to the Trace container once.
  * @param {HTMLElement} container
- * @param {{ onJumpLens: (lens: string, entryPointId?: string) => void, onTraceLookup: (query: string) => void }} callbacks
+ * @param {{ onJumpLens: (lens: string, entryPointId?: string) => void, onTraceLookup: (query: string, kind?: string) => void, getLookupQuery: () => string }} callbacks
  */
 export function initTraceView(container, callbacks) {
   if (boundContainers.has(container)) return;
@@ -219,7 +219,11 @@ export function initTraceView(container, callbacks) {
     if (!btn) return;
     const action = btn.getAttribute('data-action');
     const entryId = btn.getAttribute('data-entry-id') ?? undefined;
-    if (action === 'jump-step') {
+    if (action === 'choose-kind') {
+      const query = callbacks.getLookupQuery();
+      const kind = btn.getAttribute('data-kind') ?? undefined;
+      if (query && kind) callbacks.onTraceLookup(query, kind);
+    } else if (action === 'jump-step') {
       callbacks.onJumpLens('step', entryId);
     } else if (action === 'jump-history') {
       callbacks.onJumpLens('history', entryId);
@@ -247,12 +251,61 @@ export function initTraceView(container, callbacks) {
   });
 }
 
+const RESOLUTION_TEXT = {
+  found: 'Subject found.',
+  not_found: 'No subject matches this identifier.',
+  unsupported: "Can't tell: this subject source cannot search by that kind.",
+  error: "Can't tell: the subject source did not answer.",
+};
+
+/**
+ * Renders detection candidates and subject resolution. Shows kinds and opaque
+ * refs only, never the identifier itself.
+ * @param {any} result
+ * @returns {string}
+ */
+function renderLookupResult(result) {
+  if (!result?.detection) return '';
+  const { status, candidates } = result.detection;
+  const resolution = result.resolution;
+  let summary;
+  if (resolution) {
+    summary = RESOLUTION_TEXT[resolution.status] ?? RESOLUTION_TEXT.error;
+  } else if (status === 'unrecognized') {
+    summary = "Can't tell what this identifier is, and no trace or case matches it.";
+  } else {
+    summary = "Can't tell which kind this is. Choose one to continue.";
+  }
+  const choices = resolution
+    ? ''
+    : candidates
+        .map(
+          (c) =>
+            `<button type="button" class="btn btn-sm" data-action="choose-kind" data-kind="${escapeHtml(c.kind)}">${escapeHtml(c.label)} (${escapeHtml(c.confidence)})</button>`
+        )
+        .join('');
+  const subjects = (resolution?.subjects ?? [])
+    .map(
+      (s) =>
+        `<div class="mono">${escapeHtml(s.subjectType)} · ${escapeHtml(s.ref.slice(0, 24))}…</div>`
+    )
+    .join('');
+  return `
+    <div class="info-card" role="status">
+      <div class="info-title"><span>LOOKUP</span><span class="badge b-slate">${escapeHtml(status)}</span></div>
+      <div>${escapeHtml(summary)}</div>
+      ${choices ? `<div class="op-fields-row">${choices}</div>` : ''}
+      ${subjects}
+    </div>
+  `;
+}
+
 /**
  * Renders the Trace (Investigate) lens into the target section.
  * @param {HTMLElement} container
  * @param {{ activeCase: any, lookupQuery?: string }} state
  */
-export function renderTraceView(container, { activeCase, lookupQuery = '' }) {
+export function renderTraceView(container, { activeCase, lookupQuery = '', lookupResult = null }) {
   if (!activeCase) {
     container.innerHTML = '<div class="empty-state">Select a case to inspect its trace hops and correlated logs.</div>';
     return;
@@ -355,17 +408,20 @@ export function renderTraceView(container, { activeCase, lookupQuery = '' }) {
       </div>
 
       <form id="trace-lookup-form" class="lookup-form">
-        <label class="sr-only" for="trace-lookup-input">Lookup trace ID or case ID</label>
+        <label class="sr-only" for="trace-lookup-input">Lookup any identifier, trace ID or case ID</label>
         <input
           id="trace-lookup-input"
           type="search"
           class="lookup-input mono"
-          placeholder="Paste trace ID or case ID…"
+          placeholder="Paste an identifier or trace ID…"
+          autocomplete="off"
           value="${escapeHtml(lookupQuery)}"
         />
         <button type="submit" class="btn btn-primary btn-sm">Lookup</button>
       </form>
     </div>
+
+    ${renderLookupResult(lookupResult)}
 
     <div class="split-2col">
       <div class="pane-left">

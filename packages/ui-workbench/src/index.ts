@@ -16,3 +16,4 @@ export {
   type BuildVisualStageInput,
 } from './visual-stage.js';
 export type * from './types.js';
+export * from './lookup.js';

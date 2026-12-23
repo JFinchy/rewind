@@ -1,3 +1,4 @@
+import type { DomainPack } from '@rewind/core-model';
 import type http from 'node:http';
 import type {
   SandboxFlagArmTelemetry,
@@ -239,6 +240,8 @@ export interface WorkbenchServerOptions {
   readonly sandboxConfigs?:
     | ReadonlyMap<string, SandboxCaseConfig>
     | Readonly<Record<string, SandboxCaseConfig>>;
+  /** Optional domain pack enabling subject lookup. */
+  readonly domainPack?: DomainPack;
 }
 
 /** Running or ready local HTTP workbench server instance. */
