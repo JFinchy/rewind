@@ -682,7 +682,8 @@ async function handleTraceLookup(query, kind) {
     const foundCase = data.case;
     if (!foundCase) {
       // The value is kept only while a kind still has to be chosen.
-      state.lookupResult = data.resolution ? data : { ...data, query };
+      state.lookupResult =
+        data.resolution || data.telemetry ? data : { ...data, query };
       renderActiveLens();
       return;
     }

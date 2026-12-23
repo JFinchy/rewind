@@ -818,8 +818,12 @@ export function createJaegerAdapter(config: JaegerAdapterConfig): JaegerAdapter 
     const response = await fetchFn(url, buildRequestInit());
     if (!response.ok) {
       const snippet = await readSanitizedErrorSnippet(response);
-      throw new Error(
-        `Jaeger fetchTrace(${normalizedTraceId}) failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
+      // `status` lets a caller tell "no such trace" (404) from a failure.
+      throw Object.assign(
+        new Error(
+          `Jaeger fetchTrace(${normalizedTraceId}) failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
+        ),
+        { status: response.status },
       );
     }
     const rawJson = await readBoundedJson(response);

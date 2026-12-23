@@ -65,7 +65,7 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 4310;
 const MAX_CACHED_LIVE_CASES = 20;
-const HEX_TRACE_ID_RE = /^[0-9a-f]{16,32}$/i;
+const BACKEND_TRACE_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
 const MIN_TRACE_PREFIX_LENGTH = 8;
 const REVEALED_QUERY_RE = /(?:^|[?&])(?:revealed|unmasked)=true(?:&|$)/i;
 
@@ -443,6 +443,23 @@ function isAllowedStaticRelPath(relPath: string): boolean {
   return false;
 }
 
+/** What asking the telemetry backends for one trace id established. */
+type LiveLookup =
+  | { readonly status: 'found'; readonly case: WorkbenchCase }
+  /** Every configured backend answered that it has no such trace. */
+  | { readonly status: 'not_found' }
+  /** A backend failed, or its trace could not be turned into a case. */
+  | { readonly status: 'error' }
+  /** Nothing was asked: no backend, or not a value that may go into a URL. */
+  | { readonly status: 'not_queried' };
+
+/** True when a trace id may be placed into a backend URL. */
+function mayQueryBackendFor(query: string): boolean {
+  // An all-digit string is more likely an account or card number than a trace
+  // id, so it is never put into a backend URL.
+  return BACKEND_TRACE_ID_RE.test(query) && /[a-f]/i.test(query);
+}
+
 /**
  * Create a loopback-only, strictly read-only local HTTP workbench server.
  */
@@ -531,55 +548,57 @@ export function createWorkbenchServer(
     }
   }
 
-  async function tryLiveTraceLookup(
-    query: string,
-  ): Promise<WorkbenchCase | undefined> {
+  async function tryLiveTraceLookup(query: string): Promise<LiveLookup> {
     if (
       (options?.tempoUrl === undefined && options?.jaegerUrl === undefined) ||
-      !HEX_TRACE_ID_RE.test(query)
+      !mayQueryBackendFor(query)
     ) {
-      return undefined;
+      return { status: 'not_queried' };
     }
 
     const masker = createSessionMasker();
-    let trace: NormalizedTrace | undefined;
-
+    const fetchers: (() => Promise<NormalizedTrace>)[] = [];
     if (options.tempoUrl !== undefined) {
-      try {
-        const tempo = createTempoAdapter({
-          baseUrl: options.tempoUrl,
-          masker,
-        });
-        trace = await tempo.fetchTrace(query);
-      } catch {
-        trace = undefined;
-      }
+      const baseUrl = options.tempoUrl;
+      fetchers.push(() => createTempoAdapter({ baseUrl, masker }).fetchTrace(query));
+    }
+    if (options.jaegerUrl !== undefined) {
+      const baseUrl = options.jaegerUrl;
+      fetchers.push(() => createJaegerAdapter({ baseUrl, masker }).fetchTrace(query));
     }
 
-    if (trace === undefined && options.jaegerUrl !== undefined) {
+    let trace: NormalizedTrace | undefined;
+    let failed = false;
+    for (const fetchTrace of fetchers) {
       try {
-        const jaeger = createJaegerAdapter({
-          baseUrl: options.jaegerUrl,
-          masker,
-        });
-        trace = await jaeger.fetchTrace(query);
-      } catch {
-        trace = undefined;
+        const answer = await fetchTrace();
+        if (answer.spans.length > 0) {
+          trace = answer;
+          break;
+        }
+        // Success without spans is not a clear "no such trace".
+        failed = true;
+      } catch (err: unknown) {
+        if ((err as { status?: unknown }).status !== 404) failed = true;
       }
     }
 
     if (trace === undefined) {
-      return undefined;
+      return { status: failed ? 'error' : 'not_found' };
     }
 
     try {
       let lokiLogs: readonly TelemetryLog[] = [];
+      let logsUnavailable = false;
       if (options.lokiUrl !== undefined) {
         const loki = createLokiAdapter({
           baseUrl: options.lokiUrl,
           masker,
         });
-        lokiLogs = await loki.queryLogsByTraceId(query).catch(() => []);
+        lokiLogs = await loki.queryLogsByTraceId(query).catch(() => {
+          logsUnavailable = true;
+          return [];
+        });
       }
 
       const templateCase =
@@ -590,7 +609,7 @@ export function createWorkbenchServer(
         ) ?? [...cases.values()][0];
 
       if (templateCase === undefined) {
-        return undefined;
+        return { status: 'error' };
       }
 
       const stepModel = stepThrough({
@@ -620,9 +639,11 @@ export function createWorkbenchServer(
         title: `${templateCase.appId} — Live Trace ${trace.traceId.slice(0, 8)}`,
         source: 'live_otel',
         traceId: trace.traceId,
-        statusLabel: trace.spans.some((s) => s.statusCode === 'error')
-          ? 'Live OTel · Error · Masked'
-          : 'Live OTel · Masked',
+        statusLabel: `${
+          trace.spans.some((s) => s.statusCode === 'error')
+            ? 'Live OTel · Error · Masked'
+            : 'Live OTel · Masked'
+        }${logsUnavailable ? ' · Logs unavailable' : ''}`,
         totalDurationMs,
         hops,
         stepModel,
@@ -632,9 +653,9 @@ export function createWorkbenchServer(
         prReview,
       };
       validateRegisteredCase(liveCase);
-      return liveCase;
+      return { status: 'found', case: liveCase };
     } catch {
-      return undefined;
+      return { status: 'error' };
     }
   }
 
@@ -654,6 +675,12 @@ export function createWorkbenchServer(
     }
 
     const headOnly = method === 'HEAD';
+    // Every route, static files included: blocks DNS-rebinding reads.
+    if (!isLoopbackHostHeader(req.headers.host)) {
+      sendJson(res, 403, { error: 'Forbidden host' }, headOnly);
+      return;
+    }
+
     const rawUrl = req.url ?? '/';
     let parsedUrl: URL;
     try {
@@ -886,10 +913,19 @@ export function createWorkbenchServer(
         return;
       }
 
-      const liveMatch = await tryLiveTraceLookup(idQuery);
-      if (liveMatch !== undefined) {
-        registerCase(liveMatch);
-        sendJson(res, 200, { case: liveMatch, matchedBy: 'live_otel' }, headOnly);
+      const live = await tryLiveTraceLookup(idQuery);
+      if (live.status === 'found') {
+        registerCase(live.case);
+        sendJson(res, 200, { case: live.case, matchedBy: 'live_otel' }, headOnly);
+        return;
+      }
+      if (live.status === 'error') {
+        sendJson(
+          res,
+          502,
+          { error: "Can't tell: the telemetry backend did not answer" },
+          headOnly,
+        );
         return;
       }
 
@@ -899,11 +935,7 @@ export function createWorkbenchServer(
 
     if (pathname === '/api/lookup') {
       // The identifier may be personal data, so it travels in a header and
-      // never in the URL. The Host check blocks DNS-rebinding reads.
-      if (!isLoopbackHostHeader(req.headers.host)) {
-        sendJson(res, 403, { error: 'Forbidden host' }, headOnly);
-        return;
-      }
+      // never in the URL.
       if ([...parsedUrl.searchParams.keys()].some((key) => key !== 'kind')) {
         sendJson(
           res,
@@ -938,14 +970,15 @@ export function createWorkbenchServer(
           sendJson(res, 200, { ...result, case: local, matchedBy: 'local_index' }, headOnly);
           return;
         }
-        // An all-digit string is more likely an account or card number than
-        // a trace id, so it is never put into a backend URL.
-        const live = /[a-f]/i.test(identifier)
-          ? await tryLiveTraceLookup(identifier)
-          : undefined;
-        if (live !== undefined) {
-          registerCase(live);
-          sendJson(res, 200, { ...result, case: live, matchedBy: 'live_otel' }, headOnly);
+        const live = await tryLiveTraceLookup(identifier);
+        if (live.status === 'found') {
+          registerCase(live.case);
+          sendJson(res, 200, { ...result, case: live.case, matchedBy: 'live_otel' }, headOnly);
+          return;
+        }
+        if (live.status === 'error') {
+          // A failed backend is not an empty one.
+          sendJson(res, 200, { ...result, telemetry: { status: 'error' } }, headOnly);
           return;
         }
       }

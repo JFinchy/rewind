@@ -270,7 +270,9 @@ function renderLookupResult(result) {
   const resolution = result.resolution;
   let summary;
   const matches = resolution?.subjects?.length ?? 0;
-  if (matches > 1) {
+  if (result.telemetry?.status === 'error') {
+    summary = "Can't tell: the telemetry backend did not answer, so this trace may or may not exist.";
+  } else if (matches > 1) {
     summary = `${matches} subjects match this identifier. Can't tell which one is meant.`;
   } else if (resolution) {
     summary = RESOLUTION_TEXT[resolution.status] ?? RESOLUTION_TEXT.error;

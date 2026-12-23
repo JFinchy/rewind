@@ -128,6 +128,43 @@ describe('identifier lookup privacy and ambiguity', () => {
     }
   });
 
+  it('checks the Host header on every route', async () => {
+    await boot();
+    const routes = ['/', '/app.js', '/api/health', '/api/workbench', '/api/trace/lookup?id=x'];
+    for (const route of routes) {
+      expect((await get(route, undefined, { host: 'evil.example' })).status).toBe(403);
+    }
+    expect((await get('/api/health', undefined, { host: 'localhost:1' })).status).toBe(200);
+  });
+
+  it("reports a failing backend as can't tell, and a 404 as absent", async () => {
+    let status = 500;
+    let hits = 0;
+    const backend = http.createServer((_req, res) => {
+      hits += 1;
+      res.writeHead(status).end();
+    });
+    await new Promise<void>((r) => backend.listen(0, '127.0.0.1', r));
+    const address = backend.address();
+    const port = typeof address === 'object' && address !== null ? address.port : 0;
+    try {
+      await boot({ jaegerUrl: `http://127.0.0.1:${port}` });
+      const id = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+      expect(JSON.parse((await get('/api/lookup', id)).body).telemetry).toEqual({ status: 'error' });
+      expect((await get(`/api/trace/lookup?id=${id}`)).status).toBe(502);
+      status = 404;
+      expect(JSON.parse((await get('/api/lookup', id)).body).telemetry).toBeUndefined();
+      expect((await get(`/api/trace/lookup?id=${id}`)).status).toBe(404);
+      // All digits never reach a backend, on either route.
+      hits = 0;
+      await get('/api/lookup', '4111111111111111');
+      await get('/api/trace/lookup?id=4111111111111111');
+      expect(hits).toBe(0);
+    } finally {
+      backend.close();
+    }
+  });
+
   it('still finds cases by trace id without a pack', async () => {
     await boot({ domainPack: undefined });
     const workbench = JSON.parse((await get('/api/workbench')).body);
