@@ -120,6 +120,7 @@ function getEffectiveStepModel(activeCase) {
  */
 function getActiveEntryLabel(activeCase) {
   if (!activeCase) return 'Loading…';
+  if (activeCase.unmapped) return 'Unknown code';
   const entryPoints = activeCase.codeMap?.entryPoints ?? [];
   const stepEntryId = activeCase.stepModel?.entryPointId;
   const matched = entryPoints.find((ep) => ep.id === stepEntryId) ?? entryPoints[0];
@@ -427,9 +428,16 @@ function renderChrome() {
     stagePill.textContent = `${stageCount} ${stageCount === 1 ? 'step' : 'steps'}`;
   }
 
+  // A zero would read as "nothing ran" or "nothing changed".
+  if (activeCase?.unmapped) {
+    for (const pill of [stepPill, histPill, stagePill]) {
+      if (pill) pill.textContent = '—';
+    }
+  }
+
   const prPill = qs('#nav-pill-pr');
   if (prPill) {
-    const pr = activeCase?.prReview;
+    const pr = activeCase?.unmapped ? null : activeCase?.prReview;
     if (pr && pr.prNumber !== null && pr.prNumber !== undefined) {
       prPill.textContent = `#${pr.prNumber}`;
     } else if (pr) {

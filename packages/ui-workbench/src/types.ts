@@ -131,8 +131,8 @@ export interface WorkbenchCase {
   readonly commitSha: string;
   readonly branchLabel: string;
   readonly source: WorkbenchCaseSource;
-  /** `false` when the trace records no commit, so the map may not match it. */
-  readonly mapCommitVerified?: boolean;
+  /** No loaded case has the trace's commit: recorded hops and logs only. */
+  readonly unmapped?: boolean;
   readonly traceId: string;
   readonly statusLabel: string;
   readonly totalDurationMs: number;

@@ -11,6 +11,7 @@ import {
   type TelemetryLog,
   type TelemetrySpan,
 } from '@rewind/core-model';
+import { createTextScrubber } from './scrub.js';
 import {
   DEFAULT_SAFE_ALLOWLIST,
   MaskerRefusalError,
@@ -305,6 +306,18 @@ export function createSessionMasker(
     policy.allowlist.map((entry) => entry.toLowerCase()),
   );
   const sessionKey = randomBytes(32);
+  const scrub = createTextScrubber(options?.sensitivePatterns, options?.textScrub);
+  // Keys are names, not values: only personal shapes are removed from them.
+  const scrubKey = createTextScrubber(options?.sensitivePatterns, 'patterns');
+
+  /** A cleartext field, or `masked` when scrubbing leaves nothing of it. */
+  function allowedField(key: string, raw: string, fingerprint?: string): MaskedField {
+    const display = scrub(raw);
+    const rest = fingerprint !== undefined ? { fingerprint } : {};
+    return display !== raw && display.replaceAll('[masked]', '').trim() === ''
+      ? { key, state: 'masked', display: '[masked]', ...rest }
+      : { key, state: 'allowed', display, ...rest };
+  }
 
   function isAllowlisted(key: string): boolean {
     return allowlistLookup.has(key.trim().toLowerCase());
@@ -387,12 +400,7 @@ export function createSessionMasker(
 
     const fingerprint = computeHmac(key, field.display);
     if (isAllowlisted(key)) {
-      return {
-        key,
-        state: 'allowed',
-        display: field.display,
-        fingerprint,
-      };
+      return allowedField(key, field.display, fingerprint);
     }
 
     return {
@@ -404,6 +412,12 @@ export function createSessionMasker(
   }
 
   function maskField(key: string, value: unknown): MaskedField {
+    const field = classifyField(key, value);
+    const shown = scrubKey(key);
+    return shown === key ? field : { ...field, key: shown };
+  }
+
+  function classifyField(key: string, value: unknown): MaskedField {
     if (value === null || value === undefined || value === '') {
       return {
         key,
@@ -427,10 +441,7 @@ export function createSessionMasker(
     const fingerprint = fingerprintValue(key, value);
 
     if (isAllowlisted(key) && isPrimitiveScalar(value)) {
-      const display = safePrimitiveDisplay(value);
-      return fingerprint !== undefined
-        ? { key, state: 'allowed', display, fingerprint }
-        : { key, state: 'allowed', display };
+      return allowedField(key, safePrimitiveDisplay(value), fingerprint);
     }
 
     return fingerprint !== undefined
@@ -453,7 +464,7 @@ export function createSessionMasker(
       return '[pre-redacted]';
     }
     if (isAllowlisted('status.message') || isAllowlisted('statusMessage')) {
-      return rawMessage;
+      return scrub(rawMessage);
     }
     return '[masked]';
   }
@@ -471,7 +482,7 @@ export function createSessionMasker(
         ? { parentSpanId: raw.parentSpanId }
         : {}),
       traceId: raw.traceId,
-      name: raw.name,
+      name: scrub(raw.name),
       startTimeUnixNano: raw.startTimeUnixNano,
       endTimeUnixNano: raw.endTimeUnixNano,
       attributes,

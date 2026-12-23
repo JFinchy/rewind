@@ -1,3 +1,4 @@
+import { renderUnmapped } from '../lib/unmapped.js';
 import { escapeHtml, shortSha } from '../lib/dom.js';
 
 const boundContainers = new WeakSet();
@@ -174,6 +175,7 @@ export function initPrView(container, callbacks) {
  * }} uiState
  */
 export function renderPrView(container, activeCase, uiState) {
+  if (renderUnmapped(container, activeCase)) return;
   const pr = activeCase?.prReview;
   if (!activeCase || !pr) {
     container.innerHTML = '<div class="empty-state">No PR Review diff model available for this case.</div>';

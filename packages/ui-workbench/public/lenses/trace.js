@@ -1,5 +1,6 @@
 import { escapeHtml, formatDurationMs, qs, qsa, shortSha } from '../lib/dom.js';
 import { renderCard, renderComparison, renderHistory } from '../lib/subject-view.js';
+import { UNMAPPED_MESSAGE } from '../lib/unmapped.js';
 
 const boundContainers = new WeakSet();
 
@@ -435,8 +436,8 @@ export function renderTraceView(
           <span class="badge ${statusTone}">${escapeHtml(statusText)} · ${escapeHtml(formatDurationMs(activeCase.totalDurationMs))}</span>
           <span class="badge b-slate">Masked</span>
           ${
-            activeCase.mapCommitVerified === false
-              ? `<span class="badge b-amber">Map commit unverified · ${escapeHtml(shortSha(activeCase.commitSha))}</span>`
+            activeCase.unmapped
+              ? `<span class="badge b-amber">${escapeHtml(UNMAPPED_MESSAGE)}</span>`
               : `<span class="badge b-blue">Map verified · ${escapeHtml(shortSha(activeCase.commitSha))}</span>`
           }
         </div>
@@ -468,7 +469,7 @@ export function renderTraceView(
 
       <aside class="pane-right" aria-label="Operation and correlated logs">
         <div class="insp-panel-body">
-          <div class="info-card">
+          <div class="info-card"${activeCase.unmapped ? ' hidden' : ''}>
             <div class="info-title">
               <span>OPERATION (CLICK TOKEN TO STEP THROUGH)</span>
               <span class="badge b-blue">${escapeHtml(activeCase.operationKind || 'Operation')}</span>

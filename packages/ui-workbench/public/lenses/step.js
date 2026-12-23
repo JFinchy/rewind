@@ -1,3 +1,4 @@
+import { renderUnmapped } from '../lib/unmapped.js';
 import {
   escapeHtml,
   formatDurationMs,
@@ -608,6 +609,7 @@ export function initStepView(container, callbacks) {
  * }} state
  */
 export function renderStepView(container, state) {
+  if (renderUnmapped(container, state.activeCase)) return;
   const { activeCase } = state;
   const effectiveStepModel = state.sandboxOverride?.stepModel ?? activeCase?.stepModel;
   if (!activeCase || !effectiveStepModel) {

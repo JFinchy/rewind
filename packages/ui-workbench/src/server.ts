@@ -50,12 +50,13 @@ import {
   readIdentifierHeader,
 } from './lookup.js';
 import { buildPrReviewModel } from './pr-review.js';
+import { buildUnmappedCase, UNMAPPED_MESSAGE } from './unmapped.js';
 import {
   compareCases,
   createCardBuilder,
-  createSpanNameScrubber,
   createSubjectDirectory,
   rootRequestMethod,
+  sensitivePatternsOf,
   type RememberedSubject,
 } from './subjects.js';
 import type {
@@ -457,6 +458,11 @@ function isAllowedStaticRelPath(relPath: string): boolean {
   return false;
 }
 
+/** A case built from one trace, as opposed to a loaded code map. */
+function isTraceCase(item: WorkbenchCase): boolean {
+  return item.source === 'live_otel' || item.source === 'imported_capture';
+}
+
 /** What asking the telemetry backends for one trace id established. */
 type LiveLookup =
   | { readonly status: 'found'; readonly case: WorkbenchCase }
@@ -514,9 +520,13 @@ export function createWorkbenchServer(
   const subjects = createSubjectDirectory();
   const identifierLookup = createIdentifierLookup(options?.domainPack, subjects.remember);
   const buildCard = createCardBuilder(options?.domainPack);
-  const scrubSpanNames = createSpanNameScrubber(options?.domainPack);
+  const sensitivePatterns = sensitivePatternsOf(options?.domainPack);
+  // Every masker that ingests telemetry knows the pack's sensitive formats.
+  const newMasker = () => createSessionMasker({ sensitivePatterns });
   // One masker for imports, so history can match on its fingerprints.
-  const importMasker = createSessionMasker();
+  const importMasker = createSessionMasker({
+    sensitivePatterns: sensitivePatternsOf(options?.domainPack),
+  });
   const imported = new Map<string, NormalizedTrace>();
   const replayability = new Map<string, { verdict: Replayability; method?: string }>();
   const historyTraceIds = new Set<string>();
@@ -544,8 +554,6 @@ export function createWorkbenchServer(
 
   function registerCase(workbenchCase: WorkbenchCase): void {
     validateRegisteredCase(workbenchCase);
-    const isTraceCase = (item: WorkbenchCase): boolean =>
-      item.source === 'live_otel' || item.source === 'imported_capture';
     if (isTraceCase(workbenchCase)) {
       if (cases.has(workbenchCase.id)) {
         cases.delete(workbenchCase.id);
@@ -588,7 +596,7 @@ export function createWorkbenchServer(
       return { status: 'not_queried' };
     }
 
-    const masker = createSessionMasker();
+    const masker = newMasker();
     const fetchers: (() => Promise<NormalizedTrace>)[] = [];
     if (options.tempoUrl !== undefined) {
       const baseUrl = options.tempoUrl;
@@ -622,14 +630,24 @@ export function createWorkbenchServer(
     return buildTraceCase(trace, query, masker);
   }
 
+  /** Check a case built from a trace and remember what playback may rely on. */
+  function registered(trace: NormalizedTrace, built: WorkbenchCase): LiveLookup {
+    validateRegisteredCase(built);
+    const method = rootRequestMethod(trace);
+    replayability.set(trace.traceId, {
+      verdict: classifyReplayability(trace),
+      ...(method !== undefined ? { method } : {}),
+    });
+    return { status: 'found', case: built };
+  }
+
   async function buildTraceCase(
-    masked: NormalizedTrace,
+    trace: NormalizedTrace,
     query: string,
     masker: ReturnType<typeof createSessionMasker>,
     source: 'live_otel' | 'imported_capture' = 'live_otel',
   ): Promise<LiveLookup> {
     try {
-      const trace = scrubSpanNames(masked);
       let lokiLogs: readonly TelemetryLog[] = [];
       let logsUnavailable = false;
       if (options?.lokiUrl !== undefined && source === 'live_otel') {
@@ -643,13 +661,39 @@ export function createWorkbenchServer(
         });
       }
 
-      const sameCommit = [...cases.values()].find(
-        (c) => trace.commitSha !== undefined && c.commitSha === trace.commitSha,
-      );
-      const templateCase = sameCommit ?? [...cases.values()][0];
+      const isLive = source === 'live_otel';
+      const id = `${isLive ? 'live' : 'imported'}-${trace.traceId.slice(0, 12)}`;
+      const statusLabel = [
+        isLive ? 'Live OTel' : 'Imported capture',
+        ...(trace.spans.some((s) => s.statusCode === 'error') ? ['Error'] : []),
+        'Masked',
+        ...(logsUnavailable ? ['Logs unavailable'] : []),
+      ].join(' · ');
+      const correlatedLogs = lokiLogs.length > 0 ? lokiLogs : trace.logs;
+      const { totalDurationMs, hops } = deriveLiveTraceDurationAndHops(trace);
 
+      // Another commit's code says nothing about this trace, so a code map is
+      // used only when exactly one loaded one has the trace's own commit.
+      const sameCommit = [...cases.values()].filter(
+        (c) =>
+          !isTraceCase(c) &&
+          trace.commitSha !== undefined &&
+          c.commitSha === trace.commitSha,
+      );
+      const maps = new Set(sameCommit.map((c) => c.codeMap.manifest.contentHash));
+      const templateCase = maps.size === 1 ? sameCommit[0] : undefined;
       if (templateCase === undefined) {
-        return { status: 'error' };
+        const unmapped = buildUnmappedCase({
+          trace,
+          logs: correlatedLogs,
+          id,
+          title: `${isLive ? 'Live' : 'Imported'} Trace ${trace.traceId.slice(0, 8)} — unknown code`,
+          source,
+          statusLabel,
+          totalDurationMs,
+          hops,
+        });
+        return registered(trace, unmapped);
       }
 
       const stepModel = stepThrough({
@@ -659,6 +703,18 @@ export function createWorkbenchServer(
         manifest: templateCase.codeMap.manifest,
       });
 
+      // A ledger describes one entry point; another one's history is not borrowed.
+      const historyLedger =
+        templateCase.historyLedger.entryPointId === stepModel.entryPointId
+          ? templateCase.historyLedger
+          : {
+              ...templateCase.historyLedger,
+              entryPointId: stepModel.entryPointId,
+              baseCommitSha: null,
+              entries: [],
+              tierCounts: { changedPath: 0, editedLogic: 0, outsidePath: 0 },
+            };
+
       const visualStage = buildVisualStageForCase({
         codeMap: templateCase.codeMap,
         stepModel,
@@ -667,42 +723,28 @@ export function createWorkbenchServer(
         headCommitSha: templateCase.commitSha,
         codeMap: templateCase.codeMap,
         stepModel,
-        historyLedger: templateCase.historyLedger,
+        historyLedger,
       });
 
-      const { totalDurationMs, hops } = deriveLiveTraceDurationAndHops(trace);
       const { sandboxFlags: _omittedSandboxFlags, ...templateWithoutSandbox } =
         templateCase;
-      const isLive = source === 'live_otel';
-      const origin = isLive ? 'Live OTel' : 'Imported capture';
       const liveCase: WorkbenchCase = {
         ...templateWithoutSandbox,
-        id: `${isLive ? 'live' : 'imported'}-${trace.traceId.slice(0, 12)}`,
+        id,
         title: `${templateCase.appId} — ${isLive ? 'Live' : 'Imported'} Trace ${trace.traceId.slice(0, 8)}`,
         source,
-        mapCommitVerified: sameCommit !== undefined,
         traceId: trace.traceId,
-        statusLabel: [
-          origin,
-          ...(trace.spans.some((s) => s.statusCode === 'error') ? ['Error'] : []),
-          'Masked',
-          ...(logsUnavailable ? ['Logs unavailable'] : []),
-        ].join(' · '),
+        statusLabel,
         totalDurationMs,
         hops,
         stepModel,
-        correlatedLogs: lokiLogs.length > 0 ? lokiLogs : trace.logs,
+        historyLedger,
+        correlatedLogs,
         visualStage,
         stepFrameBindings: {},
         prReview,
       };
-      validateRegisteredCase(liveCase);
-      const method = rootRequestMethod(trace);
-      replayability.set(trace.traceId, {
-        verdict: classifyReplayability(trace),
-        ...(method !== undefined ? { method } : {}),
-      });
-      return { status: 'found', case: liveCase };
+      return registered(trace, liveCase);
     } catch {
       return { status: 'error' };
     }
@@ -743,7 +785,7 @@ export function createWorkbenchServer(
       value: remembered.nativeId,
       ...(declared.service !== undefined ? { service: declared.service } : {}),
     };
-    const searchMasker = createSessionMasker();
+    const searchMasker = newMasker();
     const backends = [
       ...(options?.tempoUrl !== undefined
         ? [createTempoAdapter({ baseUrl: options.tempoUrl, masker: searchMasker })]
@@ -754,11 +796,13 @@ export function createWorkbenchServer(
     ];
     const sources = [
       createImportedHistoryAdapter({
+        sensitivePatterns,
         traces: [...imported.values()],
         masker: importMasker,
         knownEntryNames,
       }),
       createApmHistoryAdapter({
+        sensitivePatterns,
         backends,
         knownEntryNames,
         mayPutInUrl: (value) => searchableSubjectValue(pack.manifest, value) === value,
@@ -848,7 +892,11 @@ export function createWorkbenchServer(
       return true;
     }
     if (traceRoute![2] === 'replay') {
-      const refusal = replayRefusal(ids[0]!);
+      const refusal =
+        replayRefusal(ids[0]!) ??
+        (found[0]!.unmapped === true
+          ? `${UNMAPPED_MESSAGE}, so there are no steps to play back.`
+          : undefined);
       if (refusal !== undefined) {
         sendJson(res, 403, { error: refusal }, headOnly);
         return true;

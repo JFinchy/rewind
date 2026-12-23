@@ -91,6 +91,10 @@ export class MaskerRefusalError extends Error {
 export interface SessionMaskerOptions {
   readonly policy?: MaskPolicy;
   readonly extraAllowlist?: readonly string[];
+  /** Regular expression sources of identifiers that must never appear in cleartext. */
+  readonly sensitivePatterns?: readonly string[];
+  /** Defaults to `structural`, which is default-deny. See `createTextScrubber`. */
+  readonly textScrub?: 'structural' | 'patterns';
 }
 
 /** Ephemeral session-scoped PII scrubber and HMAC fingerprinter. */

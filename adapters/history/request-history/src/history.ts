@@ -18,8 +18,9 @@ const DEFAULT_LIMIT = 50;
 export type KnownEntryNames = () => ReadonlySet<string>;
 
 /** Span names are free text, so only names that match known code are shown. */
-function createRowMasker(known: KnownEntryNames) {
+function createRowMasker(known: KnownEntryNames, sensitivePatterns: readonly string[] = []) {
   const masker = createSessionMasker({
+    sensitivePatterns,
     policy: { allowlist: ['request.entry', 'service.name'], denyByDefault: true },
   });
   return {
@@ -71,6 +72,7 @@ export interface ApmHistoryOptions {
   readonly lookbackMs?: number;
   readonly limit?: number;
   readonly now?: () => number;
+  readonly sensitivePatterns?: readonly string[];
 }
 
 /** The default history adapter, built on the backends' trace search. */
@@ -78,7 +80,7 @@ export function createApmHistoryAdapter(options: ApmHistoryOptions): RequestHist
   const lookbackMs = options.lookbackMs ?? DEFAULT_LOOKBACK_MS;
   const limit = options.limit ?? DEFAULT_LIMIT;
   const now = options.now ?? Date.now;
-  const mask = createRowMasker(options.knownEntryNames);
+  const mask = createRowMasker(options.knownEntryNames, options.sensitivePatterns);
 
   function toRow(t: ApmTraceSummary): RequestHistoryRow {
     return {
@@ -148,13 +150,14 @@ export interface ImportedHistoryOptions {
   /** The masker that masked `traces`: matching compares its fingerprints. */
   readonly masker: SessionMasker;
   readonly knownEntryNames: KnownEntryNames;
+  readonly sensitivePatterns?: readonly string[];
 }
 
 /** History from imported captures. The raw id never leaves this process. */
 export function createImportedHistoryAdapter(
   options: ImportedHistoryOptions,
 ): RequestHistoryAdapter {
-  const mask = createRowMasker(options.knownEntryNames);
+  const mask = createRowMasker(options.knownEntryNames, options.sensitivePatterns);
 
   function toRow(trace: NormalizedTrace): RequestHistoryRow {
     const spans = [...trace.spans].sort((a, b) =>

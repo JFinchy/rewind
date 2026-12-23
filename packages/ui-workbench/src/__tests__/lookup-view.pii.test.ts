@@ -48,3 +48,37 @@ describe('lookup card rendering', () => {
     expect(renderHistory({ error: 'HTTP 500' })).toContain('HTTP 500');
   });
 });
+
+describe('an unmapped case', () => {
+  it("makes every lens say it can't tell which code produced the trace", async () => {
+    const activeCase = {
+      unmapped: true,
+      traceId: 'a'.repeat(32),
+      hops: [],
+      correlatedLogs: [],
+      codeMap: { entryPoints: [] },
+      stepModel: { steps: [] },
+      historyLedger: { entries: [] },
+      visualStage: { steps: [] },
+      prReview: { rows: [] },
+    };
+    const step = await load('lenses/step.js');
+    const history = await load('lenses/history.js');
+    const stage = await load('lenses/stage.js');
+    const pr = await load('lenses/pr.js');
+    const trace = await load('lenses/trace.js');
+    const draw: ((container: { innerHTML: string }) => void)[] = [
+      (c) => step.renderStepView(c, { activeCase }),
+      (c) => history.renderHistoryView(c, { activeCase }),
+      (c) => stage.renderStageView(c, activeCase, {}),
+      (c) => pr.renderPrView(c, activeCase, {}),
+      (c) => trace.renderTraceView(c, { activeCase }),
+    ];
+    for (const render of draw) {
+      const container = { innerHTML: '' };
+      render(container);
+      expect(container.innerHTML).toContain('Can&#39;t tell which code produced this trace');
+      expect(container.innerHTML).not.toContain('Map verified');
+    }
+  });
+});

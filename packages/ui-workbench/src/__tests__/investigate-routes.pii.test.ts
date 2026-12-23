@@ -11,6 +11,8 @@ const EMAIL = 'ada.reader@example.com';
 const READ_ID = 'a1'.repeat(16);
 const WRITE_ID = 'b2'.repeat(16);
 const PERSONAL = /ada\.reader|CUS-0001/;
+/** The commit of the first built-in sample case. */
+const KNOWN_SHA = '0dec0de0dec0de0dec0de0dec0de0dec0de0de00';
 
 let server: WorkbenchServer | undefined;
 const cleanups: (() => void)[] = [];
@@ -40,7 +42,7 @@ async function hexRef(identifier: string): Promise<string> {
   return body.resolution.subjects[0].ref.split(':')[1];
 }
 
-function jaegerTrace(traceID: string, method: string) {
+function jaegerTrace(traceID: string, method: string, sha: string | null = KNOWN_SHA) {
   return {
     traceID,
     processes: { p1: { serviceName: 'bookshop-web', tags: [] } },
@@ -55,6 +57,7 @@ function jaegerTrace(traceID: string, method: string) {
         tags: [
           { key: 'http.method', value: method },
           { key: 'bookshop.customer_id', value: 'CUS-0001' },
+          ...(sha === null ? [] : [{ key: 'commit.sha', value: sha }]),
         ],
       },
     ],
@@ -62,9 +65,9 @@ function jaegerTrace(traceID: string, method: string) {
 }
 
 /** A stand-in backend. `status` other than 200 fails every request. */
-async function backend(status = 200) {
+async function backend(status = 200, sha: string | null = KNOWN_SHA) {
   const urls: string[] = [];
-  const traces = [jaegerTrace(READ_ID, 'GET'), jaegerTrace(WRITE_ID, 'POST')];
+  const traces = [jaegerTrace(READ_ID, 'GET', sha), jaegerTrace(WRITE_ID, 'POST', sha)];
   const mock = http.createServer((req, res) => {
     urls.push(decodeURIComponent(req.url ?? ''));
     const one = traces.filter((t) => req.url?.includes(t.traceID));
@@ -139,17 +142,16 @@ describe('request history from a backend', () => {
     for (const spy of logs) expect(spy).not.toHaveBeenCalled();
 
     const opened = await get(`/api/traces/${READ_ID}/case`);
-    expect(opened.body.case.mapCommitVerified).toBe(false);
+    expect(opened.body.case.unmapped).toBeUndefined();
     // The span name carried an email; the loaded case must not.
     expect(opened.text).not.toContain('ada.reader');
-    expect(opened.body.case.hops[0].title).toBe('GET /people/[masked]');
+    expect(opened.body.case.hops[0].title).toBe('GET [masked]');
     expect((await get(`/api/traces/${READ_ID}/replay`)).status).toBe(200);
     const refused = await get(`/api/traces/${WRITE_ID}/replay`);
     expect(refused.status).toBe(403);
     expect(refused.body.error).toMatch(/Not replayable/);
     const compared = await get(`/api/compare?left=${READ_ID}&right=${WRITE_ID}`);
-    // Neither trace records its commit, so no difference is claimed.
-    expect(compared.body.comparison.status).toBe('cant_tell');
+    expect(compared.body.comparison.status).toBe('compared');
   });
 
   it('never opens a trace id that no history listed', async () => {
@@ -195,7 +197,9 @@ describe('request history from an imported capture', () => {
       JSON.stringify({
         resourceSpans: [
           {
-            resource: { attributes: [attr('service.name', 'bookshop-web')] },
+            resource: {
+              attributes: [attr('service.name', 'bookshop-web'), attr('commit.sha', KNOWN_SHA)],
+            },
             scopeSpans: [
               {
                 spans: [
@@ -235,6 +239,44 @@ describe('request history from an imported capture', () => {
     const res = await get(`/api/subjects/${await hexRef(EMAIL)}/history`);
     expect(res.body.history.status).toBe('unsupported');
   });
+});
+
+describe('a trace no loaded code can explain', () => {
+  for (const [label, sha] of [
+    ['records no commit', null],
+    ['records a commit no case has', 'f'.repeat(40)],
+  ] as const) {
+    it(`borrows no code map when it ${label}`, async () => {
+      const mock = await backend(200, sha);
+      await boot({ jaegerUrl: mock.url });
+      for (const res of [
+        await get('/api/lookup', READ_ID),
+        await get(`/api/trace/lookup?id=${WRITE_ID}`),
+      ]) {
+        const found = res.body.case;
+        expect(found.unmapped).toBe(true);
+        expect(found.stepModel.steps).toEqual([]);
+        expect(found.stepModel.certaintySummary.evidenced).toBe(0);
+        expect(found.codeMap.entryPoints).toEqual([]);
+        expect(found.codeMap.nodes).toEqual([]);
+        expect(found.historyLedger.entries).toEqual([]);
+        expect(found.prReview.rows).toEqual([]);
+        expect(found.prReview.safetyProperties).toEqual([]);
+        expect(found.visualStage.safetyProperties).toEqual([]);
+        expect(found.visualStage.steps).toEqual([]);
+        expect(found.hops).toHaveLength(1);
+        expect(found.subtitle).toBe("Can't tell which code produced this trace");
+        expect(res.text).not.toContain('sendMessage');
+        expect(res.text).not.toMatch(PERSONAL);
+      }
+      await get(`/api/subjects/${await hexRef(EMAIL)}/history`);
+      const replay = await get(`/api/traces/${READ_ID}/replay`);
+      expect(replay.status).toBe(403);
+      expect(replay.body.error).toContain("Can't tell which code");
+      const compared = await get(`/api/compare?left=${READ_ID}&right=${WRITE_ID}`);
+      expect(compared.body.comparison.status).toBe('cant_tell');
+    });
+  }
 });
 
 describe('a query that names several cases', () => {

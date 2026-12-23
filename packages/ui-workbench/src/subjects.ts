@@ -1,5 +1,4 @@
 import {
-  createPatternDetector,
   type DomainPack,
   type MaskedField,
   type NormalizedTrace,
@@ -38,6 +37,14 @@ export function createSubjectDirectory() {
   };
 }
 
+/** Pattern sources of the pack's sensitive kinds, for every masker. */
+export function sensitivePatternsOf(pack: DomainPack | undefined): string[] {
+  return (pack?.manifest.identifierKinds ?? [])
+    .filter((k) => k.sensitive)
+    .flatMap((k) => [k.exactPattern, k.likelyPattern])
+    .filter((source) => source !== undefined);
+}
+
 /**
  * Build the card builder for one session. Only declared facts are shown; a fact
  * the source did not return is `absent`; an allowed value that looks like a
@@ -53,16 +60,15 @@ export function createCardBuilder(
       allowlist: declared.filter((f) => f.disclosure === 'allowed').map((f) => f.key),
       denyByDefault: true,
     },
+    // Allowed card values are declared by the pack and include dates.
+    textScrub: 'patterns',
+    sensitivePatterns: sensitivePatternsOf(pack),
   });
-  const sensitive = (pack?.manifest.identifierKinds ?? [])
-    .filter((k) => k.sensitive)
-    .map(createPatternDetector);
-
+  /** A value the scrubber had to touch, or with an `@`, is not shown at all. */
   function guard(field: MaskedField): MaskedField {
     const looksSensitive =
       field.state === 'allowed' &&
-      (field.display.includes('@') ||
-        sensitive.some((d) => d.detect(field.display.trim()) !== null));
+      (field.display.includes('@') || field.display.includes('[masked]'));
     return looksSensitive ? { key: field.key, state: 'masked', display: '[masked]' } : field;
   }
 
@@ -105,36 +111,6 @@ export function createCardBuilder(
   };
 }
 
-const EMAIL_LIKE_RE = /[^\s/]+(?:@|%40)[^\s/]+\.[^\s/]+/i;
-const LONG_NUMBER_RE = /^\d{8,}$/;
-
-/**
- * Build a scrubber for span names, which are free text and end up in hop titles
- * and evidence summaries. It replaces path or word tokens that look personal
- * (an email, a long number, a sensitive identifier) and keeps the rest, so
- * matching against code names still works. It cannot recognize a person's name.
- */
-export function createSpanNameScrubber(
-  pack: DomainPack | undefined,
-): (trace: NormalizedTrace) => NormalizedTrace {
-  const sensitive = (pack?.manifest.identifierKinds ?? [])
-    .filter((k) => k.sensitive)
-    .map(createPatternDetector);
-  const looksPersonal = (token: string): boolean =>
-    EMAIL_LIKE_RE.test(token) ||
-    LONG_NUMBER_RE.test(token) ||
-    sensitive.some((d) => d.detect(token) !== null);
-  const scrub = (name: string): string =>
-    name
-      .split(/([\s/?&=:,;()"']+)/)
-      .map((token) => (looksPersonal(token) ? '[masked]' : token))
-      .join('');
-  return (trace) => ({
-    ...trace,
-    spans: trace.spans.map((span) => ({ ...span, name: scrub(span.name) })),
-  });
-}
-
 /** The method of the trace's single root request, when it is readable. */
 export function rootRequestMethod(trace: NormalizedTrace): string | undefined {
   const ids = new Set(trace.spans.map((s) => s.spanId));
@@ -174,14 +150,14 @@ export function compareCases(left: WorkbenchCase, right: WorkbenchCase): TraceCo
     reason,
     rows: [],
   });
+  if (left.unmapped === true || right.unmapped === true) {
+    return refuse("Can't tell which code produced one of these traces.");
+  }
   if (left.commitSha !== right.commitSha) {
     return refuse('The two requests are mapped against different commits.');
   }
   if (left.stepModel.entryPointId !== right.stepModel.entryPointId) {
     return refuse('The two requests are mapped from different entry points.');
-  }
-  if (left.mapCommitVerified === false || right.mapCommitVerified === false) {
-    return refuse('A trace does not record its commit, so the code map may not match it.');
   }
   const a = certaintiesByNode(left);
   const b = certaintiesByNode(right);
