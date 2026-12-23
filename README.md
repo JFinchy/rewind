@@ -1,6 +1,8 @@
 # Rewind — Execution Intelligence Workbench
 
-**Rewind** is an open-source, codebase-agnostic Execution Intelligence Workbench that reconciles deterministic static AST maps (`CodeMap`) and git history (`HistoryLedger`) with telemetry (`NormalizedTrace` / `TelemetryLog`) into compiler-verified, zero-PII execution explanations (`StepModel`).
+**Rewind** is an open-source, codebase-agnostic Execution Intelligence Workbench that reconciles deterministic static AST maps (`CodeMap`) and git history (`HistoryLedger`) with telemetry (`NormalizedTrace` / `TelemetryLog`) into masked, cited execution explanations (`StepModel`).
+
+The **Investigate lens** takes an on-call engineer from an identifier (a customer id, an order number, an incident URL, a trace id) to a verdict that cites its evidence, or says it can't tell.
 
 > **Prime Directive:** Never tell an engineer a branch ran or a property holds when the tool only guessed. Prefer `"Can't tell"` over a confident wrong answer.
 
@@ -10,11 +12,118 @@
 
 1. **Determinism:** Building a `CodeMap` for the same commit SHA twice produces byte-identical canonical JSON (pinned TypeScript compiler version, UTF-16 sorted object keys, zero timestamps inside maps).
 2. **Twin Tests:** Every `Evidenced` rule in `packages/evidence-engine` ships with both a *Removal twin* and a *Corruption twin* that downgrade to `"Can't tell"` when the deciding datum is missing or corrupted.
-3. **Zero-PII Storage:** Deny-by-default masking (`{ key, state, display }`) with closure-scoped in-memory session HMAC fingerprints; `revealed: true` / `unmasked: true` requests are refused across Step-Through, Workbench, Gateway Replay, and MCP.
+3. **Zero-PII Storage:** Deny-by-default masking (`{ key, state, display }`) with closure-scoped in-memory session HMAC fingerprints; `revealed: true` / `unmasked: true` requests are refused across Step-Through, Workbench, Gateway Replay, and MCP. Pattern scrubbing has a known gap: see [Limits](#limits).
 4. **Read-Only Target Repos:** Target repositories are inspected strictly via read-only `git archive`, `git rev-parse`, `git ls-tree`, and `git log`—never modified.
 5. **Read-Only Replay:** Live replay rejects mutations (`POST`/`PUT`/`PATCH`/`DELETE`, HTTP method-override headers, redirects, GraphQL `mutation`/`subscription`, and `readOnly: false`) server-side; interactive Feature Flag Fork Bars run only against local loopback `sandbox_mock` stacks.
 6. **Code-Only AI:** AST explanations read only static `CodeMap` and `HistoryLedger` data (`traceBytesRead: 0`) cached by `(astHash + commitSha)`.
 7. **Adapter Isolation:** `packages/core-*` and `packages/evidence-engine` contain zero vendor or framework tokens (enforced by `npm run lint`).
+
+---
+
+## The Investigate lens
+
+| Step | What you get | Where | What it will not claim |
+|---|---|---|---|
+| **Identifier lookup** | A domain pack names what kind of identifier you typed and resolves it to a session-only opaque subject ref. A looser match asks you to choose. | Trace lens lookup box, MCP `lookup_subject` | An unrecognised input is "Can't tell". "Cannot search by this kind" and "no subject matches" are different answers. |
+| **Subject card** | The facts the pack declares, each `allowed`, `masked` or `absent`. Fetched per request, not stored. | **Subject card** button | Undeclared facts are dropped. |
+| **Request history** | The subject's requests from imported captures and searchable backends, with replay eligibility and node-by-node compare. | **Request history** button | Says when the list may be partial. |
+| **Journeys** | The pack's product paths laid over those requests (`reached`, `failed`, `not observed`), stale steps and suggested journeys. | **Journeys** button | Time-gap grouping is at most `Inferred`. A step not seen is "Can't tell". |
+| **Replay** | Plays the captured trace back in the Visual Stage. Nothing is re-sent. | **Replay** on a row or step | Refused when a write is recorded or the trace cannot be judged read-only. |
+| **Step-Through** | The request's code path at its own commit, with a certainty on each step. | **Step through** | A trace whose commit matches no loaded code map has no steps. |
+| **Incidents and blast radius** | Masked incident, releases around it, a candidate release, failed traces grouped by evidenced path, links to PR Review. | Paste an incident URL into the lookup box, then **Blast radius** | The release is a candidate, not a cause. |
+| **Verdict, override, export** | `dependency_error`, `thrown_error`, `request_rejected` or `cant_tell`, with cited rule, node and span ids. A human override is shown beside the computed verdict, not instead of it, and is not stored. The ticket export holds ids only. | Step-Through **Show verdict**, MCP `verdict` | No root cause and no "it succeeded". |
+| **MCP tools** | `lookup_subject`, `incident_triage`, `verdict`, plus `lookup`, `step_through`, `history_digest`. | `rewind-mcp` | Arguments are not echoed; the three investigation tools audit only ids they produced. |
+| **Runtime capture** | What a local mock sandbox entered, and masked watches at breakpoints. | Capture CLI, then `/runtime.html` | Never says code did not run. |
+| **Data flow** (library) | Static "may flow" report from entry point parameters. | `buildDataFlow` in `@rewind/map-builder` | Lists what it cannot follow and clears `complete`. |
+| **Replay identity** (library) | Adds a short-lived token to one read-only request against a pinned loopback sandbox. | `createReplayGateway`, `createReplayIdentity` in `@rewind/adapter-inline-capture` | Not wired to any page or route. |
+
+### The on-call journey
+
+```mermaid
+flowchart TD
+    start(["On-call: what happened?"]) --> box["Lookup box (Trace lens)"]
+    box -->|"incident URL"| inc["Masked incident; releases, or Can't tell"]
+    box -->|"identifier"| det{"Which kind?"}
+    box -->|"trace id"| trace["One recorded request"]
+    det -->|"unrecognised"| ct1["Can't tell"]
+    det -->|"looser match"| pick["You choose the kind"]
+    det -->|"exact"| subj{"Subject found?"}
+    pick --> subj
+    subj -->|"no, or cannot search"| none["No match, or Can't tell"]
+    subj -->|"yes"| views["Subject card, Request history, Journeys"]
+    views --> trace
+    inc --> blast["Blast radius: traces grouped by evidenced path"]
+    blast --> trace
+    blast --> pr["PR Review: journeys that may be affected"]
+    trace --> commit{"commit.sha matches loaded code?"}
+    commit -->|"no"| ct2["Can't tell which code ran"]
+    commit -->|"yes"| steps["Step-Through"]
+    trace --> ro{"Proven read-only?"}
+    ro -->|"yes"| replay["Replay: plays the capture, sends nothing"]
+    ro -->|"write or unknown"| norep["Not replayable, or Can't tell"]
+    steps --> verdict{"Enough evidence of one failure?"}
+    verdict -->|"no"| ct3["cant_tell"]
+    verdict -->|"yes"| cited["Cited verdict"]
+    cited --> override["Optional human override, shown beside it"]
+    ct3 --> override
+    override --> export["Ids-only ticket export"]
+```
+
+### Architecture and trust boundaries
+
+```mermaid
+flowchart LR
+    subgraph sources["Sources: read only"]
+        repo[("Target git repo")]
+        tel[("Traces, logs, capture files")]
+        ext[("Incident and release APIs")]
+    end
+    subgraph adapters["Adapters"]
+        lang["Languages: TypeScript, Rust IPC, Go"]
+        apm["APM, logs, history"]
+        inc["Incident, deploys"]
+    end
+    pack["Domain pack: your module, trusted code"]
+    subgraph core["Core: no vendor or framework names"]
+        model["core-model: schemas and ports"]
+        mask["masker: deny by default"]
+        map["map-builder, history-differ"]
+        ev["evidence-engine"]
+    end
+    subgraph serve["Loopback only"]
+        wb["Workbench: GET and HEAD"]
+        mcp["MCP server: token required"]
+    end
+    repo -->|"git archive, git log"| lang
+    lang --> map
+    tel -->|"ingest"| apm
+    ext -->|"GET"| inc
+    apm --> mask
+    inc --> mask
+    pack --> mask
+    mask --> ev
+    map --> ev
+    model -.- ev
+    ev --> wb
+    ev --> mcp
+    wb --> you(["Engineer's browser"])
+    mcp --> agent(["MCP client"])
+```
+
+```mermaid
+flowchart LR
+    subgraph mock["Your machine: local mock sandbox"]
+        app["App with REWIND_SANDBOX=sandbox_mock"]
+    end
+    cap["Capture CLI: node-inspector"]
+    file[("Recording file: values masked")]
+    wb["Workbench: /runtime.html"]
+    app -->|"loopback inspector"| cap
+    cap --> file
+    file -->|"--recording"| wb
+```
+
+The session HMAC key, subject refs, verdict overrides and the replay identity token are held in memory only. On disk, Rewind writes the recording file (`--out`, refused inside the target repository), the MCP audit log (`--audit-log`) and temporary extracts of the commit being read. The domain pack runs with the server's privileges, so load only one you trust.
 
 ---
 
@@ -25,8 +134,8 @@
 - `packages/map-builder` — Deterministic `CodeMap` extraction via `git archive <sha>` and language adapters.
 - `packages/history-differ` — 3-tier `--first-parent` git history classifier (`changed_path`, `edited_logic`, `outside_path`).
 - `packages/masker` — Default-deny PII scrubber and ephemeral session HMAC data timeline fingerprinter.
-- `packages/evidence-engine` — Pure `stepThrough()` reconciliation engine with `R1`–`R7` twin-tested rules.
-- `packages/ui-workbench` — Loopback-only Vanilla ES Modules workbench serving Trace, Step-Through (with Sandbox Flag Fork Bars), History & Living Docs, Synchronized Visual Stage, and PR Review Mode.
+- `packages/evidence-engine` — Pure `stepThrough()` and `verdict()` with `R1`–`R7` step rules, `R8` deploy window and `R9`–`R10` runtime rules, each with twin tests.
+- `packages/ui-workbench` — Loopback-only Vanilla ES Modules workbench serving Trace (with the Investigate lens), Step-Through (with Sandbox Flag Fork Bars), History & Living Docs, Synchronized Visual Stage, and PR Review Mode.
 - `packages/mcp-server` — Auth-gated, loopback-only, zero-PII JSON-RPC MCP server exposing `lookup`, `step_through`, `history_digest`, `lookup_subject`, `incident_triage`, and `verdict` (stdio & HTTP transports).
 
 ### Adapters (`adapters/`)
@@ -38,20 +147,26 @@
 - `adapters/apm/otlp-file` (`@rewind/adapter-otlp-file`) — Offline OTLP JSON / JSONL trace & log file adapter.
 - `adapters/apm/datadog` (`@rewind/adapter-datadog`) — Datadog APM trace adapter normalizing spans through `SessionMasker`.
 - `adapters/ui-capture/playwright` — Playwright frame linker and read-only asset discovery.
-- `adapters/gateway/inline-capture` — Fail-closed read-only HTTP/GraphQL replay runner and local loopback sandbox flag-fork simulator.
+- `adapters/gateway/inline-capture` — Fail-closed read-only HTTP/GraphQL replay runner, local loopback sandbox flag-fork simulator and the replay identity library.
+- `adapters/history/request-history` — Request history over a searchable APM or imported captures.
+- `adapters/incident/pagerduty` & `adapters/deploys/github` — Incident and release sources.
+- `adapters/runtime/node-inspector` — Capture CLI for a local mock sandbox.
+- `adapters/domain/example-bookshop` — Example domain pack with invented data.
 
 ---
 
 ## Quickstart
 
-Requires **Node.js >= 22**.
+Requires **Node.js >= 22** (checked here with 24).
 
 ```bash
-# Install dependencies & build all workspace packages
 npm install
 npm run build
+```
 
-# Run strict checks & full test suites
+npm may warn that it did not run the `tree-sitter` install scripts. The build and tests passed here with that warning.
+
+```bash
 npm run typecheck
 npm run lint
 npm test
@@ -59,31 +174,185 @@ npm run test:determinism
 npm run test:pii
 ```
 
-### Launch the Local Workbench UI
+### Try the Investigate lens with the example bookshop pack
+
+This makes a throwaway two-route shop and a matching two-request capture, one of which fails. Run it from the repository root.
 
 ```bash
-npm run ui
-# Opens loopback server on http://127.0.0.1:4310 (supports --repo <path> --ref <sha> --tempo <url> --loki <url> --jaeger <url>)
+export SHOP=$(mktemp -d)
+git -C "$SHOP" init -q
+mkdir -p "$SHOP/app/api/books" "$SHOP/app/api/cart"
+printf 'export async function GET() {\n  return Response.json({ ok: true });\n}\n' > "$SHOP/app/api/books/route.ts"
+printf 'export async function POST() {\n  throw new Error("cart is unavailable");\n}\n' > "$SHOP/app/api/cart/route.ts"
+git -C "$SHOP" add -A && git -C "$SHOP" commit -qm shop
+node -e '
+const [head, file] = process.argv.slice(1);
+const attr = (key, value) => ({ key, value: { stringValue: value } });
+const span = (trace, n, method, route, status) => ({
+  traceId: trace.repeat(16), spanId: "d4".repeat(8), name: method + " " + route,
+  startTimeUnixNano: String(n * 1000000000), endTimeUnixNano: String(n * 1000000000 + 1000),
+  attributes: [attr("http.method", method), attr("http.route", route),
+    attr("http.status_code", status), attr("bookshop.customer_id", "CUS-0001")],
+  ...(status === "500" ? { status: { code: 2 }, events: [{ name: "exception", attributes: [
+    attr("exception.type", "Error"), attr("exception.message", "cart is unavailable")] }] } : {}),
+});
+require("fs").writeFileSync(file, JSON.stringify({ resourceSpans: [{
+  resource: { attributes: [attr("service.name", "bookshop-web"), attr("commit.sha", head)] },
+  scopeSpans: [{ spans: [span("a1", 1, "GET", "/api/books", "200"), span("a2", 2, "POST", "/api/cart", "500")] }],
+}] }));
+' "$(git -C "$SHOP" rev-parse HEAD)" "$SHOP/capture.json"
+
+npm run ui -- --repo "$SHOP" --app bookshop --otlp "$SHOP/capture.json" \
+  --pack adapters/domain/example-bookshop/dist/index.js
 ```
 
-### Launch the Authenticated MCP Server
+Open `http://127.0.0.1:4310`, then in the **Trace** lens:
+
+1. Look up `CUS-0001`. Try **Subject card**, **Request history** and **Journeys**.
+2. In the history, **Step through** the `POST /api/cart` request and press **Show verdict**: `thrown_error`, `Evidenced`, citing `R7_THROW_ERROR_EVENT`. It states that a matching throw was recorded, not that it caused the failure.
+3. That request is **Not replayable** (it is a `POST`). `GET /api/books` can be replayed, and its verdict is `cant_tell`: no failure is recorded, which does not show it succeeded.
+4. In **Journeys**, "Check out" is `not observed`, `Can't tell`.
+
+`npm run ui` with no flags shows built-in sample cases instead. Stop with Ctrl-C.
+
+### Workbench flags
+
+`npm run ui -- --help` lists them.
+
+| Flag | Purpose |
+|---|---|
+| `--port <n>` | Port on `127.0.0.1` (default 4310) |
+| `--repo <path>`, `--ref <sha>`, `--app <id>`, `--entry <id>` | Code to explain traces with (one repository; read only) |
+| `--pack <module>` | Domain pack. This runs its code. |
+| `--otlp <file>` | OTLP JSON/JSONL capture of traces and logs (repeatable) |
+| `--tempo <url>`, `--jaeger <url>` | Trace backends |
+| `--loki <url>` | Log backend |
+| `--incident-host <host>`, `--incident-api <url>` | Incident source (needs `REWIND_INCIDENT_TOKEN`) |
+| `--deploys-api <url>` | Release source (`REWIND_DEPLOYS_TOKEN` for private repositories) |
+| `--recording <file>` | Runtime recording for `/runtime.html` (repeatable) |
+
+### Writing a domain pack
+
+A pack is a module that exports `domainPack`: a manifest (data) and a subject adapter (code). Keep it in your own repository; see [`adapters/domain/example-bookshop/src/index.ts`](./adapters/domain/example-bookshop/src/index.ts) for every section, including `journeys` and `incidentServices`. A minimal plain JavaScript pack:
+
+```js
+export const domainPack = {
+  manifest: {
+    schemaVersion: '1.0.0',
+    packId: 'my-shop',
+    subjectType: 'customer',
+    identifierKinds: [
+      { kind: 'customer_id', label: 'Customer id', sensitive: false, exactPattern: '^CUS-\\d{4}$' },
+    ],
+    cardFacts: [{ key: 'plan', label: 'Plan', disclosure: 'allowed' }],
+    history: { attribute: 'myshop.customer_id', identifierKind: 'customer_id', service: 'my-shop-web' },
+  },
+  subjectAdapter: {
+    async resolveSubject({ kind, value }) {
+      if (kind !== 'customer_id') return { status: 'unsupported' };
+      return { status: 'found', nativeIds: [value] };
+    },
+    async fetchCard() {
+      return { status: 'found', facts: { plan: 'free' } };
+    },
+  },
+};
+```
+
+- Patterns are anchored regular expressions. `exactPattern` resolves at once; `likelyPattern` asks the user first.
+- Mark personal identifiers `sensitive: true`. Personal fact keys (email, name, phone and so on) are never shown in cleartext, whatever the pack says.
+- `history.identifierKind` must be a non-sensitive kind, because its value goes into backend search URLs. All-digit ids are never searched.
+- A journey with an `appId` only counts requests from the app loaded with that `--app`.
+
+### Connecting telemetry and logs
+
+Your service's traces need:
+
+- `commit.sha` (or `vcs.commit.sha`) equal to the commit loaded with `--repo`/`--ref`. Without it there are no steps.
+- One `service.name` used consistently by spans and logs.
+- For HTTP routes, the route span as the trace root.
+- The pack's `history.attribute` on spans, for request history.
 
 ```bash
-# Requires a token with >= 16 non-whitespace chars (and no whitespace)
-REWIND_MCP_TOKEN="replace-with-16plus-char-secret" npm run mcp -- --http --port 4174
+# imported captures: no backend needed
+npm run ui -- --repo <repo> --app <appId> --pack <module> --otlp <capture.json>
+
+# local backends
+npm run ui -- --repo <repo> --app <appId> --pack <module> --tempo http://127.0.0.1:3200 --loki http://127.0.0.1:3100
+npm run ui -- --repo <repo> --app <appId> --pack <module> --jaeger http://127.0.0.1:16686
 ```
 
-Or over stdio for JSON-RPC clients (use `--silent` or invoke `node` directly so `stdout` carries pure JSON-RPC with no `npm` banner):
+Local stacks are in [`ops/`](./ops/); see [`docs/otel-prep/`](./docs/otel-prep/README.md). Backend history searches cover the last 24 hours and at most 50 traces. With `--loki`, a request with no log line cannot be replayed. These backend commands follow the CLI source; they have not been run against real backends.
+
+### Connecting incidents and releases
+
+Declare `incidentServices` in your pack (incident service id, telemetry service, repository, environment). Export the credentials in your shell; do not put them on the command line or in a file in this repository.
+
+- `REWIND_INCIDENT_TOKEN`: required with `--incident-host`.
+- `REWIND_DEPLOYS_TOKEN`: turns on the release source.
 
 ```bash
-REWIND_MCP_TOKEN="replace-with-16plus-char-secret" npm run --silent mcp
-# Or directly:
-REWIND_MCP_TOKEN="replace-with-16plus-char-secret" node packages/mcp-server/dist/cli.js
+npm run ui -- --pack <module> --repo <repo> --jaeger http://127.0.0.1:16686 \
+  --incident-host <your-account>.pagerduty.com --deploys-api https://api.github.com
 ```
 
-Optional flags and environment variables:
-- `--audit-log <path>` — Append sanitized `AuditRecord` JSONL lines to a file.
-- `--allowed-repo-root <dir>` (repeatable) / `REWIND_MCP_ALLOWED_REPO_ROOTS` (delimited by `path.delimiter`, e.g. `:` on POSIX or `;` on Windows) — Restrict `history_digest` `repoPath` lookups to approved repository root directories.
+Then paste an incident URL into the lookup box. Tokens are read once and removed from the process environment before the pack loads. This path is tested against local mock servers only.
+
+### MCP server
+
+`npm run mcp -- --help` lists the flags. It accepts the workbench's source flags (`--repo`, `--ref`, `--app`, `--entry`, `--pack`, `--otlp`, `--tempo`, `--loki`, `--jaeger`, `--incident-host`, `--incident-api`, `--deploys-api`). Without them, the investigation tools have nothing to answer from.
+
+```bash
+# Token: at least 16 characters, no whitespace
+export REWIND_MCP_TOKEN="replace-with-16plus-char-secret"
+
+# HTTP on loopback, at http://127.0.0.1:4174/mcp with "Authorization: Bearer <token>"
+npm run mcp -- --http --port 4174
+
+# stdio (--silent keeps the npm banner out of stdout)
+npm run --silent mcp -- --repo <repo> --app <appId> --pack <module> --otlp <capture.json>
+```
+
+A typical stdio client entry (field names vary by client, and no particular client has been tried):
+
+```json
+{
+  "mcpServers": {
+    "rewind": {
+      "command": "node",
+      "args": ["/abs/path/rewind/packages/mcp-server/dist/cli.js", "--repo", "/abs/path/repo", "--app", "my-app", "--pack", "/abs/path/pack.mjs", "--otlp", "/abs/path/capture.json"],
+      "env": { "REWIND_MCP_TOKEN": "replace-with-16plus-char-secret" }
+    }
+  }
+}
+```
+
+The `verdict` tool takes a `caseId` or a `traceId`. Other options:
+
+- `--host <loopback>` for HTTP mode.
+- `--audit-log <path>`: append sanitized `AuditRecord` JSONL lines to a file.
+- `--allowed-repo-root <dir>` (repeatable) or `REWIND_MCP_ALLOWED_REPO_ROOTS` (delimited by `path.delimiter`): restrict `history_digest` `repoPath` lookups.
+
+### Runtime capture
+
+For TypeScript that Node runs by type stripping, in a local mock sandbox only. Start your app from a clean checkout:
+
+```bash
+REWIND_SANDBOX=sandbox_mock node --inspect=127.0.0.1:9229 server.ts
+```
+
+Capture refuses the process if any variable ending in `ENV`, `ENVIRONMENT` or `STAGE` does not name a local, development or test environment, or if it looks hosted. Unset such variables for that process with `env -u NAME`. Then, in a second shell, start the capture and send your requests while it records:
+
+```bash
+node adapters/runtime/node-inspector/dist/cli.js \
+  --inspector http://127.0.0.1:9229 --repo <repo> --app <appId> \
+  --break app/api/price/route.ts:4 --watch qty --seconds 30 --out /tmp/run.json
+
+npm run ui -- --repo <repo> --app <appId> --recording /tmp/run.json
+# open http://127.0.0.1:4310/runtime.html
+```
+
+Other flags: `--ref`, `--app-root` (where the process loads the repository from). `--out` must be a new file outside the repository. Only files reached from a recognised entry point are in the code map, so a breakpoint elsewhere is refused.
 
 ### Optional Verification Environment Variables
 
@@ -96,11 +365,43 @@ Optional flags and environment variables:
 
 ---
 
+## Limits
+
+**Not verified**
+
+- No real Tempo, Jaeger, Loki, PagerDuty or GitHub service has been queried. Those adapters are tested against mocks and local stand-ins, so their behaviour against the real thing is unknown.
+- The newer screens (lookup, card, history, journeys, incident, verdict, `/runtime.html`) have not been clicked through in a real browser. No real application has been captured or judged.
+- Manual checks still pending are listed in [`manual-testing-inbox/PRIORITIES.md`](./manual-testing-inbox/PRIORITIES.md).
+
+**Reads "Can't tell" by design**
+
+- **Strict single service.** Only the request's own spans and logs under one entry service are evidence. A downstream service with its own `service.name`, or logs named differently from spans, are set aside. Two requests matching one entry point in a trace prove neither.
+- **`commit.sha` is required.** A trace without a matching one has no steps.
+- **HTTP entry spans must be the trace root**, so a service behind an instrumented browser or gateway is not matched.
+- **More than 30 releases** in an environment: the deploy window rule gives no `Evidenced` answer.
+- **`skipped` never appears** with the shipped history adapters, because none can prove its history is complete.
+- **Runtime capture** covers only type-stripped TypeScript (`.ts`, `.mts`, `.cts`). Built, bundled or source-mapped code, worker threads and child processes are not covered.
+- A failed request whose cause was not instrumented, a throw answered with a 4xx, and the built-in sample cases get `cant_tell`.
+
+**No screen or route**
+
+- The replay identity hook is a library only, pinned to loopback sandbox origins.
+- Nothing reads the data flow report yet.
+
+**Cannot be detected**
+
+- Scrubbing is pattern based. It cannot catch a person's name or a letters-only token.
+- Replay eligibility cannot see a write described only by a log message, or logged more than 5 minutes outside the trace.
+- Hiding or losing one branch arm's telemetry can leave the other looking like the only one.
+- A loopback port can be a tunnel, and a process that calls itself a sandbox may still use a real database.
+
+---
+
 ## Documentation
 
 - Product specification: [`PRD.md`](./PRD.md)
 - System architecture & local OTel topology: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
-- Architecture Decision Records (`ADR-001`–`ADR-015`): [`DECISIONS.md`](./DECISIONS.md)
+- Architecture Decision Records (`ADR-001`–`ADR-021`): [`DECISIONS.md`](./DECISIONS.md)
 - Engineering invariants & workflow rules: [`AGENTS.md`](./AGENTS.md)
 - Local OTel instrumentation prep guides: [`docs/otel-prep/README.md`](./docs/otel-prep/README.md)
 - Go OTel prep guide: [`docs/otel-prep/go.md`](./docs/otel-prep/go.md)
