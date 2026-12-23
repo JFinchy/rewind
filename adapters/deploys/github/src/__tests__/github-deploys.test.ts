@@ -61,9 +61,17 @@ describe('GitHub deployments adapter', () => {
     expect(result.deployments[0]!.deployedAt).toBeUndefined();
   });
 
-  it('throws rather than answering from part of the data', async () => {
-    const { adapter } = stub({ deployments: releases });
+  it('throws when the release list itself cannot be read', async () => {
+    const { adapter } = stub({});
     await expect(adapter.listDeployments(query)).rejects.toThrow('HTTP 500');
+  });
+
+  it('marks the answer truncated, with no success times, when statuses cannot be read', async () => {
+    const { adapter } = stub({ deployments: releases });
+    const result = await adapter.listDeployments(query);
+    expect(result).toMatchObject({ status: 'ok', truncated: true });
+    if (result.status !== 'ok') return;
+    expect(result.deployments.map((d) => d.succeededAt)).toEqual([undefined, undefined]);
   });
 
   it('sends nothing for a name that could alter the URL', async () => {
@@ -122,5 +130,68 @@ describe('GitHub deployments adapter', () => {
         },
       ],
     });
+  });
+});
+
+/** `count` releases served in pages of 100, newest first, all with a next link. */
+function paged(count: number, fail: (url: URL) => number | undefined = () => undefined) {
+  const urls: URL[] = [];
+  const at = (n: number) => new Date(Date.UTC(2025, 0, 1) + n * 60_000).toISOString();
+  const fetchFn = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    urls.push(url);
+    const refused = fail(url);
+    if (refused !== undefined) return new Response('{}', { status: refused });
+    if (url.pathname.endsWith('/statuses')) {
+      const id = Number(url.pathname.split('/').at(-2));
+      return new Response(JSON.stringify([succeeded(at(id))]));
+    }
+    const page = Number(url.searchParams.get('page') ?? '1');
+    const ids = Array.from({ length: count }, (_, i) => count - i).slice((page - 1) * 100, page * 100);
+    return new Response(
+      JSON.stringify(ids.map((id) => ({ id, sha: 'a'.repeat(40), created_at: at(id) }))),
+      { headers: page * 100 < count ? { link: '<http://evil.example/next>; rel="next"' } : {} },
+    );
+  }) as typeof fetch;
+  const adapter = createGitHubDeploysAdapter({ apiBaseUrl: 'http://127.0.0.1:1', fetchFn });
+  return { adapter, urls };
+}
+
+describe('paging through releases', () => {
+  const lists = (urls: URL[]) => urls.filter((u) => u.pathname.endsWith('deployments'));
+
+  it('reads every page and is complete', async () => {
+    const { adapter, urls } = paged(150);
+    const result = await adapter.listDeployments(query);
+    expect(result).toMatchObject({ status: 'ok', truncated: false });
+    if (result.status === 'ok') expect(result.deployments).toHaveLength(150);
+    expect(lists(urls).map((u) => u.searchParams.get('page'))).toEqual([null, '2']);
+    expect(urls.every((u) => u.host === '127.0.0.1:1')).toBe(true);
+  });
+
+  it('stops at 300 releases with a bounded number of requests', async () => {
+    const { adapter, urls } = paged(1000);
+    const result = await adapter.listDeployments(query);
+    expect(result).toMatchObject({ status: 'ok', truncated: true });
+    if (result.status === 'ok') expect(result.deployments).toHaveLength(300);
+    expect(urls).toHaveLength(303);
+  });
+
+  it.each([403, 429, 500])('is truncated when a later page answers HTTP %i', async (status) => {
+    const { adapter } = paged(150, (u) => (u.searchParams.get('page') === '2' ? status : undefined));
+    const result = await adapter.listDeployments(query);
+    expect(result).toMatchObject({ status: 'ok', truncated: true });
+    if (result.status === 'ok') expect(result.deployments).toHaveLength(100);
+  });
+
+  it('stops asking once rate limited, and is truncated', async () => {
+    const { adapter, urls } = paged(100, (u) => (u.pathname.includes('/80/') ? 429 : undefined));
+    const result = await adapter.listDeployments(query);
+    expect(result).toMatchObject({ status: 'ok', truncated: true });
+    // Ids 100 down to 71 are the first three batches of ten.
+    expect(urls).toHaveLength(31);
+    if (result.status !== 'ok') return;
+    expect(result.deployments.find((d) => d.deploymentId === '80')!.succeededAt).toBeUndefined();
+    expect(result.deployments.find((d) => d.deploymentId === '1')!.succeededAt).toBeUndefined();
   });
 });

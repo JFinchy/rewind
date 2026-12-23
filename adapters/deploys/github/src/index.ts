@@ -14,9 +14,14 @@ const LOOPBACK: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]'
 const REPOSITORY_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
 const ENVIRONMENT_RE = /^[A-Za-z0-9_.-]+$/;
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
-/** Each release costs one more request for its statuses. */
-const MAX_RELEASES = 30;
+/**
+ * Each release costs one more request for its statuses, so one listing makes at
+ * most {@link MAX_PAGES} + {@link MAX_RELEASES} requests.
+ */
+const MAX_RELEASES = 300;
 const PAGE_SIZE = 100;
+const MAX_PAGES = Math.ceil(MAX_RELEASES / PAGE_SIZE);
+const STATUS_CONCURRENCY = 10;
 const FINAL_STATES: readonly string[] = ['success', 'failure', 'error', 'inactive'];
 const MAX_BODY_CHARS = 5_000_000;
 const TIMEOUT_MS = 10_000;
@@ -93,21 +98,53 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
       }
       const root = `/repos/${query.repository}/deployments`;
       const checkedAt = now().toISOString();
-      const listed = await getList(
-        `${root}?environment=${encodeURIComponent(query.environment)}&per_page=${String(PAGE_SIZE)}`,
-      );
-      const all = listed.items
-        .map((item) => {
-          if (!Number.isSafeInteger(item['id'])) throw new Error('Release source sent a bad id');
-          return { item, id: String(item['id']), startedAt: time(item['created_at']) };
-        })
-        .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-      const newest = all.slice(0, MAX_RELEASES);
+      // Something was not read: a failed or refused request, or statuses left over.
       let unread = false;
+      let more = false;
+      const byId = new Map<string, { item: Item; id: string; startedAt: string }>();
+      // Page addresses are built here; a `Link` header only says there is more.
+      for (let page = 1; page <= MAX_PAGES; page += 1) {
+        try {
+          const listed = await getList(
+            `${root}?environment=${encodeURIComponent(query.environment)}&per_page=${String(PAGE_SIZE)}` +
+              (page === 1 ? '' : `&page=${String(page)}`),
+          );
+          const read = listed.items.map((item) => {
+            if (!Number.isSafeInteger(item['id'])) throw new Error('Release source sent a bad id');
+            return { item, id: String(item['id']), startedAt: time(item['created_at']) };
+          });
+          // A release made while paging shifts the list and repeats an entry.
+          for (const release of read) byId.set(release.id, release);
+          more = listed.more;
+        } catch (error) {
+          if (page === 1) throw error;
+          unread = true;
+          break;
+        }
+        if (!more) break;
+      }
+      const all = [...byId.values()].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+      const newest = all.slice(0, MAX_RELEASES);
 
-      const deployments = await Promise.all(
-        newest.map(async ({ item, id, startedAt }, index): Promise<DeploymentRecord> => {
-          const statuses = await getList(`${root}/${id}/statuses?per_page=${String(PAGE_SIZE)}`);
+      /** `undefined` when not read; after one failure no more are asked for. */
+      const statusLists: ({ items: Item[]; more: boolean } | undefined)[] = [];
+      let stopped = false;
+      for (let from = 0; from < newest.length && !stopped; from += STATUS_CONCURRENCY) {
+        await Promise.all(
+          newest.slice(from, from + STATUS_CONCURRENCY).map(async ({ id }, offset) => {
+            try {
+              const list = await getList(`${root}/${id}/statuses?per_page=${String(PAGE_SIZE)}`);
+              for (const status of list.items) time(status['created_at']);
+              statusLists[from + offset] = list;
+            } catch {
+              stopped = true;
+            }
+          }),
+        );
+      }
+
+      const deployments = newest.map(({ item, id, startedAt }, index): DeploymentRecord => {
+          const statuses = statusLists[index] ?? { items: [], more: true };
           const of = (states: readonly string[]) =>
             statuses.items
               .filter((s) => states.includes(String(s['state'])))
@@ -147,12 +184,11 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
             ...(progressAt !== undefined ? { progressAt } : {}),
             ...(verifiedAt !== undefined ? { verifiedAt } : {}),
           };
-        }),
-      );
+      });
       return {
         status: 'ok',
         deployments,
-        truncated: unread || listed.more || all.length > MAX_RELEASES,
+        truncated: unread || more || all.length > MAX_RELEASES,
       };
     },
   };
