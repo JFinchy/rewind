@@ -93,7 +93,7 @@ describe('which variables mark a deployed process', () => {
     expect(read.filter((k) => k in shell)).toEqual([]);
   });
 
-  it.each(['VERCEL', 'VERCEL_ENV', 'VERCEL_REGION', 'FLY_APP_NAME', 'KUBERNETES_SERVICE_HOST', 'WEBSITE_SITE_NAME', 'NETLIFY'])(
+  it.each(['VERCEL', 'VERCEL_ENV', 'VERCEL_REGION', 'FLY_APP_NAME', 'KUBERNETES_SERVICE_HOST', 'WEBSITE_SITE_NAME', 'NETLIFY', 'CONTAINER_APP_JOB_NAME'])(
     'refuses %s by its name, without reading it',
     async (name) => {
       const { verdict, read } = await judge({ [name]: 'development' });
