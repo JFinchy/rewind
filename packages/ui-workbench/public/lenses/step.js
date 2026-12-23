@@ -1,3 +1,4 @@
+import { renderStepWarnings } from '../lib/step-warnings.js';
 import { renderUnmapped } from '../lib/unmapped.js';
 import {
   escapeHtml,
@@ -769,6 +770,7 @@ export function renderStepView(container, state) {
 
   container.innerHTML = `
     ${sandboxBannerHtml}
+    ${renderStepWarnings(stepModel.warnings)}
     <div class="subbar">
       <div>
         <div class="subbar-title">

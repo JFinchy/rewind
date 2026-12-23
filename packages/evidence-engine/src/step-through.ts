@@ -9,6 +9,7 @@ import {
   type EntryPoint,
   type EvidenceItem,
   type ExecutionStep,
+  type NormalizedTrace,
   type StepModel,
   type StepThroughInput,
   type TelemetryLog,
@@ -61,12 +62,38 @@ function resolveEntryPoint(
   warnings: string[],
 ): EntryPointResolution {
   const { entryPoints } = input.map;
+  /** Say so when a span fits an entry point but sits below another span. */
+  const warnBelowRoot = (candidates: readonly EntryPoint[]): void => {
+    const unparented: NormalizedTrace = {
+      ...input.trace,
+      spans: input.trace.spans.map(({ parentSpanId: _parent, ...span }) => span),
+    };
+    for (const ep of candidates) {
+      if (evaluateEntrySpanMatch(ep, unparented, { commitMismatch }).matched) {
+        warnings.push(
+          `A span matched entry point "${ep.label}" but is not the trace root, so it does not prove the entry`,
+        );
+      }
+    }
+  };
+  const matching = (trace: NormalizedTrace): EntryPoint[] =>
+    entryPoints.filter((ep) => evaluateEntrySpanMatch(ep, trace, { commitMismatch }).matched);
+
   if (input.entryPointId !== undefined) {
     const found = entryPoints.find((ep) => ep.id === input.entryPointId);
     if (found === undefined) {
       throw new Error(`EntryPoint not found: ${input.entryPointId}`);
     }
-    return { entryPoint: found, ambiguousMatch: false };
+    const matched = matching(input.trace);
+    // Naming an entry point does not prove it when the trace matches several.
+    if (matched.length > 1) {
+      warnings.push(
+        `Multiple entryPoints (${String(matched.length)}) matched trace spans (${matched.map((e) => e.id).join(', ')}); R1 treated as ambiguous ("Can't tell")`,
+      );
+    } else if (!matched.includes(found)) {
+      warnBelowRoot([found]);
+    }
+    return { entryPoint: found, ambiguousMatch: matched.length > 1 };
   }
 
   const firstEntry = entryPoints[0];
@@ -74,13 +101,7 @@ function resolveEntryPoint(
     throw new Error('CodeMap contains no entryPoints');
   }
 
-  const matched: EntryPoint[] = [];
-  for (const ep of entryPoints) {
-    const res = evaluateEntrySpanMatch(ep, input.trace, { commitMismatch });
-    if (res.matched) {
-      matched.push(ep);
-    }
-  }
+  const matched = matching(input.trace);
 
   if (matched.length === 1 && matched[0] !== undefined) {
     return { entryPoint: matched[0], ambiguousMatch: false };
@@ -93,6 +114,7 @@ function resolveEntryPoint(
     return { entryPoint: matched[0], ambiguousMatch: true };
   }
 
+  warnBelowRoot(entryPoints);
   warnings.push(
     `No entryPoint evidenced by R1_ENTRY_SPAN_MATCH; falling back to "${firstEntry.id}"`,
   );

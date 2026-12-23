@@ -439,7 +439,7 @@ function renderChrome() {
     const pr = activeCase?.unmapped ? null : activeCase?.prReview;
     if (pr && pr.prNumber !== null && pr.prNumber !== undefined) {
       prPill.textContent = `#${pr.prNumber}`;
-    } else if (pr) {
+    } else if (pr && !(pr.rows ?? []).some((r) => r.status === 'unknown')) {
       const changedCount = (pr.rows ?? []).filter((r) => r.status === 'changed').length;
       prPill.textContent = `${changedCount} diff`;
     } else {

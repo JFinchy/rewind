@@ -226,6 +226,9 @@ export function buildPrReviewModel(
     (a, b) => a.stepNumber - b.stepNumber,
   );
 
+  // A withheld or empty ledger says nothing about what changed.
+  const changeUnknown = explicitChangedFiles === undefined && topCommit === undefined;
+
   const rows: PrReviewRow[] = sortedSteps.map((step) => {
     let isChanged = false;
     if (explicitChangedFiles !== undefined) {
@@ -251,7 +254,7 @@ export function buildPrReviewModel(
       depth: step.depth,
       file: step.location.file,
       line: step.location.line,
-      status: isChanged ? 'changed' : 'untouched',
+      status: changeUnknown ? 'unknown' : isChanged ? 'changed' : 'untouched',
       foldable: step.kind === 'service',
       ...(pseudocode !== undefined ? { pseudocode } : {}),
       ...(diffSummary !== undefined ? { diffSummary } : {}),

@@ -73,7 +73,8 @@ export interface PrReviewRow {
   readonly depth: number;
   readonly file: string;
   readonly line: number;
-  readonly status: 'changed' | 'untouched';
+  /** `unknown`: no history or file list says what changed. */
+  readonly status: 'changed' | 'untouched' | 'unknown';
   readonly foldable: boolean;
   readonly pseudocode?: string;
   readonly diffSummary?: string;

@@ -376,6 +376,10 @@ export function evaluateEntrySpanMatch(
       const cmdMatches =
         cmdField !== undefined &&
         (cmdField.display === ep.label || cmdField.display === ep.symbol);
+      // A command that names something else outweighs the span name.
+      if (cmdField !== undefined && !cmdMatches) {
+        continue;
+      }
       const nameMatches =
         span.name === ep.label ||
         span.name === ep.symbol ||
