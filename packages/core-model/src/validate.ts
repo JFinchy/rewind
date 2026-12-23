@@ -1476,7 +1476,18 @@ const DOMAIN_PACK_KEYS: ReadonlySet<string> = new Set([
   'identifierKinds',
   'cardFacts',
   'history',
+  'journeys',
 ]);
+
+const JOURNEY_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'label',
+  'steps',
+  'maxGapMs',
+  'correlationAttribute',
+]);
+
+const JOURNEY_STEP_KEYS: ReadonlySet<string> = new Set(['id', 'label', 'entryKind', 'entry']);
 
 const CARD_FACT_KEYS: ReadonlySet<string> = new Set(['key', 'label', 'disclosure']);
 
@@ -1565,6 +1576,7 @@ export function validateDomainPackManifest(
   }
   checkCardFacts(value['cardFacts'], errors);
   checkHistory(value['history'], kinds, errors);
+  checkJourneys(value['journeys'], errors);
   return makeResult(value, errors);
 }
 
@@ -1629,6 +1641,72 @@ function checkHistory(
       '$.history.identifierKind',
       'Must name a declared, non-sensitive kind with an exactPattern',
     );
+  }
+}
+
+function checkJourneys(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    pushError(errors, '$.journeys', 'Must be an array');
+    return;
+  }
+  const journeyIds = new Set<string>();
+  for (let i = 0; i < value.length; i += 1) {
+    const path = `$.journeys[${String(i)}]`;
+    const item: unknown = value[i];
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      continue;
+    }
+    checkNoUnknownKeys(item, JOURNEY_KEYS, path, errors);
+    const id = checkNonEmptyString(item, 'id', path, errors);
+    if (id !== undefined) {
+      if (journeyIds.has(id)) pushError(errors, `${path}.id`, `Duplicate journey "${id}"`);
+      journeyIds.add(id);
+    }
+    checkNonEmptyString(item, 'label', path, errors);
+    const gap = item['maxGapMs'];
+    if (typeof gap !== 'number' || !Number.isSafeInteger(gap) || gap <= 0) {
+      pushError(errors, `${path}.maxGapMs`, 'Must be a positive integer');
+    }
+    const key = item['correlationAttribute'];
+    if (key !== undefined && (typeof key !== 'string' || !ATTRIBUTE_NAME_RE.test(key))) {
+      pushError(errors, `${path}.correlationAttribute`, 'Must be a plain attribute name');
+    }
+    const steps = item['steps'];
+    if (!Array.isArray(steps) || steps.length === 0) {
+      pushError(errors, `${path}.steps`, 'Must be a non-empty array');
+      continue;
+    }
+    const stepIds = new Set<string>();
+    const entries = new Set<string>();
+    for (let j = 0; j < steps.length; j += 1) {
+      const stepPath = `${path}.steps[${String(j)}]`;
+      const step: unknown = steps[j];
+      if (!isPlainRecord(step)) {
+        pushError(errors, stepPath, 'Must be an object');
+        continue;
+      }
+      checkNoUnknownKeys(step, JOURNEY_STEP_KEYS, stepPath, errors);
+      const stepId = checkNonEmptyString(step, 'id', stepPath, errors);
+      if (stepId !== undefined) {
+        if (stepIds.has(stepId)) pushError(errors, `${stepPath}.id`, `Duplicate step "${stepId}"`);
+        stepIds.add(stepId);
+      }
+      checkNonEmptyString(step, 'label', stepPath, errors);
+      const kind = step['entryKind'];
+      if (!(ENTRY_POINT_KINDS as readonly unknown[]).includes(kind)) {
+        pushError(errors, `${stepPath}.entryKind`, 'Must be a known entry point kind');
+      }
+      const entry = checkNonEmptyString(step, 'entry', stepPath, errors);
+      if (entry === undefined) continue;
+      // One request could not be told apart from another step's.
+      const signature = JSON.stringify([kind, entry]);
+      if (entries.has(signature)) {
+        pushError(errors, `${stepPath}.entry`, 'Two steps cannot share an entry point');
+      }
+      entries.add(signature);
+    }
   }
 }
 

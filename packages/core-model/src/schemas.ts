@@ -700,6 +700,35 @@ const DOMAIN_PACK_MANIFEST_SCHEMA: JsonSchemaDocument = {
         service: { type: 'string', minLength: 1 },
       },
     },
+    journeys: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'label', 'steps', 'maxGapMs'],
+        properties: {
+          id: { type: 'string', minLength: 1 },
+          label: { type: 'string', minLength: 1 },
+          maxGapMs: { type: 'integer', minimum: 1 },
+          correlationAttribute: { type: 'string', pattern: '^[A-Za-z0-9_.-]+$' },
+          steps: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'label', 'entryKind', 'entry'],
+              properties: {
+                id: { type: 'string', minLength: 1 },
+                label: { type: 'string', minLength: 1 },
+                entryKind: { type: 'string', enum: [...ENTRY_POINT_KINDS] },
+                entry: { type: 'string', minLength: 1 },
+              },
+            },
+          },
+        },
+      },
+    },
   },
 };
 
