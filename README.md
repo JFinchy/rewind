@@ -189,7 +189,7 @@ flowchart LR
     file -->|"--recording"| wb
 ```
 
-The session HMAC key, subject refs, verdict overrides and the replay identity token are held in memory only. On disk, Rewind writes the recording file (`--out`, refused inside the target repository), the MCP audit log (`--audit-log`) temporary extracts of the commit being read and, for the built-in samples, temporary sample repositories. The temporary directories are removed afterwards, but a hard kill can leave `rewind-archive-*` or `rewind-showcase-*` in the OS temp directory. The domain pack runs with the server's privileges, so load only one you trust.
+The session HMAC key, subject refs, verdict overrides and the replay identity token are held in memory only. On disk, Rewind writes the recording file (`--out`, refused inside the target repository), the MCP audit log (`--audit-log`), temporary extracts of the commit being read and, for the built-in samples, temporary sample repositories. The temporary directories are removed afterwards, but a hard kill can leave `rewind-archive-*` or `rewind-showcase-*` in the OS temp directory. The domain pack runs with the server's privileges, so load only one you trust.
 
 ---
 
