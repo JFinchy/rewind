@@ -74,6 +74,15 @@ describe('PagerDuty incident adapter', () => {
     expect(result).toMatchObject({ incident: { alerts: { completeness: 'truncated' } } });
   });
 
+  it('does not call a section complete without a more flag', async () => {
+    const { adapter } = await mock((path, offset) =>
+      path.endsWith('/alerts') ? { body: { alerts: [] } } : ok(path, offset),
+    );
+    expect(await adapter.fetchIncident(ID)).toMatchObject({
+      incident: { alerts: { completeness: 'truncated' } },
+    });
+  });
+
   it('keeps token and response text out of errors and never follows a redirect', async () => {
     for (const answer of [
       { status: 500, body: { error: EMAIL } },

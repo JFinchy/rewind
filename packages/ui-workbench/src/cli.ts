@@ -159,7 +159,7 @@ function printHelp(): void {
       '  --otlp <file>     Import an OTLP JSON/JSONL capture (repeatable)',
       '  --incident-host <host>  Host of incident URLs; needs REWIND_INCIDENT_TOKEN',
       '  --incident-api <url>    PagerDuty API base (default: https://api.pagerduty.com)',
-      '  --deploys-api <url>     GitHub API base; also on when REWIND_DEPLOYS_TOKEN is set',
+      '  --deploys-api <url>     GitHub API base (api.github.com only); also on when REWIND_DEPLOYS_TOKEN is set',
       '  --help, -h        Show this help message',
     ].join('\n'),
   );
@@ -204,11 +204,12 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     repoConfigs = [repoConfig];
   }
 
+  // Taken before the pack is loaded, so its code cannot read them from the environment.
+  const incidentToken = takeEnv('REWIND_INCIDENT_TOKEN');
+  const deploysToken = takeEnv('REWIND_DEPLOYS_TOKEN');
   const domainPack =
     args.pack !== undefined ? await loadDomainPack(args.pack) : undefined;
 
-  const incidentToken = takeEnv('REWIND_INCIDENT_TOKEN');
-  const deploysToken = takeEnv('REWIND_DEPLOYS_TOKEN');
   if (args.incidentHost !== undefined && incidentToken === undefined) {
     throw new Error('--incident-host needs REWIND_INCIDENT_TOKEN to be set');
   }

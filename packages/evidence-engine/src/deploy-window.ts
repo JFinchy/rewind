@@ -63,15 +63,23 @@ export function evaluateDeployWindow(input: DeployWindowInput): DeployWindowResu
     return cantTell('Releases of different commits cover this time.');
   }
   const found = inside[0]!;
-  const from = instant(found.deployedAt);
-  // A release requested after this one may already be serving, finished or not.
-  const overtaken = releases.some((d) => {
-    if (d.commitSha === found.commitSha) return false;
-    const requested = instant(d.startedAt);
-    return Number.isNaN(requested) || (requested > from && requested < at);
-  });
-  if (overtaken) {
-    return cantTell('Another release was under way or cannot be placed in time.');
+  const from = Math.min(...inside.map((d) => instant(d.deployedAt)));
+  // Releases finish out of order, and an old one can succeed again.
+  for (const other of releases) {
+    if (other.commitSha === found.commitSha) continue;
+    const requested = instant(other.startedAt);
+    if (Number.isNaN(requested)) return cantTell('Another release cannot be placed in time.');
+    if (requested > at) continue;
+    if (requested > from && requested < at) {
+      return cantTell('A release of another commit was under way.');
+    }
+    const successes = other.succeededAt?.map(instant);
+    if (successes === undefined || successes.some(Number.isNaN)) {
+      return cantTell("Another release's success times could not all be read.");
+    }
+    if (successes.some((t) => t >= from && t <= at)) {
+      return cantTell('A release of another commit succeeded after this one.');
+    }
   }
   if (input.observedCommitSha !== undefined && input.observedCommitSha !== found.commitSha) {
     return cantTell('Telemetry records a different commit from the release record.');

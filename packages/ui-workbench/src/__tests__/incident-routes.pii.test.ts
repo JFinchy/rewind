@@ -39,7 +39,7 @@ async function serve(handler: (url: URL) => { status?: number; body?: unknown })
 
 const free = 'Ada Lovelace (ada.reader@example.com, CUS-0001) cannot check out';
 
-function incidents(serviceId: string) {
+function incidents(serviceId: string, open = false) {
   return serve((url) => {
     if (url.pathname.endsWith('/alerts')) {
       return { body: { alerts: [{ id: 'QALERT1', status: 'triggered', severity: free, summary: free, body: { who: free } }] } };
@@ -58,7 +58,7 @@ function incidents(serviceId: string) {
           status: 'resolved',
           urgency: free,
           created_at: '2026-01-01T11:00:00Z',
-          resolved_at: '2026-01-01T12:00:00Z',
+          ...(open ? {} : { resolved_at: '2026-01-01T12:00:00Z' }),
           service: { id: serviceId, summary: free },
         },
       },
@@ -74,7 +74,7 @@ function releases() {
   );
 }
 
-function trace(traceID: string, error: boolean, sha: string) {
+function trace(traceID: string, error: boolean, sha: string, at = '2026-01-01T11:10:00Z') {
   return {
     traceID,
     processes: { p1: { serviceName: 'bookshop-web', tags: [] } },
@@ -84,7 +84,7 @@ function trace(traceID: string, error: boolean, sha: string) {
         spanID: 'd4'.repeat(8),
         processID: 'p1',
         operationName: `GET /people/ada.reader@example.com`,
-        startTime: Date.parse('2026-01-01T11:10:00Z') * 1000,
+        startTime: Date.parse(at) * 1000,
         duration: 1000,
         tags: [
           { key: 'http.method', value: 'GET' },
@@ -97,19 +97,33 @@ function trace(traceID: string, error: boolean, sha: string) {
   };
 }
 
-async function boot(serviceId = 'PBOOKWEB', extra: { backendStatus?: number } = {}) {
-  const incident = await incidents(serviceId);
+interface BootOptions {
+  backendStatus?: number;
+  traces?: ReturnType<typeof trace>[];
+  /** The incident has not been resolved. */
+  open?: boolean;
+  tempoUrl?: string;
+}
+
+async function boot(serviceId = 'PBOOKWEB', extra: BootOptions = {}) {
+  const incident = await incidents(serviceId, extra.open);
   const release = await releases();
-  const traces = [trace(FAILED, true, SHA), trace(HEALTHY, false, SHA), trace(UNMAPPED, true, 'e'.repeat(40))];
+  const traces = extra.traces ?? [trace(FAILED, true, SHA), trace(HEALTHY, false, SHA), trace(UNMAPPED, true, 'e'.repeat(40))];
   const backend = await serve((url) => {
     const one = traces.filter((t) => url.pathname.includes(t.traceID));
-    return { status: extra.backendStatus ?? 200, body: { data: one.length > 0 ? one : traces } };
+    // Searches honour the time window, which is in microseconds.
+    const [from, to] = ['start', 'end'].map((k) => Number(url.searchParams.get(k) ?? Number.NaN));
+    const found = traces.filter(
+      (t) => !(t.spans[0]!.startTime < from!) && !(t.spans[0]!.startTime > to!),
+    );
+    return { status: extra.backendStatus ?? 200, body: { data: one.length > 0 ? one : found } };
   });
   server = createWorkbenchServer({
     host: '127.0.0.1',
     port: 0,
     domainPack,
     jaegerUrl: backend.url,
+    ...(extra.tempoUrl !== undefined ? { tempoUrl: extra.tempoUrl } : {}),
     incidentAdapter: createPagerDutyIncidentAdapter({
       token: TOKEN,
       incidentHost: 'example.pagerduty.com',
@@ -189,5 +203,55 @@ describe('incident routes', () => {
     server = createWorkbenchServer({ host: '127.0.0.1', port: 0 });
     await server.start();
     expect((await get('/api/incident', URL_OK)).body.incident.status).toBe('unsupported');
+  });
+
+  it('does not call a release Evidenced when telemetry records another commit', async () => {
+    await boot('PBOOKWEB', {
+      traces: [trace(HEALTHY, false, 'e'.repeat(40), '2026-01-01T10:55:00Z')],
+    });
+    const { body } = await get('/api/incident', URL_OK);
+    expect(body.incident.release).toMatchObject({
+      atStart: { certainty: "Can't tell" },
+      telemetry: 'conflicts',
+    });
+  });
+
+  it('notes when traces before the start agree with the release record', async () => {
+    await boot('PBOOKWEB', {
+      traces: [trace(HEALTHY, false, SHA, '2026-01-01T10:55:00Z')],
+    });
+    const { body } = await get('/api/incident', URL_OK);
+    expect(body.incident.release).toMatchObject({
+      atStart: { certainty: 'Evidenced' },
+      telemetry: 'agrees',
+    });
+  });
+
+  it('marks a blast radius truncated when its window was capped', async () => {
+    await boot('PBOOKWEB', { open: true });
+    await get('/api/incident', URL_OK);
+    const { body } = await get(`/api/incidents/${ID}/blast-radius`);
+    expect(body.blastRadius.truncated).toBe(true);
+  });
+
+  it('marks a blast radius truncated when one backend fails', async () => {
+    const down = await serve(() => ({ status: 500 }));
+    await boot('PBOOKWEB', { tempoUrl: down.url });
+    await get('/api/incident', URL_OK);
+    const { body } = await get(`/api/incidents/${ID}/blast-radius`);
+    expect(body.blastRadius).toMatchObject({ status: 'ok', truncated: true });
+    expect(body.blastRadius.warnings.join(' ')).toContain('Tempo search may return only part');
+  });
+
+  it('never counts an unreadable section as zero', async () => {
+    const view = await import(new URL('../../public/lib/incident-view.js', import.meta.url).href);
+    await boot();
+    const { body } = await get('/api/incident', URL_OK);
+    const data = body.incident;
+    data.incident.sections.changes = 'unavailable';
+    data.incident.changes = [];
+    const html: string = view.renderIncident({ data });
+    expect(html).toContain('Change events (can&#39;t tell)');
+    expect(html).not.toContain('Change events (0)');
   });
 });

@@ -25,6 +25,8 @@ const MAX_REMEMBERED_INCIDENTS = 20;
 const MAX_BLAST_TRACES = 20;
 const WINDOW_BEFORE_MS = 60 * 60 * 1000;
 const WINDOW_AFTER_MS = 6 * 60 * 60 * 1000;
+/** Traces this long before the start are compared with the release record. */
+const OBSERVE_BEFORE_MS = 15 * 60 * 1000;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const SYSTEM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const URGENCIES = ['high', 'low'];
@@ -44,6 +46,8 @@ export type ReleaseView =
       readonly status: 'ok';
       readonly truncated: boolean;
       readonly atStart: DeployWindowResult;
+      /** Whether traces near the start record the same commit as the release. */
+      readonly telemetry: 'agrees' | 'conflicts' | 'not_checked';
       readonly candidate: BadDeployCandidate;
     }
   | { readonly status: 'unsupported' | 'error'; readonly reason: string };
@@ -82,6 +86,12 @@ export type BlastRadiusAnswer =
     } & BlastRadius)
   | { readonly status: 'unsupported' | 'error'; readonly reason: string };
 
+export interface OpenedTrace {
+  readonly case: WorkbenchCase;
+  /** Whether a span has error status; absent when the spans are not known. */
+  readonly failed?: boolean;
+}
+
 export interface IncidentServiceOptions {
   readonly adapter?: IncidentAdapter;
   readonly deploys?: DeploysAdapter;
@@ -89,7 +99,7 @@ export interface IncidentServiceOptions {
   readonly sensitivePatterns?: readonly string[];
   readonly findTraces: (query: TraceSearchQuery) => Promise<TraceSearch>;
   /** The case for a found trace, or `undefined` when it cannot be loaded. */
-  readonly openTrace: (traceId: string) => Promise<WorkbenchCase | undefined>;
+  readonly openTrace: (traceId: string) => Promise<OpenedTrace | undefined>;
   readonly now?: () => number;
 }
 
@@ -172,6 +182,23 @@ export function createIncidentService(options: IncidentServiceOptions) {
       : { status: 'mapped', ...declared };
   }
 
+  /** Commits recorded by traces of the service shortly before `start`. */
+  async function observedCommits(service: string, start: number): Promise<string[]> {
+    const search = await options.findTraces({
+      service,
+      startEpochMs: start - OBSERVE_BEFORE_MS,
+      endEpochMs: start,
+      limit: MAX_BLAST_TRACES,
+    });
+    if (search.status !== 'ok') return [];
+    const commits: string[] = [];
+    for (const traceId of search.traceIds.slice(0, MAX_BLAST_TRACES)) {
+      const sha = (await options.openTrace(traceId))?.case.commitSha.toLowerCase();
+      if (sha !== undefined && /^[0-9a-f]{7,64}$/.test(sha)) commits.push(sha);
+    }
+    return commits;
+  }
+
   async function releases(
     service: IncidentService,
     startedAt: string | undefined,
@@ -189,16 +216,31 @@ export function createIncidentService(options: IncidentServiceOptions) {
       const answer = await options.deploys.listDeployments({ repository, environment });
       if (answer.status !== 'ok') return no('unsupported', answer.reason);
       const { deployments, truncated } = answer;
+      const input = {
+        ...(startedAt !== undefined ? { at: startedAt } : {}),
+        environment,
+        deployments,
+      };
+      let atStart = evaluateDeployWindow(input);
+      let telemetry: 'agrees' | 'conflicts' | 'not_checked' = 'not_checked';
+      if (atStart.certainty === 'Evidenced') {
+        const { commitSha } = atStart;
+        const commits = await observedCommits(service.service, Date.parse(startedAt!));
+        const other = commits.find((sha) => !commitSha.startsWith(sha));
+        if (other !== undefined) {
+          telemetry = 'conflicts';
+          atStart = evaluateDeployWindow({ ...input, observedCommitSha: other });
+        } else if (commits.length > 0) {
+          telemetry = 'agrees';
+        }
+      }
       return {
         deployments,
         view: {
           status: 'ok',
           truncated,
-          atStart: evaluateDeployWindow({
-            ...(startedAt !== undefined ? { at: startedAt } : {}),
-            environment,
-            deployments,
-          }),
+          atStart,
+          telemetry,
           candidate: findBadDeployCandidate({
             ...(startedAt !== undefined ? { incidentStartedAt: startedAt } : {}),
             deployments,
@@ -254,6 +296,7 @@ export function createIncidentService(options: IncidentServiceOptions) {
     }
     const startEpochMs = start - WINDOW_BEFORE_MS;
     const resolved = Date.parse(incident.resolvedAt ?? '');
+    const capped = Number.isNaN(resolved) && now() > start + WINDOW_AFTER_MS;
     const endEpochMs = Number.isNaN(resolved) ? Math.min(now(), start + WINDOW_AFTER_MS) : resolved;
 
     const search = await options.findTraces({
@@ -269,16 +312,17 @@ export function createIncidentService(options: IncidentServiceOptions) {
     let healthy = 0;
     for (const traceId of search.traceIds.slice(0, MAX_BLAST_TRACES)) {
       const found = await options.openTrace(traceId);
-      if (found === undefined) unloaded += 1;
-      else if (found.hops.some((hop) => hop.badge === 'ERR')) failed.push(found);
+      if (found?.failed === undefined) unloaded += 1;
+      else if (found.failed) failed.push(found.case);
       else healthy += 1;
     }
-    const truncated = search.truncated || search.traceIds.length > MAX_BLAST_TRACES;
+    const truncated = capped || search.truncated || search.traceIds.length > MAX_BLAST_TRACES;
     const warnings = [
       `Traces of ${service.service} from ${new Date(startEpochMs).toISOString()} to ${new Date(endEpochMs).toISOString()}.`,
       ...search.warnings,
       'Groups compare evidenced steps only; traces in one group may still differ elsewhere.',
     ];
+    if (capped) warnings.push('The incident is unresolved; only the first six hours were searched.');
     if (truncated) warnings.push('Not every trace was read, so counts are lower bounds.');
     if (healthy > 0) warnings.push(`${String(healthy)} trace(s) with no error span are left out.`);
     if (unloaded > 0) warnings.push(`${String(unloaded)} trace(s) could not be loaded; can't tell whether they failed.`);

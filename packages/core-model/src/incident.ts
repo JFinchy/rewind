@@ -120,8 +120,13 @@ export interface DeploymentRecord {
   readonly environment: string;
   /** When the release was requested; a later one ends the window before it. */
   readonly startedAt: string;
-  /** When the source says it succeeded. Absent means it never did. */
+  /** First time the source says it succeeded. Absent means none was read. */
   readonly deployedAt?: string;
+  /**
+   * Every time it succeeded, which may be long after it was requested. Absent
+   * means the history could not be read completely.
+   */
+  readonly succeededAt?: readonly string[];
   /** Latest time the source supports that it was still the live release. */
   readonly verifiedAt?: string;
 }
@@ -220,11 +225,22 @@ export function findBadDeployCandidate(input: {
   if (Number.isNaN(start)) {
     return { status: 'cant_tell', reason: 'The incident has no readable start time.' };
   }
-  let best: { record: DeploymentRecord; at: number } | undefined;
+  const unread = input.deployments.some(
+    (d) => !(Date.parse(d.startedAt) > start) && d.succeededAt === undefined,
+  );
+  if (unread) {
+    return {
+      status: 'cant_tell',
+      reason: 'The success history of a release could not be read completely.',
+    };
+  }
+  let best: { record: DeploymentRecord; at: number; time: string } | undefined;
   for (const record of input.deployments) {
-    const at = Date.parse(record.deployedAt ?? '');
-    if (Number.isNaN(at) || at > start) continue;
-    if (best === undefined || at > best.at) best = { record, at };
+    for (const time of record.succeededAt ?? []) {
+      const at = Date.parse(time);
+      if (Number.isNaN(at) || at > start) continue;
+      if (best === undefined || at > best.at) best = { record, at, time };
+    }
   }
   if (best === undefined) {
     return {
@@ -235,6 +251,11 @@ export function findBadDeployCandidate(input: {
     };
   }
   const warnings = ['A candidate only: being released before the start does not make it the cause.'];
+  if (!(Date.parse(best.record.verifiedAt ?? '') >= start)) {
+    warnings.push(
+      'The release record does not show it still live: its window ended before the incident started.',
+    );
+  }
   const unfinished = input.deployments.some((d) => {
     const requested = Date.parse(d.startedAt);
     const done = Date.parse(d.deployedAt ?? '');
@@ -247,7 +268,7 @@ export function findBadDeployCandidate(input: {
     status: 'candidate',
     deploymentId: best.record.deploymentId,
     commitSha: best.record.commitSha,
-    deployedAt: best.record.deployedAt!,
+    deployedAt: best.time,
     minutesBeforeStart: Math.floor((start - best.at) / 60_000),
     warnings,
   };

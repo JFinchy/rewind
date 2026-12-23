@@ -111,10 +111,9 @@ export function createPagerDutyIncidentAdapter(options: PagerDutyOptions): Incid
         const list = body[key];
         if (!Array.isArray(list)) throw new Error('Incident source sent an unexpected shape');
         items.push(...list.map((item) => convert(record(item))));
-        if (body['more'] !== true) {
-          completeness = 'complete';
-          break;
-        }
+        // Only an explicit `false` shows that nothing is left.
+        if (body['more'] === false) completeness = 'complete';
+        if (body['more'] !== true) break;
       }
     } catch {
       return { completeness: 'unavailable', items: [] };

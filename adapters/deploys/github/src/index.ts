@@ -9,6 +9,7 @@ import type {
   DeploysResult,
 } from '@rewind/core-model';
 
+const API_HOST = 'api.github.com';
 const LOOPBACK: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const REPOSITORY_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
 const ENVIRONMENT_RE = /^[A-Za-z0-9_.-]+$/;
@@ -22,7 +23,7 @@ const TIMEOUT_MS = 10_000;
 export interface GitHubDeploysOptions {
   /** Supplied at runtime. Never logged or stored. */
   readonly token?: string;
-  /** https, or loopback for tests. */
+  /** The GitHub API host, or loopback for tests. */
   readonly apiBaseUrl?: string;
   readonly fetchFn?: typeof fetch;
   readonly now?: () => Date;
@@ -30,13 +31,10 @@ export interface GitHubDeploysOptions {
 
 function apiBase(raw: string): string {
   const url = new URL(raw);
-  if (
-    (url.protocol !== 'https:' && !LOOPBACK.has(url.hostname)) ||
-    url.username !== '' ||
-    url.password !== '' ||
-    url.search !== ''
-  ) {
-    throw new Error('Refused releases API URL: use https');
+  const local = LOOPBACK.has(url.hostname);
+  const vendor = url.protocol === 'https:' && url.hostname === API_HOST && url.port === '';
+  if ((!local && !vendor) || url.username !== '' || url.password !== '' || url.search !== '') {
+    throw new Error('Refused releases API URL: use the GitHub API host over https');
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
@@ -52,8 +50,8 @@ function time(value: unknown): string {
   return value;
 }
 
-function earliest(times: readonly string[]): string | undefined {
-  return [...times].sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+function ascending(times: readonly string[]): string[] {
+  return [...times].sort((a, b) => Date.parse(a) - Date.parse(b));
 }
 
 export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): DeploysAdapter {
@@ -104,6 +102,7 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
         })
         .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
       const newest = all.slice(0, MAX_RELEASES);
+      let unread = false;
 
       const deployments = await Promise.all(
         newest.map(async ({ item, id, startedAt }, index): Promise<DeploymentRecord> => {
@@ -113,8 +112,10 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
               .filter((s) => states.includes(String(s['state'])))
               .map((s) => time(s['created_at']));
           const sha = String(item['sha'] ?? '');
-          // With statuses left unread, the first success cannot be known.
-          const deployedAt = statuses.more ? undefined : earliest(of(['success']));
+          // With statuses left unread, the success times cannot be known.
+          if (statuses.more) unread = true;
+          const succeededAt = statuses.more ? undefined : ascending(of(['success']));
+          const deployedAt = succeededAt?.[0];
           let verifiedAt: string | undefined;
           if (deployedAt !== undefined) {
             const ended = [
@@ -123,7 +124,7 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
                 (t) => Date.parse(t) >= Date.parse(deployedAt),
               ),
             ];
-            verifiedAt = earliest([...ended, checkedAt]);
+            verifiedAt = ascending([...ended, checkedAt])[0];
           }
           return {
             deploymentId: id,
@@ -131,6 +132,7 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
             environment: query.environment,
             startedAt,
             ...(deployedAt !== undefined ? { deployedAt } : {}),
+            ...(succeededAt !== undefined ? { succeededAt } : {}),
             ...(verifiedAt !== undefined ? { verifiedAt } : {}),
           };
         }),
@@ -138,7 +140,7 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
       return {
         status: 'ok',
         deployments,
-        truncated: listed.more || all.length > MAX_RELEASES,
+        truncated: unread || listed.more || all.length > MAX_RELEASES,
       };
     },
   };

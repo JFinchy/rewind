@@ -9,8 +9,12 @@ const SECTION_TEXT = {
 function events(title, list, completeness, describe) {
   const rows = list.map((item) => `<tr>${describe(item).map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}</tr>`).join('');
   const note = SECTION_TEXT[completeness] ?? SECTION_TEXT.unavailable;
+  const count =
+    completeness === 'complete' ? String(list.length)
+    : completeness === 'truncated' ? `${list.length} read, more may exist`
+    : "can't tell";
   return `
-    <h4>${escapeHtml(title)} (${list.length})</h4>
+    <h4>${escapeHtml(title)} (${escapeHtml(count)})</h4>
     ${note ? `<div class="file-ref">${escapeHtml(note)}</div>` : ''}
     ${rows ? `<table class="data-table"><tbody>${rows}</tbody></table>` : ''}`;
 }
@@ -28,8 +32,14 @@ function release(view) {
       ? `First bad release candidate (not a cause): ${c.commitSha.slice(0, 12)}, ${c.minutesBeforeStart} minutes before the start.`
       : `No release candidate: ${c.reason}`;
   const notes = [...(c.warnings ?? []), ...(view.truncated ? ['The release list is truncated.'] : [])];
+  const telemetry = {
+    agrees: 'Traces read just before the start record the same commit.',
+    conflicts: 'Traces just before the start record a different commit.',
+    not_checked: 'Telemetry was not compared with the release record.',
+  };
   return `
     <div>${escapeHtml(live)}</div>
+    <div class="file-ref">${escapeHtml(telemetry[view.telemetry] ?? telemetry.not_checked)}</div>
     <div>${escapeHtml(candidate)}</div>
     ${notes.map((n) => `<div class="file-ref">${escapeHtml(n)}</div>`).join('')}`;
 }

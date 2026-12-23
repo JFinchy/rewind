@@ -3,7 +3,7 @@ import { createGitHubDeploysAdapter } from '../index.js';
 
 const query = { repository: 'example-org/bookshop-web', environment: 'production' };
 
-function stub(answers: Record<string, unknown>, link?: string) {
+function stub(answers: Record<string, unknown>, link?: string, statusLink?: string) {
   const urls: string[] = [];
   const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -11,7 +11,9 @@ function stub(answers: Record<string, unknown>, link?: string) {
     const body = answers[url.pathname.replace('/repos/example-org/bookshop-web/', '')];
     return new Response(JSON.stringify(body ?? {}), {
       status: body === undefined ? 500 : 200,
-      headers: link !== undefined && url.pathname.endsWith('deployments') ? { link } : {},
+      headers: ((value) => (value !== undefined ? { link: value } : {}) as Record<string, string>)(
+        url.pathname.endsWith('deployments') ? link : statusLink,
+      ),
     });
   }) as typeof fetch;
   const adapter = createGitHubDeploysAdapter({
@@ -69,5 +71,34 @@ describe('GitHub deployments adapter', () => {
     const result = await adapter.listDeployments({ ...query, repository: '../../user' });
     expect(result.status).toBe('unsupported');
     expect(urls).toEqual([]);
+  });
+
+  it('carries every success time', async () => {
+    const { adapter } = stub({
+      deployments: [releases[0]],
+      'deployments/1/statuses': [succeeded('2026-01-01T10:30:00Z'), succeeded('2026-01-01T09:05:00Z')],
+    });
+    expect(await adapter.listDeployments(query)).toMatchObject({
+      deployments: [{ succeededAt: ['2026-01-01T09:05:00Z', '2026-01-01T10:30:00Z'] }],
+    });
+  });
+
+  it('marks the answer truncated when statuses are left unread', async () => {
+    const { adapter } = stub(
+      { deployments: [releases[0]], 'deployments/1/statuses': [succeeded('2026-01-01T09:05:00Z')] },
+      undefined,
+      '<http://x>; rel="next"',
+    );
+    const result = await adapter.listDeployments(query);
+    expect(result).toMatchObject({ status: 'ok', truncated: true });
+    if (result.status !== 'ok') return;
+    expect(result.deployments[0]!.succeededAt).toBeUndefined();
+    expect(result.deployments[0]!.deployedAt).toBeUndefined();
+  });
+
+  it('refuses an API host that is neither GitHub nor loopback', () => {
+    for (const apiBaseUrl of ['https://evil.example', 'http://api.github.com', 'https://api.github.com:8443']) {
+      expect(() => createGitHubDeploysAdapter({ apiBaseUrl }), apiBaseUrl).toThrow(/Refused/);
+    }
   });
 });

@@ -10,6 +10,7 @@ const record: DeploymentRecord = {
   environment: 'production',
   startedAt: '2026-01-01T09:55:00Z',
   deployedAt: '2026-01-01T10:00:00Z',
+  succeededAt: ['2026-01-01T10:00:00Z'],
   verifiedAt: '2026-01-01T12:00:00Z',
 };
 const base: DeployWindowInput = {
@@ -76,5 +77,49 @@ describe('R8_DEPLOY_WINDOW', () => {
     expect(certainty({ ...base, deployments: [record, pending] })).toBe("Can't tell");
     expect(certainty({ ...base, observedCommitSha: OTHER })).toBe("Can't tell");
     expect(certainty({ ...base, observedCommitSha: SHA })).toBe('Evidenced');
+  });
+
+  const release = (
+    id: string,
+    commitSha: string,
+    startedAt: string,
+    succeededAt: readonly string[],
+    verifiedAt: string,
+  ): DeploymentRecord => ({
+    deploymentId: id,
+    commitSha,
+    environment: 'production',
+    startedAt: `2026-01-01T${startedAt}:00Z`,
+    succeededAt: succeededAt.map((t) => `2026-01-01T${t}:00Z`),
+    ...(succeededAt[0] !== undefined ? { deployedAt: `2026-01-01T${succeededAt[0]}:00Z` } : {}),
+    verifiedAt: `2026-01-01T${verifiedAt}:00Z`,
+  });
+
+  it("is Can't tell when a release requested earlier finished later", () => {
+    const slow = release('A', OTHER, '09:00', ['10:30'], '10:00');
+    const fast = release('B', SHA, '10:00', ['10:10'], '12:00');
+    expect(certainty({ ...base, deployments: [fast, slow] })).toBe("Can't tell");
+    expect(certainty({ ...base, at: '2026-01-01T10:20:00Z', deployments: [fast, slow] })).toBe('Evidenced');
+  });
+
+  it("is Can't tell when an older release succeeds again later", () => {
+    const again = release('A', OTHER, '09:00', ['09:10', '10:30'], '10:00');
+    const newer = release('B', SHA, '10:00', ['10:10'], '12:00');
+    expect(certainty({ ...base, deployments: [newer, again] })).toBe("Can't tell");
+  });
+
+  it("removal and corruption twins for a rival release's times", () => {
+    const rival = release('A', OTHER, '09:00', ['09:10'], '09:55');
+    const good = { ...record, startedAt: '2026-01-01T09:55:00Z' };
+    const ask = (changes: Record<string, unknown>) => {
+      const altered: Record<string, unknown> = { ...rival, ...changes };
+      for (const key of Object.keys(altered)) if (altered[key] === undefined) delete altered[key];
+      return certainty({ ...base, deployments: [good, altered as unknown as DeploymentRecord] });
+    };
+    expect(ask({})).toBe('Evidenced');
+    expect(ask({ startedAt: undefined })).toBe("Can't tell");
+    expect(ask({ startedAt: 'earlier' })).toBe("Can't tell");
+    expect(ask({ succeededAt: undefined })).toBe("Can't tell");
+    expect(ask({ succeededAt: ['later'] })).toBe("Can't tell");
   });
 });

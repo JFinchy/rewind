@@ -21,6 +21,8 @@ function release(id: string, deployedAt: string): DeploymentRecord {
     environment: 'production',
     startedAt: deployedAt,
     deployedAt,
+    succeededAt: [deployedAt],
+    verifiedAt: '2026-01-01T23:00:00Z',
   };
 }
 
@@ -52,6 +54,29 @@ describe('findBadDeployCandidate', () => {
     });
     expect(found).toMatchObject({ status: 'candidate', deploymentId: 'b', minutesBeforeStart: 30 });
     expect(JSON.stringify(found)).toContain('does not make it the cause');
+  });
+
+  const ask = (list: readonly DeploymentRecord[]) =>
+    findBadDeployCandidate({
+      incidentStartedAt: '2026-01-01T11:30:00Z',
+      deployments: list,
+      truncated: false,
+    });
+
+  it('warns when the chosen release window ended before the start', () => {
+    const failed = { ...deployments[1]!, verifiedAt: '2026-01-01T11:10:00Z' };
+    expect(JSON.stringify(ask([deployments[0]!, failed]))).toContain('ended before the incident started');
+    expect(JSON.stringify(ask(deployments))).not.toContain('ended before');
+  });
+
+  it('takes a repeated success into account', () => {
+    const again = { ...deployments[0]!, succeededAt: ['2026-01-01T10:00:00Z', '2026-01-01T11:20:00Z'] };
+    expect(ask([again, deployments[1]!])).toMatchObject({ deploymentId: 'a', minutesBeforeStart: 10 });
+  });
+
+  it("can't tell when a release's successes could not all be read", () => {
+    const { succeededAt: _s, deployedAt: _d, ...unread } = deployments[1]!;
+    expect(ask([deployments[0]!, unread]).status).toBe('cant_tell');
   });
 
   it("can't tell without a start time or an earlier release", () => {

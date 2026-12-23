@@ -535,7 +535,10 @@ export function createWorkbenchServer(
     sensitivePatterns: sensitivePatternsOf(options?.domainPack),
   });
   const imported = new Map<string, NormalizedTrace>();
-  const replayability = new Map<string, { verdict: Replayability; method?: string }>();
+  const replayability = new Map<
+    string,
+    { verdict: Replayability; errored: boolean; method?: string }
+  >();
   const historyTraceIds = new Set<string>();
 
   function knownEntryNames(): ReadonlySet<string> {
@@ -643,6 +646,7 @@ export function createWorkbenchServer(
     const method = rootRequestMethod(trace);
     replayability.set(trace.traceId, {
       verdict: classifyReplayability(trace),
+      errored: trace.spans.some((span) => span.statusCode === 'error'),
       ...(method !== undefined ? { method } : {}),
     });
     return { status: 'found', case: built };
@@ -882,6 +886,9 @@ export function createWorkbenchServer(
     ];
     let answered = imported.size > 0;
     let failed = false;
+    if (options?.tempoUrl !== undefined) {
+      warnings.push('Tempo search may return only part of the matching traces.');
+    }
     for (const backend of backends) {
       try {
         const answer = await backend.search({
@@ -890,6 +897,7 @@ export function createWorkbenchServer(
           value: query.service,
         });
         if (answer.status !== 'ok') {
+          truncated = true;
           warnings.push(answer.reason);
           continue;
         }
@@ -898,6 +906,7 @@ export function createWorkbenchServer(
         for (const trace of answer.traces) ids.add(trace.traceId);
       } catch {
         failed = true;
+        truncated = true;
         warnings.push('A telemetry backend did not answer; traces may be missing.');
       }
     }
@@ -920,7 +929,9 @@ export function createWorkbenchServer(
     findTraces: findServiceTraces,
     openTrace: async (traceId) => {
       const answer = await openHistoryTrace(traceId);
-      return answer.status === 'found' ? answer.case : undefined;
+      if (answer.status !== 'found') return undefined;
+      const failed = replayability.get(answer.case.traceId)?.errored;
+      return { case: answer.case, ...(failed !== undefined ? { failed } : {}) };
     },
   });
 
