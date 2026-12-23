@@ -255,6 +255,8 @@ export interface WorkbenchServerOptions {
   readonly domainPack?: DomainPack;
   /** OTLP JSON or JSONL captures imported at startup. */
   readonly otlpFiles?: readonly string[];
+  /** Runtime recordings to show, written by the capture tool. */
+  readonly recordingFiles?: readonly string[];
 }
 
 /** Running or ready local HTTP workbench server instance. */

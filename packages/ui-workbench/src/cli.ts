@@ -20,6 +20,7 @@ interface ParsedCliArgs {
   readonly incidentApi?: string;
   readonly deploysApi?: string;
   readonly otlp: readonly string[];
+  readonly recording: readonly string[];
   readonly help: boolean;
 }
 
@@ -38,6 +39,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let deploysApi: string | undefined;
   let help = false;
   const otlp: string[] = [];
+  const recording: string[] = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -104,6 +106,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case '--otlp':
         otlp.push(path.resolve(consumeNext()));
         break;
+      case '--recording':
+        recording.push(path.resolve(consumeNext()));
+        break;
       case '--incident-host':
         incidentHost = consumeNext();
         break;
@@ -135,6 +140,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ...(incidentApi !== undefined ? { incidentApi } : {}),
     ...(deploysApi !== undefined ? { deploysApi } : {}),
     otlp,
+    recording,
     help,
   };
 }
@@ -157,6 +163,7 @@ function printHelp(): void {
       '  --jaeger <url>    Optional local Jaeger Query API base URL',
       '  --pack <module>   Domain pack module to load (runs its code; trust it first)',
       '  --otlp <file>     Import an OTLP JSON/JSONL capture (repeatable)',
+      '  --recording <file>      Show a sandbox runtime recording at /runtime.html (repeatable)',
       '  --incident-host <host>  Host of incident URLs; needs REWIND_INCIDENT_TOKEN',
       '  --incident-api <url>    PagerDuty API base (default: https://api.pagerduty.com)',
       '  --deploys-api <url>     GitHub API base (api.github.com only); also on when REWIND_DEPLOYS_TOKEN is set',
@@ -261,6 +268,7 @@ export async function runCli(argv: readonly string[]): Promise<void> {
 
   const serverOptions: WorkbenchServerOptions = {
     ...(await loadInvestigateOptions(args)),
+    recordingFiles: args.recording,
     host: '127.0.0.1',
     ...(args.port !== undefined ? { port: args.port } : {}),
   };

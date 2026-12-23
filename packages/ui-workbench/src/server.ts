@@ -39,6 +39,7 @@ import {
   withHumanOverride,
   type Verdict,
   type VerdictCategory,
+  type RuntimeRecording,
 } from '@rewind/core-model';
 import {
   stepThrough,
@@ -47,6 +48,7 @@ import {
   verdict,
 } from '@rewind/evidence-engine';
 import { createSessionMasker } from '@rewind/masker';
+import { loadRecording, viewRecording } from './recordings.js';
 import {
   buildCaseFromGitRepo,
   createBuiltinCases,
@@ -514,6 +516,9 @@ function isAllowedStaticRelPath(relPath: string): boolean {
   if (relPath === 'index.html' || relPath === 'styles.css' || relPath === 'app.js') {
     return true;
   }
+  if (relPath === 'runtime.html' || relPath === 'runtime.js') {
+    return true;
+  }
   if (
     (relPath.startsWith('lib/') || relPath.startsWith('lenses/')) &&
     relPath.endsWith('.js') &&
@@ -581,6 +586,7 @@ export function createWorkbenchServer(
     : `${publicDir}${path.sep}`;
 
   const cases = new Map<string, WorkbenchCase>();
+  const recordings: RuntimeRecording[] = [];
   const sandboxConfigs = new Map<string, SandboxCaseConfig>();
   const explainCache = createExplainCache();
   const subjects = createSubjectDirectory();
@@ -1511,6 +1517,13 @@ export function createWorkbenchServer(
 
     if (await handleInvestigateRoute(parsedUrl, res, headOnly)) return;
 
+    if (pathname === '/api/recordings') {
+      // Head maps only: a case built from a trace reuses one of them.
+      const maps = [...cases.values()].filter((c) => !isTraceCase(c)).map((c) => c.codeMap);
+      sendJson(res, 200, { recordings: recordings.map((r) => viewRecording(r, maps)) }, headOnly);
+      return;
+    }
+
     if (pathname === '/api/incident') {
       // The URL is pasted text, so it travels in a header like an identifier.
       const raw = readIdentifierHeader(req.headers[INCIDENT_HEADER]);
@@ -1784,6 +1797,7 @@ export function createWorkbenchServer(
   async function load(): Promise<void> {
     if (!initializedExternalSources) {
       initializedExternalSources = true;
+      recordings.push(...(options?.recordingFiles ?? []).map(loadRecording));
       const reader = createOtlpFileAdapter({ masker: importMasker });
       for (const file of options?.otlpFiles ?? []) {
         for (const trace of (await reader.loadFile(file)).traces) {
