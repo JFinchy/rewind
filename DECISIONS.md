@@ -170,3 +170,21 @@
   5. **Packs load from a module path (`--pack`).** Company packs live in separate repos. This repo ships only `adapters/domain/example-bookshop`.
   6. **Deferred:** allowed card facts and `SubjectCard` (P7), request history and `ApmSearch` (P7), journeys (P8), incidents, deploys and service maps (P9), verdicts (P10). No evidence or verdict rule was added, so there are no new twin pairs.
 - **Consequences:** A team adopts lookup by writing a pack module, which runs with the workbench's privileges and so must be trusted. Subject refs change on every restart. The older `/api/trace/lookup?id=` route remains for compatibility; the UI no longer calls it.
+
+---
+
+### ADR-017: Investigate Lens P7 (Subject Card, Request History & Row Actions)
+- **Status:** Accepted
+- **Context:** After P6 names a subject, the engineer needs what is known about it and what it did. Both cross personal data into new places: a card, and backend search URLs. The plan sections were still unavailable, so contracts were derived from the build prompt.
+- **Invariants at risk and their tests:** Zero-PII (`investigate-routes.pii`, `history.pii`, `lookup-view.pii`); read-only replay (`history.pii` replayability, route 403 test); adapter isolation (`npm run lint`); determinism (no hashed artifact changed; `test:determinism`). No evidence or verdict rule was added.
+- **Decision:**
+  1. **Declared facts only.** A manifest lists `cardFacts` with `allowed` or `masked`. Undeclared facts are dropped, missing ones are `absent`, personal key words (`email`, `phone`, `name`, ...) can never be `allowed`, and an allowed value that looks like a sensitive identifier is masked. Cards are fetched per request and not stored. `fetchedAt` is ours; `sourceAsOf` appears only if the source gave one.
+  2. **What may enter a backend URL.** Only a subject id that exactly matches the declared non-sensitive kind, matches no sensitive kind and is not all digits (`searchableSubjectValue`). Anything else is `unsupported` and no request is made. The backend still receives this id, so a pack must declare an id it is safe to log there.
+  3. **`ApmSearch` is strict.** `search()` on the Tempo and Jaeger adapters throws on any response it does not fully understand, so a bad answer is never "no requests". Backend searches cover the last 24 hours and at most 50 traces, and say so.
+  4. **Two history adapters** in `adapters/history/request-history`: one over `ApmSearch`, one over imported captures that matches the masker's session fingerprints, so no raw value is kept. Any failed source with no rows is `error`.
+  5. **Import is `--otlp <file>`, not upload.** An upload needs a POST route on a read-only server. The UI names the flag when history cannot be answered.
+  6. **Rows and traces.** Only trace ids a history answer listed can be opened or compared. Entry names are shown only when they match a loaded code symbol. Personal-looking tokens (email, long number, sensitive identifier) are scrubbed from span names before a trace case is built.
+  7. **Replay** plays back the captured trace in the Visual Stage and re-sends nothing. It needs a single root `GET`/`HEAD` and no recorded write or unclear call, then passes `assertReadOnlyReplayRequest`. A recorded write is "not replayable"; anything unknown is "can't tell". Backend summaries are "can't tell" until opened.
+  8. **Compare** is node by node over step models. It refuses when the commits or entry points differ or a trace records no commit, and calls equal uncertain records "can't tell", not equal.
+  9. **Hardening from P6 review:** every route checks the loopback `Host`; a backend failure is "can't tell" (404 alone means absent); all-digit strings never become a trace id in a URL; a query naming several cases loads none.
+- **Consequences:** Real traces that omit `commit.sha` load with a "Map commit unverified" badge and cannot be compared. Scrubbing cannot recognize a person's name in a span name. Subject refs and the list of openable traces reset on restart.
