@@ -15,6 +15,7 @@ import type {
   TelemetrySpan,
 } from '@rewind/core-model';
 import { compareUtf16, evaluateEntrySpanMatch } from './rules.js';
+import { entryServicesConflict } from './ownership.js';
 
 const HTTP_STATUS_KEYS = ['http.response.status_code', 'http.status_code'];
 const MAX_SUGGESTIONS = 5;
@@ -86,7 +87,12 @@ export function matchEntryPoint(trace: NormalizedTrace, map: CodeMap): EntryPoin
     return undefined;
   }
   const matched = map.entryPoints.filter((ep) => evaluateEntrySpanMatch(ep, trace).matched);
-  return matched.length === 1 ? matched[0] : undefined;
+  const [entry] = matched;
+  if (entry === undefined || matched.length > 1) return undefined;
+  const spans = trace.spans.filter(
+    (span) => evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }).matched,
+  );
+  return entryServicesConflict(spans) ? undefined : entry;
 }
 
 /** Observe what one request served, by the entry point it is shown to have run. */

@@ -23,7 +23,7 @@ import {
   mergeAndDeduplicateLogs,
   type RuleEvaluationResult,
 } from './rules.js';
-import { requestRecords } from './ownership.js';
+import { entryServicesConflict, requestRecords } from './ownership.js';
 
 interface BranchArmContext {
   readonly certainty: Certainty;
@@ -364,17 +364,32 @@ export function stepThrough(input: StepThroughInput): StepModel {
   // Only the request's own lines are read. Which request ran is a matter of
   // spans alone, and is settled before any log is looked at.
   const bare: NormalizedTrace = { ...input.trace, logs: [] };
-  const entrySpans = ambiguousMatch
+  const matchedEntrySpans = ambiguousMatch
     ? []
     : input.trace.spans.filter(
         (span) => evaluateEntrySpanMatch(entryPoint, { ...bare, spans: [span] }).matched,
       );
+  const servicesConflict = entryServicesConflict(matchedEntrySpans);
+  if (servicesConflict) {
+    warnings.push('The entry spans record more than one service, so no single request is proven');
+  }
+  const entrySpans = servicesConflict ? [] : matchedEntrySpans;
   const records = requestRecords(input.trace, mergedLogs, entrySpans);
   const ownLogs = records.logs;
   const setAside = records.foreign + records.unattributed;
   if (setAside > 0) {
     warnings.push(
       `${String(setAside)} log line(s) not shown to belong to this request were set aside`,
+    );
+  }
+  const logIds = new Set(ownLogs.map((l) => l.logId));
+  // Other services' spans say nothing about this code.
+  const isOther = (spanId: string) => records.otherSpanIds.has(spanId);
+  const ownTrace: NormalizedTrace = { ...bare, spans: bare.spans.filter((s) => !isOther(s.spanId)) };
+  const otherSpans = bare.spans.filter((s) => isOther(s.spanId));
+  if (otherSpans.length > 0) {
+    warnings.push(
+      `${String(otherSpans.length)} span(s) of another or unreadable service were set aside`,
     );
   }
   // A line that may be its own could contradict, as a missing one could.
@@ -410,20 +425,41 @@ export function stepThrough(input: StepThroughInput): StepModel {
         ruleId: 'R1_ENTRY_SPAN_MATCH',
         reason: `Multiple entryPoints matched trace spans for "${entryPoint.label}"; entry match is ambiguous ("Can't tell")`,
       }
-    : evaluateEntrySpanMatch(entryPoint, bare, {
-        commitMismatch,
-      });
+    : servicesConflict
+      ? {
+          matched: false,
+          ruleId: 'R1_ENTRY_SPAN_MATCH',
+          reason: "The entry spans record more than one service (\"Can't tell\")",
+        }
+      : evaluateEntrySpanMatch(entryPoint, bare, {
+          commitMismatch,
+        });
 
   const edgeResultById = new Map<string, RuleEvaluationResult>();
   for (const edge of input.map.boundaryEdges) {
     edgeResultById.set(
       edge.id,
-      evaluateBoundaryEdgeRule(edge, bare, ownLogs, {
+      evaluateBoundaryEdgeRule(edge, ownTrace, ownLogs, {
         commitMismatch,
         logsIncomplete,
       }),
     );
   }
+  /** Edges a set-aside span records, so it could disagree about which arm ran. */
+  const asideEdgeIds = new Set(
+    input.map.boundaryEdges
+      .filter((edge) =>
+        edge.kind === 'feature_flag'
+          ? otherSpans.some((s) =>
+              s.attributes.some(
+                (a) => a.key === 'flag.key' && (isUnreadable(a) || a.display === edge.staticKey),
+              ),
+            )
+          : evaluateBoundaryEdgeRule(edge, { ...bare, spans: otherSpans }, [], { commitMismatch })
+              .matched,
+      )
+      .map((edge) => edge.id),
+  );
 
   const rootNode = findRootCodeNode(input.map.nodes, entryPoint);
   const steps: ExecutionStep[] = [];
@@ -484,6 +520,15 @@ export function stepThrough(input: StepThroughInput): StepModel {
       return (
         hasEdge(nodeId, ['log_call', 'throw', 'feature_flag']) ||
         (nodeById.get(nodeId)?.childrenIds ?? []).some((id) => subtreeReadsLogs(id, visited))
+      );
+    };
+
+    const subtreeRecordedAside = (nodeId: string, visited: Set<string>): boolean => {
+      if (visited.has(nodeId)) return false;
+      visited.add(nodeId);
+      return (
+        (edgesBySourceNodeId.get(nodeId) ?? []).some((e) => asideEdgeIds.has(e.id)) ||
+        (nodeById.get(nodeId)?.childrenIds ?? []).some((id) => subtreeRecordedAside(id, visited))
       );
     };
 
@@ -901,7 +946,16 @@ export function stepThrough(input: StepThroughInput): StepModel {
             ? `Branch arm "${takenLabel}" evidenced by feature flag "${flagEval.flagKey}" = ${String(flagEval.flagBooleanValue)}`
             : `Branch arm "${takenLabel}" evidenced by descendant telemetry`;
 
-          untakenArms = (hiddenLogPrefix ? [] : armEvaluations)
+          const contradictable =
+            flagNodeIds(node).some((id) =>
+              (edgesBySourceNodeId.get(id) ?? []).some(
+                (e) => e.kind === 'feature_flag' && asideEdgeIds.has(e.id),
+              ),
+            ) ||
+            armNodes.some(
+              (arm) => arm.id !== taken.arm.id && subtreeRecordedAside(arm.id, new Set()),
+            );
+          untakenArms = (hiddenLogPrefix || contradictable ? [] : armEvaluations)
             .filter((entry) => entry.arm.id !== taken.arm.id)
             .map((entry) => ({
               nodeId: entry.arm.id,
@@ -1137,6 +1191,22 @@ export function stepThrough(input: StepThroughInput): StepModel {
     visitNode(rootNode.id, 0, "Can't tell", false);
   }
 
+  // As verdict() does: a throw read only from a log line, beside lines that may
+  // be the request's own, is inferred.
+  if (records.unattributed > 0) {
+    steps.forEach((step, i) => {
+      const onlyLogged =
+        step.kind === 'throw' && step.evidence.every((item) => item.source === 'error_event' && logIds.has(item.sourceRef));
+      if (step.certainty === 'Evidenced' && step.evidence.length > 0 && onlyLogged) {
+        steps[i] = {
+          ...step,
+          certainty: 'Inferred',
+          certaintyReason: `${step.certaintyReason}; read from a log line only, with other lines unattributed`,
+        };
+      }
+    });
+  }
+
   // A trace not shown to have run this entry says nothing about its steps. A
   // view with no trace at all makes no claim to withdraw.
   if (!r1Result.matched && (input.trace.spans.length > 0 || mergedLogs.length > 0)) {
@@ -1172,7 +1242,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
     cantTell,
   };
 
-  const dataTimeline = buildDataTimeline(bare, ownLogs, steps);
+  const dataTimeline = buildDataTimeline(ownTrace, ownLogs, steps);
 
   const model: StepModel = {
     schemaVersion: SCHEMA_VERSION,

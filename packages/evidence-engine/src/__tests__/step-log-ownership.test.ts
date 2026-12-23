@@ -102,19 +102,21 @@ function run(logs: TelemetryLog[], via: 'logs' | 'trace' = 'logs') {
   return stepThrough({ trace, logs: via === 'logs' ? logs : [], map, manifest });
 }
 const of = (model: ReturnType<typeof run>, id: string) => model.steps.find((s) => s.nodeId === id)!;
-const aside = (model: ReturnType<typeof run>) => model.warnings.filter((w) => w.includes('set aside'));
+const aside = (model: ReturnType<typeof run>) => model.warnings.filter((w) => w.includes('log line(s)'));
 const hops = (model: ReturnType<typeof run>) =>
   new Set((model.dataTimeline ?? []).flatMap((t) => t.hops.map((h) => h.label)));
 
 const service = (name: string, state?: MaskedField['state']) => ({ attributes: [field('service.name', name, state)] });
 const foreign: [string, Partial<TelemetryLog>][] = [
   ["another service's span", { spanId: BILLING }],
-  ['another service by name', service('billing')],
-  ['a hidden service name', service('[masked]', 'masked')],
+  ["another service's span and name", { spanId: BILLING, ...service('billing') }],
+  ['another service by name, with no span', { spanId: undefined as unknown as string, ...service('billing') }],
 ];
 const unattributed: [string, Partial<TelemetryLog>][] = [
   ['its span id removed', { spanId: undefined as unknown as string }],
   ['its span id corrupted', { spanId: 'f'.repeat(16) }],
+  ['its service name corrupted', service('billing')],
+  ['its service name hidden', service('[masked]', 'masked')],
 ];
 
 describe('Step-Through reads only the request’s own log lines', () => {

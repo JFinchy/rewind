@@ -338,20 +338,15 @@ describe('JaegerAdapter & parseJaegerTrace', () => {
       manifest: map.manifest,
     });
     expect(validateStepModel(stepModel).ok).toBe(true);
-    expect(
-      stepModel.steps.find((s) => s.nodeId === 'n-entry')?.certainty,
-    ).toBe('Evidenced');
-    expect(
-      stepModel.steps.find((s) => s.nodeId === 'n-egress')?.certainty,
-    ).toBe('Evidenced');
-    // The line came from `billing-client`, another service than the entry's.
-    expect(stepModel.steps.find((s) => s.nodeId === 'n-log')?.certainty).toBe(
-      "Can't tell",
-    );
+    const of = (model: typeof stepModel, id: string) =>
+      model.steps.find((s) => s.nodeId === id)?.certainty;
+    // The call, log and throw were recorded by `billing-client`, another
+    // service than the entry's, so none is evidence about this code.
+    expect(of(stepModel, 'n-entry')).toBe('Evidenced');
+    for (const id of ['n-egress', 'n-log', 'n-throw']) {
+      expect(of(stepModel, id), id).toBe("Can't tell");
+    }
     expect(stepModel.warnings.join(' ')).toContain('set aside');
-    expect(
-      stepModel.steps.find((s) => s.nodeId === 'n-throw')?.certainty,
-    ).toBe('Evidenced');
 
     // The same records from one service are evidence.
     const rename = <T extends { attributes: readonly { key: string; display: string }[] }>(record: T): T => ({
@@ -366,9 +361,9 @@ describe('JaegerAdapter & parseJaegerTrace', () => {
       map,
       manifest: map.manifest,
     });
-    expect(oneService.steps.find((s) => s.nodeId === 'n-log')?.certainty).toBe(
-      'Evidenced',
-    );
+    for (const id of ['n-entry', 'n-egress', 'n-log', 'n-throw']) {
+      expect(of(oneService, id), id).toBe('Evidenced');
+    }
 
     await expect(
       jaeger.fetchTrace('ffffffffffffffffffffffffffffffff'),
