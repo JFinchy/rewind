@@ -93,7 +93,7 @@ Open `http://127.0.0.1:4310`, then in the **Trace** lens:
 | **Step-Through** | The request's code path at its own commit, with a certainty on each step. | **Step through** | A trace whose commit matches no loaded code map has no steps. |
 | **Incidents and blast radius** | Masked incident, releases around it, a candidate release, failed traces grouped by evidenced path, links to PR Review. | Paste an incident URL into the lookup box, then **Blast radius** | The release is a candidate, not a cause. |
 | **Verdict, override, export** | `dependency_error`, `thrown_error`, `request_rejected` or `cant_tell`, with cited rule, node and span ids. A human override is shown beside the computed verdict, not instead of it, and is not stored. The ticket export holds ids only. | Step-Through **Show verdict**, MCP `verdict` | No root cause and no "it succeeded". |
-| **MCP tools** | `lookup_subject`, `incident_triage`, `verdict`, plus `lookup`, `step_through`, `history_digest`. With the shipped CLI, `lookup` and `step_through` see only the two built-in sample cases, never your traces. | `rewind-mcp` | Arguments are not echoed; the three investigation tools audit only ids they produced. |
+| **MCP tools** | `lookup_subject`, `incident_triage`, `verdict`, plus `lookup`, `step_through`, `history_digest`. `lookup` and `step_through` see the same cases as `verdict`. | `rewind-mcp` | Arguments are not echoed; the three investigation tools audit only ids they produced. |
 | **Runtime capture** | What a local mock sandbox entered, and masked watches at breakpoints. | Capture CLI, then `/runtime.html` | Never says code did not run. |
 | **Data flow** (library) | Static "may flow" report from entry point parameters. | `buildDataFlow` in `@rewind/map-builder` | Lists what it cannot follow and clears `complete`. |
 | **Replay identity** (library) | Adds a token with an expiry to one read-only request against a pinned loopback sandbox. | `createReplayGateway`, `createReplayIdentity` in `@rewind/adapter-inline-capture` | Not wired to any page or route. |
@@ -171,7 +171,7 @@ flowchart LR
     ev --> mcp
     wb --> you(["Engineer's browser"])
     mcp --> agent(["MCP client"])
-    mcp -->|"history_digest reads any path given, unless roots are set"| other[("Other local git repos")]
+    mcp -->|"history_digest: configured roots and --repo only, unless unrestricted"| other[("Other local git repos")]
 ```
 
 ```mermaid
@@ -213,7 +213,7 @@ The session HMAC key, subject refs, verdict overrides and the replay identity to
 
 ### Writing a domain pack
 
-A pack is a module that exports `domainPack`: a manifest (data) and a subject adapter (code). Keep it in your own repository; see [`adapters/domain/example-bookshop/src/index.ts`](./adapters/domain/example-bookshop/src/index.ts) for every section, including `journeys` and `incidentServices`. A minimal plain JavaScript pack:
+A pack is a module that exports `domainPack`: a manifest (data) and a subject adapter (code). Keep it in your own repository; see [`adapters/domain/example-bookshop/src/index.ts`](./adapters/domain/example-bookshop/src/index.ts) for every section, including `journeys`, `incidentServices` and `appServices`. A minimal plain JavaScript pack:
 
 ```js
 export const domainPack = {
@@ -240,7 +240,9 @@ export const domainPack = {
 ```
 
 - Patterns are anchored regular expressions. `exactPattern` resolves at once; `likelyPattern` asks the user first.
-- Mark personal identifiers `sensitive: true`. Declare every personal fact `masked`. As a backstop, a key matching a built-in list of personal names (email, name, phone, address and so on) cannot be `allowed`. That list is a heuristic: `contact`, `handle`, `login`, `whatsapp` and `salary` are all accepted as `allowed`.
+- Mark personal identifiers `sensitive: true`. Declare every personal fact `masked`. As a backstop, a key matching a built-in list of personal names (email, name, phone, address, contact, handle, login and so on) cannot be `allowed`.
+- Cleartext is denied by default even for an `allowed` fact. Words are shown only under a key ending in `active`, `category`, `count`, `enabled`, `level`, `plan`, `points`, `since`, `status`, `tier`, `total` or `type`, and only if they pass the structural scrubber. Under any other key only booleans, ISO dates and numbers that pass the scrubber (up to three digits) are shown. A pack that puts a name under `owner_status` would still show it.
+- `appServices` lists the service names that are one app: `[{ appId: 'my-shop', services: ['my-shop-web', 'my-shop-api'] }]`. When the entry span's service is in the list, spans and log lines of the others count like its own. Names must match exactly what telemetry records; a hidden or masked name never matches.
 - `history.identifierKind` must be a non-sensitive kind, because its value goes into backend search URLs. All-digit ids are never searched.
 - A journey with an `appId` only counts requests from the app loaded with that `--app`.
 
@@ -249,8 +251,8 @@ export const domainPack = {
 Your service's traces need:
 
 - `commit.sha` (or `vcs.commit.sha`) equal to the commit loaded with `--repo`/`--ref`. Without it there are no steps.
-- One `service.name` used consistently by spans and logs.
-- For HTTP routes, the route span as the trace root.
+- One `service.name` used consistently by spans and logs, or the pack's `appServices` when the app uses several.
+- For HTTP routes, a span of kind `server`. Below another service's spans (a gateway, an instrumented browser) it must also record `commit.sha` itself (a resource attribute does) or belong to a declared app service. Where no span kind is recorded, the route span must be the trace root.
 - The pack's `history.attribute` on spans, for request history.
 
 ```bash
@@ -266,7 +268,7 @@ Local stacks are in [`ops/`](./ops/); see [`docs/otel-prep/`](./docs/otel-prep/R
 
 ### Connecting incidents and releases
 
-Declare `incidentServices` in your pack (incident service id, telemetry service, repository, environment). Export the credentials in your shell; do not put them on the command line or in a file in this repository.
+Declare `incidentServices` in your pack (incident service id, telemetry service, repository, environment). Up to 300 releases of an environment are read (at most 303 requests per incident opened; without `REWIND_DEPLOYS_TOKEN` the vendor's anonymous rate limit is far lower). Export the credentials in your shell; do not put them on the command line or in a file in this repository.
 
 - `REWIND_INCIDENT_TOKEN`: required with `--incident-host`.
 - `REWIND_DEPLOYS_TOKEN`: turns on the release source.
@@ -282,7 +284,7 @@ Then paste an incident URL into the lookup box. Tokens are read once and removed
 
 `npm run mcp -- --help` lists the flags. It accepts the workbench's source flags (`--repo`, `--ref`, `--app`, `--entry`, `--pack`, `--otlp`, `--tempo`, `--loki`, `--jaeger`, `--incident-host`, `--incident-api`, `--deploys-api`). Without them, the investigation tools (`lookup_subject`, `incident_triage`, `verdict`) have nothing to answer from.
 
-**`lookup`, `step_through` and `history_digest` by `caseId` see only the two built-in sample cases**, whatever source flags you pass. `step_through` on a trace you imported answers "Case not found".
+`lookup`, `step_through` and `history_digest` by `caseId` see the same cases `verdict` does: the `--repo` case (or the built-in samples without `--repo`), one `imported-<trace id prefix>` case per `--otlp` trace (the first 100), and traces loaded during the session. A trace whose id has the format of a sensitive identifier is left out. This is tested in process, not with a real MCP client.
 
 ```bash
 # Token: at least 16 characters, no whitespace
@@ -309,13 +311,14 @@ A typical stdio client entry (field names vary by client, and no particular clie
 }
 ```
 
-For `verdict`, give a `traceId`. A sample `caseId` that `lookup` lists returns `not_found`, because `verdict` reads your sources, not the samples.
+For `verdict`, give a `traceId` or a `caseId` that `lookup` lists.
 
 Other options:
 
 - `--host <loopback>` for HTTP mode.
 - `--audit-log <path>`: append sanitized `AuditRecord` JSONL lines to a file.
-- `--allowed-repo-root <dir>` (repeatable) or `REWIND_MCP_ALLOWED_REPO_ROOTS` (delimited by `path.delimiter`): restrict `history_digest` `repoPath` lookups. **Without one, a client holding the token can have `history_digest` read any local git repository it names** that the server's user can read.
+- `--allowed-repo-root <dir>` (repeatable) or `REWIND_MCP_ALLOWED_REPO_ROOTS` (delimited by `path.delimiter`): the directories `history_digest` `repoPath` may read, along with `--repo`. **With none of these, every `repoPath` is refused.**
+- `--unrestricted-repo-paths`: lets a client holding the token have `history_digest` read any local git repository the server's user can read. It cannot be combined with `--allowed-repo-root`.
 
 ### Runtime capture
 
@@ -336,7 +339,7 @@ npm run ui -- --repo <repo> --app <appId> --recording /tmp/run.json
 # open http://127.0.0.1:4310/runtime.html
 ```
 
-Other flags: `--ref`, `--app-root` (where the process loads the repository from). `--out` must be a new file outside the repository. Only files reached from a recognised entry point are in the code map, so a breakpoint elsewhere is refused.
+Other flags: `--ref`, `--app-root` (where the process loads the repository from). `--out` must be a new file outside the repository: its checkouts (the main one included, when you record from a linked worktree) and its git directory are refused. With `git --separate-git-dir` the main checkout cannot be found from a linked worktree, so only the git directory and linked worktrees are refused. Only files reached from a recognised entry point are in the code map, so a breakpoint elsewhere is refused.
 
 ---
 
@@ -361,7 +364,7 @@ Other flags: `--ref`, `--app-root` (where the process loads the repository from)
 - `packages/masker` — Default-deny PII scrubber and ephemeral session HMAC data timeline fingerprinter.
 - `packages/evidence-engine` — Pure `stepThrough()` and `verdict()` with `R1`–`R7` step rules, `R8` deploy window and `R9`–`R10` runtime rules, each with twin tests.
 - `packages/ui-workbench` — Loopback-only Vanilla ES Modules workbench serving Trace (with the Investigate lens), Step-Through (with simulated Flag Fork Bars on one built-in sample), History & Living Docs, Synchronized Visual Stage, and PR Review Mode.
-- `packages/mcp-server` — Auth-gated, loopback-only, zero-PII JSON-RPC MCP server exposing `lookup`, `step_through`, `history_digest`, `lookup_subject`, `incident_triage`, and `verdict` (stdio & HTTP transports). In the shipped CLI, `lookup` and `step_through` cover only the two built-in sample cases.
+- `packages/mcp-server` — Auth-gated, loopback-only, zero-PII JSON-RPC MCP server exposing `lookup`, `step_through`, `history_digest`, `lookup_subject`, `incident_triage`, and `verdict` (stdio & HTTP transports). `lookup` and `step_through` cover the same cases as `verdict`.
 
 ### Adapters (`adapters/`)
 - `adapters/languages/typescript` — TypeScript Compiler API extractor (`http_route`, `server_action`, `graphql_resolver`, `ui_trigger`, `ipc_invoke`, feature flags, DB/HTTP/log/throw boundaries).
@@ -401,10 +404,10 @@ Other flags: `--ref`, `--app-root` (where the process loads the repository from)
 
 **Reads "Can't tell" by design**
 
-- **Strict single service.** Only the request's own spans and logs under one entry service are evidence. A downstream service with its own `service.name`, or logs named differently from spans, are set aside. Two requests matching one entry point in a trace prove neither.
+- **Strict single service.** Only the request's own spans and logs under one entry service are evidence, or under the services a pack declares as one app. An undeclared downstream service, or logs named differently from spans, are set aside. Two services serving the matched route in one trace prove neither, declared or not. Two requests matching one entry point in a trace prove neither.
 - **`commit.sha` is required.** A trace without a matching one has no steps.
-- **HTTP entry spans must be the trace root**, so a service behind an instrumented browser or gateway is not matched.
-- **More than 30 releases** in an environment: the deploy window rule gives no `Evidenced` answer.
+- **HTTP entry spans** must be `server` spans, or the trace root where no kind is recorded. Behind a gateway or browser they also need `commit.sha` or a declared service, as above.
+- **More than 300 releases** in an environment, or any release page or status that could not be read: the deploy window rule gives no `Evidenced` answer.
 - **`skipped` never appears** with the shipped history adapters, because none can prove its history is complete.
 - **Runtime capture** covers only type-stripped TypeScript (`.ts`, `.mts`, `.cts`). Built, bundled or source-mapped code, worker threads and child processes are not covered.
 - A failed request whose cause was not instrumented, a throw answered with a 4xx, and the built-in sample cases in the workbench get `cant_tell`.
@@ -433,7 +436,7 @@ Other flags: `--ref`, `--app-root` (where the process loads the repository from)
 
 - Product specification: [`PRD.md`](./PRD.md)
 - System architecture & local OTel topology: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
-- Architecture Decision Records (`ADR-001`–`ADR-021`): [`DECISIONS.md`](./DECISIONS.md)
+- Architecture Decision Records (`ADR-001`–`ADR-022`): [`DECISIONS.md`](./DECISIONS.md)
 - Engineering invariants & workflow rules: [`AGENTS.md`](./AGENTS.md)
 - Local OTel instrumentation prep guides: [`docs/otel-prep/README.md`](./docs/otel-prep/README.md)
 - Go OTel prep guide: [`docs/otel-prep/go.md`](./docs/otel-prep/go.md)

@@ -4,6 +4,7 @@
 
 ## Important
 
+- [ ] P12 Investigate lens follow-ups - see `p12-followups.md`
 - [ ] P11 Runtime capture, data flow and replay identity - see `p11-runtime.md`
 - [ ] P10 Verdicts, ticket export and MCP triage - see `p10-verdict.md`
 - [ ] P8 Journeys (Investigate lens) - see `p8-journeys.md`
