@@ -116,4 +116,32 @@ describe('one request, or several', () => {
     none(read([root, leaf]));
     none(read([root, { ...mid, attributes: [field('service.name', 'billing')] }, leaf]));
   });
+
+  it('counts two records under one span id as two', () => {
+    none(read([span(A, undefined, action), span(A, undefined, action)]));
+    const billing = { ...span(A, undefined, action), attributes: [field('service.name', 'billing'), ...action] };
+    const model = stepThrough({
+      trace: traceOf([span(A, undefined, action), billing]),
+      logs: [],
+      map: mapOf('server_action', 'createOrder'),
+      manifest,
+    });
+    expect(model.warnings.join(' ')).toContain('more than one service');
+    expect(model.steps[0]!.certainty).toBe("Can't tell");
+  });
+
+  const hidden = (key: string): MaskedField => ({ key, state: 'masked', display: '[masked]' });
+
+  it.each([
+    ['shares the span name', [hidden('code.function.name')]],
+    ['names the same action', [...action, hidden('code.function.name')]],
+  ])("counts a sibling whose function name is hidden and %s", (_name, attributes) => {
+    none(read([span(A, undefined, action), span(B, undefined, attributes)]));
+  });
+
+  it('does not count a hidden function that nothing points at the entry', () => {
+    const other = { ...span(B, undefined, [hidden('code.function.name')]), name: 'query' };
+    one(read([span(A, undefined, action), other]));
+    one(read([span(A, undefined, action), span(B, A, [hidden('code.function.name')])]));
+  });
 });

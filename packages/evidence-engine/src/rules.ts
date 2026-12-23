@@ -271,6 +271,35 @@ function matchesHttpEntrySpan(
   return { matched: false, matchedFields: [] };
 }
 
+/** The attributes that say which entry point a span is, by kind. */
+function identifyingKeys(kind: EntryPoint['kind']): readonly string[] {
+  if (kind === 'http_route') return ['http.route', 'http.method', 'http.request.method'];
+  if (kind === 'ipc_command') return ['command'];
+  return ['action.name', 'code.function', 'code.function.name'];
+}
+
+/**
+ * True for a span R1 cannot read but cannot rule out: it hides an identifying
+ * value, nothing readable contradicts `ep`, and a readable value or its name
+ * points there. It proves no entry, but it may be a second request.
+ */
+export function mayBeEntrySpan(
+  ep: EntryPoint,
+  trace: NormalizedTrace,
+  span: TelemetrySpan,
+  proven: readonly TelemetrySpan[],
+): boolean {
+  const keys = identifyingKeys(ep.kind);
+  const attributes = span.attributes.filter((a) => !(keys.includes(a.key) && isUnreadable(a)));
+  if (attributes.length === span.attributes.length) return false;
+  const matchesAs = (name: string) =>
+    evaluateEntrySpanMatch(ep, { ...trace, spans: [{ ...span, name, attributes }] }).matched;
+  return (
+    matchesAs(span.name) ||
+    (proven.some((p) => p.name === span.name) && matchesAs(ep.label))
+  );
+}
+
 /**
  * Evaluate `R1_ENTRY_SPAN_MATCH` for an `EntryPoint` against spans in `trace`.
  */

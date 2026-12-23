@@ -23,7 +23,7 @@ import {
   mergeAndDeduplicateLogs,
   type RuleEvaluationResult,
 } from './rules.js';
-import { entryConflict, requestRecords } from './ownership.js';
+import { requestConflict, requestRecords } from './ownership.js';
 
 interface BranchArmContext {
   readonly certainty: Certainty;
@@ -369,7 +369,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
     : input.trace.spans.filter(
         (span) => evaluateEntrySpanMatch(entryPoint, { ...bare, spans: [span] }).matched,
       );
-  const conflict = entryConflict(input.trace, matchedEntrySpans);
+  const conflict = requestConflict(input.trace, entryPoint, matchedEntrySpans);
   if (conflict !== undefined) warnings.push(conflict);
   const entrySpans = conflict === undefined ? matchedEntrySpans : [];
   const records = requestRecords(input.trace, mergedLogs, entrySpans);

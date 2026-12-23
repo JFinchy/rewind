@@ -4,7 +4,9 @@
  * about this one's code.
  */
 
+import { mayBeEntrySpan } from './rules.js';
 import type {
+  EntryPoint,
   MaskedField,
   NormalizedTrace,
   TelemetryLog,
@@ -49,9 +51,12 @@ export function entryConflict(
   const entryIds = new Set(entrySpans.map((s) => s.spanId));
   if (entryIds.size === 0) return undefined;
   const names = entrySpans.map((s) => serviceOf(s.attributes));
-  if (entryIds.size > 1 && (names.includes(null) || new Set(names).size > 1)) {
+  if (entrySpans.length > 1 && (names.includes(null) || new Set(names).size > 1)) {
     return SERVICES_CONFLICT;
   }
+  // Two records under one id are two matches, and the parent chain is ambiguous.
+  const records = trace.spans.filter((s) => s.traceId === trace.traceId && entryIds.has(s.spanId));
+  if (records.length > entryIds.size) return SEVERAL_REQUESTS;
   const spanById = new Map(
     trace.spans.filter((s) => s.traceId === trace.traceId).map((s) => [s.spanId, s]),
   );
@@ -70,6 +75,23 @@ export function entryConflict(
   const outermost = new Set(entrySpans.filter((s) => !nested(s)).map((s) => s.spanId));
   // None at all means they name each other as parents.
   return outermost.size === 1 ? undefined : SEVERAL_REQUESTS;
+}
+
+/**
+ * {@link entryConflict} over the spans that match `entry`, counting those that
+ * may match it but cannot be read.
+ */
+export function requestConflict(
+  trace: NormalizedTrace,
+  entry: EntryPoint,
+  entrySpans: readonly TelemetrySpan[],
+): ReturnType<typeof entryConflict> {
+  if (entrySpans.length === 0) return undefined;
+  const matched = new Set(entrySpans);
+  const possible = trace.spans.filter(
+    (s) => s.traceId === trace.traceId && !matched.has(s) && mayBeEntrySpan(entry, trace, s, entrySpans),
+  );
+  return entryConflict(trace, [...entrySpans, ...possible]);
 }
 
 export interface RequestRecords {
