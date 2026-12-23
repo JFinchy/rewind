@@ -250,7 +250,12 @@ function decodeOtlpAttributes(rawAttrs: unknown): Record<string, unknown> {
     }
     const decoded = decodeOtlpAnyValue(item['value']);
     if (decoded !== undefined) {
-      result[key] = decoded;
+      // Copies that disagree leave the value unknown; the last one does not win.
+      const earlier = result[key];
+      result[key] =
+        earlier === undefined || JSON.stringify(earlier) === JSON.stringify(decoded)
+          ? decoded
+          : '[masked]';
     }
   }
   return result;
@@ -377,6 +382,36 @@ function extractExceptionPromotion(rawEvents: unknown): {
   };
 }
 
+/** Span events carry writes, flags and errors too, so they are kept as logs. */
+function eventLogs(
+  rawEvents: unknown,
+  traceId: string,
+  spanId: string,
+): RawTelemetryLog[] {
+  if (!Array.isArray(rawEvents)) return [];
+  return rawEvents.flatMap((event, index) => {
+    if (!isPlainRecord(event)) return [];
+    const attributes = decodeOtlpAttributes(event['attributes']);
+    // `exception.*` alone says nothing about a write, flag or log branch.
+    if (Object.keys(attributes).every((key) => key.startsWith('exception.'))) return [];
+    const errorType = asNonEmptyString(attributes['exception.type']);
+    if (attributes['error.type'] === undefined && errorType !== undefined) {
+      attributes['error.type'] = errorType;
+    }
+    return [
+      {
+        logId: `event-${spanId}-${String(index)}`,
+        traceId,
+        spanId,
+        timestampUnixNano: normalizeNanoString(event['timeUnixNano']),
+        severity: event['name'] === 'exception' || errorType !== undefined ? 'error' : 'info',
+        body: typeof event['name'] === 'string' ? event['name'] : '',
+        attributes,
+      } satisfies RawTelemetryLog,
+    ];
+  });
+}
+
 function ingestResourceSpans(
   batches: readonly unknown[],
   acc: OtlpAccumulator,
@@ -482,7 +517,9 @@ function ingestResourceSpans(
           attributes: mergedAttrs,
           statusCode,
           ...(statusMessage !== undefined ? { statusMessage } : {}),
+          ...(rawSpan['kind'] !== undefined ? { kind: rawSpan['kind'] as string | number } : {}),
         });
+        group.logs.push(...eventLogs(rawSpan['events'], traceId, spanId));
       }
     }
   }

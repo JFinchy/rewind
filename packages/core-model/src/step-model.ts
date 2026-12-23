@@ -2,7 +2,7 @@ import type { CodeMap, CodeMapManifest, CodeNodeKind } from './code-map.js';
 import type {
   MaskedField,
   NormalizedTrace,
-  TelemetryLog,
+  TelemetryLog, TelemetrySpan,
 } from './masking.js';
 import type {
   BoundaryEdge,
@@ -121,6 +121,12 @@ export interface StepThroughInput {
   readonly map: CodeMap;
   readonly manifest: CodeMapManifest;
   readonly entryPointId?: string;
+  /** Logs could not all be read: a missing one may contradict what was seen. */
+  readonly logsIncomplete?: boolean;
+  /** Service names the pack declares for the map's app. */
+  readonly services?: readonly string[];
+  /** All spans of the trace, when `trace.spans` was narrowed to one request. */
+  readonly ancestry?: readonly TelemetrySpan[];
 }
 
 /** Function contract for reconciling a normalized trace against a code map. */

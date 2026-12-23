@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createGoAdapter } from '@rewind/adapter-go';
@@ -30,11 +31,17 @@ import type {
   RawTelemetrySpan,
   RawTraceInput,
 } from '@rewind/masker';
-import type { WorkbenchCase } from '@rewind/ui-workbench';
+import { isMockCase, type WorkbenchCase } from '@rewind/ui-workbench';
 import type { AuditDecision } from './audit.js';
 
 /** Supported MCP tool names exposed by `@rewind/mcp-server`. */
-export type McpToolName = 'lookup' | 'step_through' | 'history_digest';
+export type McpToolName =
+  | 'lookup'
+  | 'step_through'
+  | 'history_digest'
+  | 'lookup_subject'
+  | 'incident_triage'
+  | 'verdict';
 
 /** MCP `tools/list` schema entry. */
 export interface McpToolDefinition {
@@ -56,6 +63,10 @@ export interface McpToolContext {
   readonly cases: ReadonlyMap<string, WorkbenchCase>;
   readonly sandboxConfigs?: ReadonlyMap<string, SandboxCaseConfig>;
   readonly allowedRepoRoots?: readonly string[];
+  /** Lets `repoPath` name any directory. Off unless explicitly asked for. */
+  readonly unrestrictedRepoPaths?: boolean;
+  /** Imported traces that are not among `cases`. */
+  readonly omittedCases?: number;
 }
 
 /** Structural error thrown by MCP tool handlers with JSON-RPC & audit metadata. */
@@ -78,6 +89,48 @@ export class McpToolError extends Error {
     this.auditDecision = auditDecision;
   }
 }
+
+/** The tools over the Investigate lens. */
+export const INVESTIGATE_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
+  {
+    name: 'lookup_subject',
+    description:
+      'Name the subject an identifier belongs to, as a session-only opaque ref. The identifier is never returned or logged.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['identifier'],
+      properties: {
+        identifier: { type: 'string', minLength: 1, maxLength: 256 },
+        kind: { type: 'string', description: 'A candidate kind, when detection was not exact.' },
+      },
+    },
+  },
+  {
+    name: 'incident_triage',
+    description:
+      'Ids-only triage of an incident URL: release evidence, a candidate release (not a cause) and failed traces grouped by evidenced path.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['url'],
+      properties: { url: { type: 'string', minLength: 1, maxLength: 512 } },
+    },
+  },
+  {
+    name: 'verdict',
+    description:
+      "What one request's recorded evidence supports about its failure, or can't tell, with an ids-only ticket export. Give caseId or traceId.",
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        caseId: { type: 'string', minLength: 1 },
+        traceId: { type: 'string', pattern: '^[0-9a-f]{16,32}$' },
+      },
+    },
+  },
+];
 
 /** JSON Schema definitions advertised by `tools/list`. */
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
@@ -181,6 +234,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       },
     },
   },
+  ...INVESTIGATE_TOOL_DEFINITIONS,
 ] as const;
 
 /** Safe entry-point summary returned in `lookup` responses. */
@@ -211,6 +265,7 @@ export interface LookupMatch {
 
 /** Output returned by `executeLookup`. */
 export interface LookupResult {
+  readonly warnings?: readonly string[];
   readonly matches: readonly LookupMatch[];
   readonly total: number;
 }
@@ -269,7 +324,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function assertNoRevealedOrUnmasked(value: unknown, depth = 0): void {
+/** Refuse `revealed` or `unmasked` anywhere in a tool's arguments. */
+export function assertNoRevealedOrUnmasked(value: unknown, depth = 0): void {
   if (depth > 10 || value === null || typeof value !== 'object') {
     return;
   }
@@ -349,6 +405,35 @@ function assertPathWithinAllowedRoots(
     'denied_policy',
     'Refused: repoPath is outside allowedRepoRoots',
   );
+}
+
+/**
+ * The repository git would read for `repoPath`: it looks upwards, so a folder
+ * inside an allowed root can belong to a repository outside it.
+ */
+function gitRootOf(repoPath: string): string {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
+  );
+  const revParse = (flag: string) =>
+    execFileSync('git', ['-C', repoPath, 'rev-parse', flag], {
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+  try {
+    return revParse(
+      revParse('--is-bare-repository') === 'true' ? '--absolute-git-dir' : '--show-toplevel',
+    );
+  } catch {
+    throw new McpToolError(
+      -32003,
+      'REPO_PATH_NOT_ALLOWED',
+      'denied_policy',
+      'Refused: repoPath is not inside a git repository',
+    );
+  }
 }
 
 function toLookupMatch(item: WorkbenchCase): LookupMatch {
@@ -487,6 +572,9 @@ export function executeLookup(
   return {
     matches: sliced.map(toLookupMatch),
     total,
+    ...((ctx.omittedCases ?? 0) > 0
+      ? { warnings: [`${String(ctx.omittedCases)} imported trace(s) are not listed.`] }
+      : {}),
   };
 }
 
@@ -859,7 +947,7 @@ export function executeStepThrough(
       -32004,
       'CASE_NOT_FOUND',
       'error',
-      `Case "${caseId}" not found`,
+      'Case not found',
     );
   }
 
@@ -891,6 +979,14 @@ export function executeStepThrough(
 
   const rawOverrides = rawArgs['sandboxFlagOverrides'];
   if (rawOverrides !== undefined) {
+    if (!isMockCase(foundCase)) {
+      throw new McpToolError(
+        -32003,
+        'SANDBOX_SOURCE_REFUSED',
+        'denied_policy',
+        'Refused: sandbox flag overrides run against built-in mock cases only',
+      );
+    }
     if (!isPlainRecord(rawOverrides)) {
       throw new McpToolError(
         -32602,
@@ -925,7 +1021,7 @@ export function executeStepThrough(
           -32602,
           'INVALID_PARAMS',
           'error',
-          `Unknown or forbidden sandbox flag "${flagKey}" for case "${foundCase.id}"`,
+          'Unknown or forbidden sandbox flag for this case',
         );
       }
       if (typeof flagVal !== 'boolean' && typeof flagVal !== 'string') {
@@ -1146,8 +1242,10 @@ export async function executeHistoryDigest(
 
   if (repoPathInput !== undefined) {
     const repoPath = path.resolve(repoPathInput);
-    if (ctx.allowedRepoRoots !== undefined) {
-      assertPathWithinAllowedRoots(repoPath, ctx.allowedRepoRoots);
+    if (ctx.unrestrictedRepoPaths !== true) {
+      // With no configured root, every path is outside.
+      assertPathWithinAllowedRoots(repoPath, ctx.allowedRepoRoots ?? []);
+      assertPathWithinAllowedRoots(gitRootOf(repoPath), ctx.allowedRepoRoots ?? []);
     }
 
     const appId = explicitAppId ?? (path.basename(repoPath) || 'app');
@@ -1195,7 +1293,7 @@ export async function executeHistoryDigest(
         -32004,
         'CASE_NOT_FOUND',
         'error',
-        `Case "${caseId!}" not found`,
+        'Case not found',
       );
     }
     ledger = foundCase.historyLedger;

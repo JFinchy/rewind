@@ -9,7 +9,9 @@ import type { RawTraceInput, SessionMasker } from '@rewind/masker';
 export type ReplayRefusalCode =
   | 'MUTATION_REJECTED'
   | 'REVEALED_REPLAY_REFUSED'
-  | 'NON_LOOPBACK_SANDBOX_REFUSED';
+  | 'NON_LOOPBACK_SANDBOX_REFUSED'
+  | 'UNPINNED_HOST'
+  | 'IDENTITY_REFUSED';
 
 /** Fail-closed refusal error thrown when replay or sandbox safety invariants fail. */
 export class ReplayRefusalError extends Error {

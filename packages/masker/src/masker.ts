@@ -10,7 +10,9 @@ import {
   type ReplayPayloadMeta,
   type TelemetryLog,
   type TelemetrySpan,
+  spanKindOf,
 } from '@rewind/core-model';
+import { createTextScrubber } from './scrub.js';
 import {
   DEFAULT_SAFE_ALLOWLIST,
   MaskerRefusalError,
@@ -30,6 +32,26 @@ const PRE_REDACTED_LITERALS = new Set<string>([
   '[depth]',
   '[absent]',
 ]);
+
+/** Words systems write where a value was withheld or never set. */
+const PLACEHOLDER_WORDS = new Set<string>([
+  'absent', 'anonymized', 'censored', 'filtered', 'hidden', 'masked', 'n/a', 'na', 'nil',
+  'none', 'null', 'pre-redacted', 'redacted', 'redacted_refused', 'removed', 'sanitized',
+  'scrubbed', 'undefined', 'unknown', 'unset',
+]);
+
+/**
+ * True for a stand-in such as `****`, `<redacted>`, `null` or an all-zero id.
+ * Unrelated records share it, so it must never have a fingerprint of its own.
+ */
+function isPlaceholder(str: string, identifier = false): boolean {
+  const trimmed = str.trim();
+  if (identifier && (trimmed === '0' || trimmed === '-1')) return false;
+  // `0` and `-1` are what systems send for "no id".
+  if (/^(?:[*xX•·#?._]+|-+|[0-]{4,}|0|-1)$/.test(trimmed)) return true;
+  const word = trimmed.replace(/^[[<({"']+|[\]>)}"']+$/g, '').trim().toLowerCase();
+  return trimmed === '' || PLACEHOLDER_WORDS.has(word);
+}
 
 const PRE_REDACTED_CHARS_RE = /^<\d+\s+chars?>$/i;
 const VALID_FINGERPRINT_RE = /^hmac-sha256:[0-9a-f]{64}$/;
@@ -125,6 +147,18 @@ function isPrimitiveScalar(
 }
 
 /** Format a scalar primitive into a safe display string. */
+/**
+ * A full commit hash under a commit key names code, not a person, and decides
+ * which spans are this build's. No other length passes: a card number is shorter.
+ */
+function isCommitHash(key: string, value: unknown): value is string {
+  return (
+    ['commit.sha', 'vcs.commit.sha'].includes(key.trim().toLowerCase()) &&
+    typeof value === 'string' &&
+    /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value)
+  );
+}
+
 function safePrimitiveDisplay(
   value: string | number | boolean | bigint,
 ): string {
@@ -304,15 +338,37 @@ export function createSessionMasker(
   const allowlistLookup = new Set<string>(
     policy.allowlist.map((entry) => entry.toLowerCase()),
   );
+  const caseless = new Set<string>(options?.caseInsensitiveKeys ?? []);
+  const identifiers = new Set<string>(options?.identifierKeys ?? []);
   const sessionKey = randomBytes(32);
+  const scrub = createTextScrubber(options?.sensitivePatterns, options?.textScrub);
+  // Keys are names, not values: only personal shapes are removed from them.
+  const scrubKey = createTextScrubber(options?.sensitivePatterns, 'patterns');
+
+  // Whatever a pack's scrub mode, these must be wholly structural to be shown.
+  const structural = createTextScrubber(options?.sensitivePatterns, 'structural');
+  const wholeOnly = new Set(['code.function.name', 'db.operation.name', 'exception.type']);
+
+  /** A cleartext field, or `masked` when scrubbing leaves nothing of it. */
+  function allowedField(key: string, raw: string, fingerprint?: string): MaskedField {
+    const display = scrub(raw);
+    const rest = fingerprint !== undefined ? { fingerprint } : {};
+    if (wholeOnly.has(key.trim().toLowerCase()) && (display !== raw || structural(raw) !== raw)) {
+      return { key, state: 'masked', display: '[masked]', ...rest };
+    }
+    return display !== raw && display.replaceAll('[masked]', '').trim() === ''
+      ? { key, state: 'masked', display: '[masked]', ...rest }
+      : { key, state: 'allowed', display, ...rest };
+  }
 
   function isAllowlisted(key: string): boolean {
     return allowlistLookup.has(key.trim().toLowerCase());
   }
 
   function computeHmac(key: string, normalized: string): string {
+    const value = caseless.has(key) ? normalized.trim().toLowerCase() : normalized;
     const digest = createHmac('sha256', sessionKey)
-      .update(`${key}\u0000${normalized}`)
+      .update(`${key}\u0000${value}`)
       .digest('hex');
     return `hmac-sha256:${digest}`;
   }
@@ -333,14 +389,14 @@ export function createSessionMasker(
           ? value.fingerprint.trim()
           : undefined;
       }
-      if (value.display === '') {
+      if (isPlaceholder(value.display, identifiers.has(key))) {
         return undefined;
       }
       return computeHmac(key, value.display);
     }
 
     const normalized = normalizeForHmac(value);
-    if (normalized === undefined) {
+    if (normalized === undefined || isPlaceholder(normalized, identifiers.has(key))) {
       return undefined;
     }
     return computeHmac(key, normalized);
@@ -386,13 +442,11 @@ export function createSessionMasker(
     }
 
     const fingerprint = computeHmac(key, field.display);
+    if (isCommitHash(key, field.display)) {
+      return { key, state: 'allowed', display: field.display, fingerprint };
+    }
     if (isAllowlisted(key)) {
-      return {
-        key,
-        state: 'allowed',
-        display: field.display,
-        fingerprint,
-      };
+      return allowedField(key, field.display, fingerprint);
     }
 
     return {
@@ -404,6 +458,12 @@ export function createSessionMasker(
   }
 
   function maskField(key: string, value: unknown): MaskedField {
+    const field = classifyField(key, value);
+    const shown = scrubKey(key);
+    return shown === key ? field : { ...field, key: shown };
+  }
+
+  function classifyField(key: string, value: unknown): MaskedField {
     if (value === null || value === undefined || value === '') {
       return {
         key,
@@ -426,11 +486,17 @@ export function createSessionMasker(
 
     const fingerprint = fingerprintValue(key, value);
 
+    if (isCommitHash(key, value)) {
+      return {
+        key,
+        state: 'allowed',
+        display: value,
+        ...(fingerprint !== undefined ? { fingerprint } : {}),
+      };
+    }
+
     if (isAllowlisted(key) && isPrimitiveScalar(value)) {
-      const display = safePrimitiveDisplay(value);
-      return fingerprint !== undefined
-        ? { key, state: 'allowed', display, fingerprint }
-        : { key, state: 'allowed', display };
+      return allowedField(key, safePrimitiveDisplay(value), fingerprint);
     }
 
     return fingerprint !== undefined
@@ -453,7 +519,7 @@ export function createSessionMasker(
       return '[pre-redacted]';
     }
     if (isAllowlisted('status.message') || isAllowlisted('statusMessage')) {
-      return rawMessage;
+      return scrub(rawMessage);
     }
     return '[masked]';
   }
@@ -464,6 +530,7 @@ export function createSessionMasker(
       raw.statusMessage !== undefined
         ? maskStatusMessage(raw.statusMessage)
         : undefined;
+    const kind = spanKindOf(raw.kind);
 
     return {
       spanId: raw.spanId,
@@ -471,13 +538,24 @@ export function createSessionMasker(
         ? { parentSpanId: raw.parentSpanId }
         : {}),
       traceId: raw.traceId,
-      name: raw.name,
+      name: scrub(raw.name),
       startTimeUnixNano: raw.startTimeUnixNano,
       endTimeUnixNano: raw.endTimeUnixNano,
       attributes,
       statusCode: raw.statusCode,
       ...(maskedStatus !== undefined ? { statusMessage: maskedStatus } : {}),
+      ...(kind !== undefined ? { kind } : {}),
     };
+  }
+
+  /**
+   * Log sources may take ids from free text. Ids are kept exactly, so logs
+   * still correlate with spans, only when they have an id's shape and carry
+   * nothing that looks personal.
+   */
+  function safeId(id: string): string {
+    if (/^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i.test(id)) return id;
+    return /^[A-Za-z0-9_.:-]{1,64}$/.test(id) && scrubKey(id) === id ? id : '[masked]';
   }
 
   function maskLog(raw: RawTelemetryLog): TelemetryLog {
@@ -486,8 +564,8 @@ export function createSessionMasker(
 
     return {
       logId: raw.logId,
-      ...(raw.traceId !== undefined ? { traceId: raw.traceId } : {}),
-      ...(raw.spanId !== undefined ? { spanId: raw.spanId } : {}),
+      ...(raw.traceId !== undefined ? { traceId: safeId(raw.traceId) } : {}),
+      ...(raw.spanId !== undefined ? { spanId: safeId(raw.spanId) } : {}),
       timestampUnixNano: raw.timestampUnixNano,
       severity: raw.severity,
       body,

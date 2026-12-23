@@ -1,3 +1,4 @@
+import { isDeclared, same, serviceOf } from './services.js';
 import type {
   BoundaryEdge,
   EntryPoint,
@@ -46,6 +47,12 @@ export type RuleEvaluationResult = RuleMatchResult | RuleNoMatchResult;
 /** Options controlling rule evaluation behavior. */
 export interface RuleEvaluationOptions {
   readonly commitMismatch?: boolean;
+  /** Service names the pack declares for the app. */
+  readonly services?: readonly string[];
+  /** All spans of the trace, when `trace.spans` holds fewer. */
+  readonly context?: readonly TelemetrySpan[];
+  /** Logs could not all be read. */
+  readonly logsIncomplete?: boolean;
 }
 
 const HTTP_LABEL_PATTERN =
@@ -134,6 +141,31 @@ export function getAllowedAttr(
   return getAllowedField(fields, key)?.display;
 }
 
+/** The token scrubbing leaves where it removed part of a value. */
+const MASK_TOKEN = '[masked]';
+
+/**
+ * The field is there but its value cannot be read, wholly or in part. That is
+ * not the same as absent: the hidden value may contradict a readable one.
+ */
+export function isUnreadable(field: MaskedField): boolean {
+  return (
+    field.state !== 'absent' &&
+    (field.state !== 'allowed' ||
+      field.display.length === 0 ||
+      field.display.includes(MASK_TOKEN))
+  );
+}
+
+function hasUnreadable(fields: readonly MaskedField[], keys: readonly string[]): boolean {
+  return fields.some((field) => keys.includes(field.key) && isUnreadable(field));
+}
+
+/** Search only the text that survived scrubbing, never the mask token itself. */
+function readableIncludes(text: string, needle: string): boolean {
+  return text.split(MASK_TOKEN).some((part) => part.includes(needle));
+}
+
 function computeSpanDurationMs(span: TelemetrySpan): number | undefined {
   try {
     const start = BigInt(span.startTimeUnixNano);
@@ -192,6 +224,13 @@ function matchesHttpEntrySpan(
   const expectedMethod = labelMatch?.[1]?.toUpperCase();
   const expectedRoute = labelMatch?.[2];
 
+  // A hidden route or method may be a different one, so the span name alone proves nothing.
+  if (
+    hasUnreadable(span.attributes, ['http.route', 'http.method', 'http.request.method'])
+  ) {
+    return { matched: false, matchedFields: [] };
+  }
+
   const routeField = getAllowedField(span.attributes, 'http.route');
   const methodField =
     getAllowedField(span.attributes, 'http.method') ??
@@ -237,6 +276,83 @@ function matchesHttpEntrySpan(
   return { matched: false, matchedFields: [] };
 }
 
+/** The attributes that say which entry point a span is, by kind. */
+function identifyingKeys(kind: EntryPoint['kind']): readonly string[] {
+  if (kind === 'http_route') return ['http.route', 'http.method', 'http.request.method'];
+  if (kind === 'ipc_command') return ['command'];
+  return ['action.name', 'code.function', 'code.function.name'];
+}
+
+/**
+ * True for a span R1 cannot read but cannot rule out: it hides an identifying
+ * value, nothing readable contradicts `ep`, and a readable value or its name
+ * points there. It proves no entry, but it may be a second request.
+ */
+export function mayBeEntrySpan(
+  ep: EntryPoint,
+  trace: NormalizedTrace,
+  span: TelemetrySpan,
+  proven: readonly TelemetrySpan[],
+  services: readonly string[] = [],
+): boolean {
+  const keys = identifyingKeys(ep.kind);
+  const attributes = span.attributes.filter((a) => !(keys.includes(a.key) && isUnreadable(a)));
+  if (attributes.length === span.attributes.length) return false;
+  const matchesAs = (name: string) =>
+    evaluateEntrySpanMatch(
+      ep,
+      { ...trace, spans: [{ ...span, name, attributes }] },
+      { context: trace.spans, services },
+    ).matched;
+  return (
+    matchesAs(span.name) ||
+    (proven.some((p) => p.name === span.name) && matchesAs(ep.label))
+  );
+}
+
+const COMMIT_KEYS = ['commit.sha', 'vcs.commit.sha'];
+
+/**
+ * True for a span shown to be a request this app received.
+ *
+ * With no recorded kind, only the trace root is. With a kind, only a `server`
+ * span is; below spans of another service (a gateway, a browser) it must also
+ * be shown to be this app's: it records the commit itself, or the pack declares
+ * its service. Otherwise it may be a downstream service that serves a route of
+ * the same name.
+ */
+function isIncomingHttpSpan(
+  span: TelemetrySpan,
+  context: readonly TelemetrySpan[],
+  services: ReadonlySet<string>,
+  commitSha: string | undefined,
+): boolean {
+  if (span.kind === undefined) return span.parentSpanId === undefined;
+  if (span.kind !== 'server') return false;
+  if (span.parentSpanId === undefined) return true;
+  // Only the readable commit the trace was recorded at counts, and only if the
+  // span records no other.
+  const commits = span.attributes.filter((a) => COMMIT_KEYS.includes(a.key) && a.state !== 'absent');
+  if (commits.length > 0 && commits.every((a) => a.state === 'allowed' && a.display === commitSha)) {
+    return true;
+  }
+  const own = serviceOf(span.attributes);
+  if (isDeclared(own, services)) return true;
+  if (typeof own !== 'string') return false;
+  const byId = new Map(context.filter((s) => s.traceId === span.traceId).map((s) => [s.spanId, s]));
+  const seen = new Set([span.spanId]);
+  let parentId: string | undefined = span.parentSpanId;
+  while (parentId !== undefined) {
+    const parent = byId.get(parentId);
+    if (parent === undefined || seen.has(parentId) || !same(serviceOf(parent.attributes), own)) {
+      return false;
+    }
+    seen.add(parentId);
+    parentId = parent.parentSpanId;
+  }
+  return true;
+}
+
 /**
  * Evaluate `R1_ENTRY_SPAN_MATCH` for an `EntryPoint` against spans in `trace`.
  */
@@ -256,6 +372,18 @@ export function evaluateEntrySpanMatch(
     }
 
     if (ep.kind === 'http_route') {
+      // An outgoing call, or a downstream service serving a route of the same
+      // name, is not this app receiving a request.
+      if (
+        !isIncomingHttpSpan(
+          span,
+          options?.context ?? trace.spans,
+          new Set(options?.services ?? []),
+          trace.commitSha,
+        )
+      ) {
+        continue;
+      }
       const httpMatch = matchesHttpEntrySpan(ep, span);
       if (httpMatch.matched) {
         const durationMs = computeSpanDurationMs(span);
@@ -284,6 +412,9 @@ export function evaluateEntrySpanMatch(
       ep.kind === 'graphql_resolver' ||
       ep.kind === 'ui_trigger'
     ) {
+      if (hasUnreadable(span.attributes, ['action.name', 'code.function', 'code.function.name'])) {
+        continue;
+      }
       const actionField = getAllowedField(span.attributes, 'action.name');
       const fnField = getAllowedField(span.attributes, 'code.function');
       const matchedFields: MaskedField[] = [];
@@ -298,6 +429,14 @@ export function evaluateEntrySpanMatch(
         fnField !== undefined &&
         (fnField.display === ep.symbol || fnField.display === ep.label);
       const nameMatches = span.name === ep.symbol || span.name === ep.label;
+      // A function that names something else outweighs the span name.
+      const qualified = getAllowedField(span.attributes, 'code.function.name');
+      const otherFunction =
+        (fnField !== undefined && !fnMatches) ||
+        (qualified !== undefined && qualified.display.split(/\.|::/).pop() !== ep.symbol);
+      if (otherFunction && !actionMatches) {
+        continue;
+      }
 
       if (actionMatches && actionField !== undefined) {
         matchedFields.push(actionField);
@@ -329,10 +468,17 @@ export function evaluateEntrySpanMatch(
     }
 
     if (ep.kind === 'ipc_command') {
+      if (hasUnreadable(span.attributes, ['command'])) {
+        continue;
+      }
       const cmdField = getAllowedField(span.attributes, 'command');
       const cmdMatches =
         cmdField !== undefined &&
         (cmdField.display === ep.label || cmdField.display === ep.symbol);
+      // A command that names something else outweighs the span name.
+      if (cmdField !== undefined && !cmdMatches) {
+        continue;
+      }
       const nameMatches =
         span.name === ep.label ||
         span.name === ep.symbol ||
@@ -393,6 +539,14 @@ function evaluateLogPrefixBranch(
     const prefixMatches =
       prefixField !== undefined &&
       matchesLogPrefixBoundary(prefixField.display, edge.staticKey);
+    // A recorded prefix that names something else outweighs the body.
+    if (
+      prefixField !== undefined &&
+      !prefixField.display.startsWith(edge.staticKey) &&
+      !edge.staticKey.startsWith(prefixField.display)
+    ) {
+      continue;
+    }
 
     if (bodyMatches || prefixMatches) {
       const matchedFields: MaskedField[] = [];
@@ -459,7 +613,21 @@ function evaluateHttpEgressSpan(
     if (urlField !== undefined && urlField.display === expected) {
       matchedFields.push(urlField);
     }
-    const nameMatches = span.name === expected;
+    // A URL, route or provider that is recorded must agree before the name counts.
+    const sameKind = expected.includes('://')
+      ? ['http.url', 'url.full']
+      : expected.startsWith('/')
+        ? ['http.route']
+        : ['egress.provider'];
+    const contradicted =
+      matchedFields.length === 0 &&
+      span.attributes.some(
+        (a) =>
+          sameKind.includes(a.key) &&
+          a.state !== 'absent' &&
+          (isUnreadable(a) || a.display !== expected),
+      );
+    const nameMatches = span.name === expected && !contradicted;
 
     if (matchedFields.length > 0 || nameMatches) {
       const durationMs = computeSpanDurationMs(span);
@@ -486,6 +654,20 @@ function evaluateHttpEgressSpan(
     ruleId,
     `No span with matching traceId matched HTTP egress "${expected}"`,
   );
+}
+
+const DB_VERB_RE = /^\s*(select|insert|update|delete|upsert)\b/i;
+
+/** The expected statement is a verb and the span records another, or hides its own. */
+function operationContradicts(attributes: readonly MaskedField[], expected: string): boolean {
+  const wanted = DB_VERB_RE.exec(expected)?.[1]?.toLowerCase();
+  if (wanted === undefined) return false;
+  return attributes.some((a) => {
+    if ((a.key !== 'db.operation' && a.key !== 'db.operation.name') || a.state === 'absent') return false;
+    if (isUnreadable(a)) return true;
+    const found = DB_VERB_RE.exec(a.display)?.[1]?.toLowerCase();
+    return found !== undefined && found !== wanted;
+  });
 }
 
 function evaluateDbQuerySpan(
@@ -517,6 +699,7 @@ function evaluateDbQuerySpan(
     if (sysField !== undefined && sysField.display === expected) {
       matchedFields.push(sysField);
     }
+    if (operationContradicts(span.attributes, expected)) continue;
     const nameMatches = span.name === expected;
 
     if (matchedFields.length > 0 || nameMatches) {
@@ -559,13 +742,15 @@ function evaluateIpcInvokeSpan(
   }
 
   for (const span of trace.spans) {
-    if (span.traceId !== trace.traceId) {
+    if (span.traceId !== trace.traceId || hasUnreadable(span.attributes, ['command'])) {
       continue;
     }
 
     const cmdField = getAllowedField(span.attributes, 'command');
     const cmdMatches =
       cmdField !== undefined && cmdField.display === edge.staticKey;
+    // A command that names something else outweighs the span name.
+    if (cmdField !== undefined && !cmdMatches) continue;
     const nameMatches =
       span.name === edge.staticKey ||
       span.name.endsWith(`.${edge.staticKey}`);
@@ -601,6 +786,7 @@ function evaluateIpcInvokeSpan(
 interface FlagCandidate {
   readonly evidence: EvidenceItem;
   readonly value: string;
+  readonly fingerprint: string | undefined;
   readonly booleanValue: boolean | undefined;
   readonly durationMs: number | undefined;
 }
@@ -619,69 +805,86 @@ function evaluateFeatureFlagEval(
   }
 
   const candidates: FlagCandidate[] = [];
+  const records = [
+    ...trace.spans
+      .filter((span) => span.traceId === trace.traceId)
+      .map((span) => ({ span, log: undefined, attributes: span.attributes })),
+    ...logs
+      .filter((log) => log.traceId === trace.traceId)
+      .map((log) => ({ span: undefined, log, attributes: log.attributes })),
+  ];
 
-  for (const span of trace.spans) {
-    if (span.traceId !== trace.traceId) {
-      continue;
-    }
-    const keyField = getAllowedField(span.attributes, 'flag.key');
-    const valField = getAllowedField(span.attributes, 'flag.value');
-    if (
-      keyField !== undefined &&
-      keyField.display === edge.staticKey &&
-      valField !== undefined
-    ) {
-      const booleanValue =
-        valField.display === 'true'
-          ? true
-          : valField.display === 'false'
-            ? false
-            : undefined;
-      candidates.push({
-        evidence: makeSpanEvidence(
-          `ev-${ruleId}-${edge.id}-${span.spanId}`,
-          'flag_evaluation',
-          span,
-          `Feature flag "${edge.staticKey}" evaluated to "${valField.display}" in span "${span.name}"`,
-          [keyField, valField],
-        ),
-        value: valField.display,
-        booleanValue,
-        durationMs: computeSpanDurationMs(span),
-      });
+  const matchingKeyFingerprints = new Set<string>();
+  for (const record of records) {
+    const keyField = getAllowedField(record.attributes, 'flag.key');
+    if (keyField?.display === edge.staticKey && keyField.fingerprint !== undefined) {
+      matchingKeyFingerprints.add(keyField.fingerprint);
     }
   }
 
-  for (const log of logs) {
-    if (log.traceId !== trace.traceId) {
+  for (const record of records) {
+    const rawKey = record.attributes.find((field) => field.key === 'flag.key');
+    const rawValue = record.attributes.find((field) => field.key === 'flag.value');
+    if (rawKey === undefined) {
       continue;
     }
-    const keyField = getAllowedField(log.attributes, 'flag.key');
-    const valField = getAllowedField(log.attributes, 'flag.value');
-    if (
-      keyField !== undefined &&
-      keyField.display === edge.staticKey &&
-      valField !== undefined
-    ) {
-      const booleanValue =
-        valField.display === 'true'
-          ? true
-          : valField.display === 'false'
-            ? false
-            : undefined;
-      candidates.push({
-        evidence: makeLogEvidence(
-          `ev-${ruleId}-${edge.id}-${log.logId}`,
-          'flag_evaluation',
-          log,
-          `Feature flag "${edge.staticKey}" evaluated to "${valField.display}" in log "${log.logId}"`,
-          [keyField, valField],
-        ),
-        value: valField.display,
-        booleanValue,
-        durationMs: undefined,
-      });
+    // A hidden key may be this flag unless its fingerprint says otherwise, and
+    // so may an empty key that still carries a value.
+    const hiddenKeyMayMatch =
+      rawKey.state === 'absent'
+        ? rawValue !== undefined
+        : isUnreadable(rawKey) &&
+          (rawKey.fingerprint === undefined ||
+            matchingKeyFingerprints.has(rawKey.fingerprint));
+    const keyMatches = !isUnreadable(rawKey) && rawKey.display === edge.staticKey;
+    if (!keyMatches && !hiddenKeyMayMatch) {
+      continue;
     }
+    if (
+      hiddenKeyMayMatch ||
+      rawValue === undefined ||
+      rawValue.state !== 'allowed' ||
+      isUnreadable(rawValue)
+    ) {
+      return noMatch(
+        ruleId,
+        `An evaluation that is or may be "${edge.staticKey}" has a key or value that cannot be read`,
+      );
+    }
+
+    const value = rawValue.display;
+    const booleanValue =
+      value === 'true' ? true : value === 'false' ? false : undefined;
+    const matchedFields = [rawKey, rawValue];
+    candidates.push(
+      record.span !== undefined
+        ? {
+            evidence: makeSpanEvidence(
+              `ev-${ruleId}-${edge.id}-${record.span.spanId}`,
+              'flag_evaluation',
+              record.span,
+              `Feature flag "${edge.staticKey}" evaluated to "${value}" in span "${record.span.name}"`,
+              matchedFields,
+            ),
+            value,
+            fingerprint: rawValue.fingerprint,
+            booleanValue,
+            durationMs: computeSpanDurationMs(record.span),
+          }
+        : {
+            evidence: makeLogEvidence(
+              `ev-${ruleId}-${edge.id}-${record.log.logId}`,
+              'flag_evaluation',
+              record.log,
+              `Feature flag "${edge.staticKey}" evaluated to "${value}" in log "${record.log.logId}"`,
+              matchedFields,
+            ),
+            value,
+            fingerprint: rawValue.fingerprint,
+            booleanValue,
+            durationMs: undefined,
+          },
+    );
   }
 
   const first = candidates[0];
@@ -692,8 +895,12 @@ function evaluateFeatureFlagEval(
     );
   }
 
+  // Equal text is not enough: fingerprints tell apart raw values that display alike.
+  const fingerprints = new Set(
+    candidates.flatMap((c) => (c.fingerprint === undefined ? [] : [c.fingerprint])),
+  );
   for (const candidate of candidates) {
-    if (candidate.value !== first.value) {
+    if (candidate.value !== first.value || fingerprints.size > 1) {
       return noMatch(
         ruleId,
         `Conflicting flag.value evaluations observed for "${edge.staticKey}"`,
@@ -714,6 +921,19 @@ function evaluateFeatureFlagEval(
   };
 }
 
+const CLASS_NAME_RE = /^[A-Z]\w*$/;
+const ERROR_CLASS_RE = /^(?:[\w$]+\.)*[A-Z]\w*(?:Error|Exception)$/;
+
+/** The thrown class is named and the record names another, or hides its own. */
+function errorTypeContradicts(attributes: readonly MaskedField[], expected: string): boolean {
+  if (!CLASS_NAME_RE.test(expected)) return false;
+  return attributes.some((a) => {
+    if ((a.key !== 'error.type' && a.key !== 'exception.type') || a.state === 'absent') return false;
+    if (isUnreadable(a)) return true;
+    return ERROR_CLASS_RE.test(a.display) && a.display.split('.').pop() !== expected;
+  });
+}
+
 function evaluateThrowErrorEvent(
   edge: BoundaryEdge,
   trace: NormalizedTrace,
@@ -731,6 +951,7 @@ function evaluateThrowErrorEvent(
     if (span.traceId !== trace.traceId || span.statusCode !== 'error') {
       continue;
     }
+    if (errorTypeContradicts(span.attributes, edge.staticKey)) continue;
 
     const errorTypeField = getAllowedField(span.attributes, 'error.type');
     const typeMatches =
@@ -742,7 +963,7 @@ function evaluateThrowErrorEvent(
     const msgMatches =
       statusMsg !== undefined &&
       !isSentinelStatus &&
-      statusMsg.includes(edge.staticKey);
+      readableIncludes(statusMsg, edge.staticKey);
 
     if (typeMatches || msgMatches) {
       const durationMs = computeSpanDurationMs(span);
@@ -771,6 +992,7 @@ function evaluateThrowErrorEvent(
     if (log.traceId !== trace.traceId || log.severity !== 'error') {
       continue;
     }
+    if (errorTypeContradicts(log.attributes, edge.staticKey)) continue;
 
     const errorTypeField = getAllowedField(log.attributes, 'error.type');
     const prefixField = getAllowedField(log.attributes, 'log.prefix');
@@ -778,7 +1000,7 @@ function evaluateThrowErrorEvent(
     const typeMatches =
       errorTypeField !== undefined && errorTypeField.display === edge.staticKey;
     const bodyMatches =
-      log.body.state === 'allowed' && log.body.display.includes(edge.staticKey);
+      log.body.state === 'allowed' && readableIncludes(log.body.display, edge.staticKey);
     const prefixMatches =
       prefixField !== undefined && prefixField.display === edge.staticKey;
 
@@ -840,6 +1062,13 @@ export function evaluateBoundaryEdgeRule(
     return noMatch(
       ruleMap[edge.kind],
       'Commit SHA mismatch invalidates trace evidence',
+    );
+  }
+
+  if (options?.logsIncomplete === true && edge.kind === 'feature_flag') {
+    return noMatch(
+      ruleMap[edge.kind],
+      'Logs are incomplete: a missing one may report another flag value',
     );
   }
 

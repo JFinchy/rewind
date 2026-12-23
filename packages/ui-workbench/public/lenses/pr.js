@@ -1,3 +1,5 @@
+import { renderUnmapped } from '../lib/unmapped.js';
+import { renderImpact } from '../lib/verdict-view.js';
 import { escapeHtml, shortSha } from '../lib/dom.js';
 
 const boundContainers = new WeakSet();
@@ -139,6 +141,8 @@ export function initPrView(container, callbacks) {
     if (action === 'set-pr-filter') {
       const filter = el.getAttribute('data-filter');
       if (filter) callbacks.onSetFilter(filter);
+    } else if (action === 'retry-impact') {
+      callbacks.onRetryImpact?.();
     } else if (action === 'toggle-ghost-diff') {
       callbacks.onToggleGhostDiff();
     } else if (action === 'toggle-pr-fold') {
@@ -174,6 +178,7 @@ export function initPrView(container, callbacks) {
  * }} uiState
  */
 export function renderPrView(container, activeCase, uiState) {
+  if (renderUnmapped(container, activeCase)) return;
   const pr = activeCase?.prReview;
   if (!activeCase || !pr) {
     container.innerHTML = '<div class="empty-state">No PR Review diff model available for this case.</div>';
@@ -197,6 +202,11 @@ export function renderPrView(container, activeCase, uiState) {
   const ghostEntries = Array.isArray(ghost.entries) ? ghost.entries : [];
 
   const visibleRows = computeVisiblePrRows(rows, uiState.prFoldedNodeIds, uiState.prFilter);
+  // Without a history, line and shape counts of zero would read as "no change".
+  const changeUnknown = rows.some((row) => row.status === 'unknown');
+  const countsText = changeUnknown
+    ? "can't tell what changed"
+    : `+${pr.logicLinesAdded ?? 0} / -${pr.logicLinesRemoved ?? 0} logic lines · ${shapeDeltaText} path-shape delta`;
 
   const treeRowsHtml =
     visibleRows.length > 0
@@ -227,7 +237,7 @@ export function renderPrView(container, activeCase, uiState) {
                 : '';
 
             return `
-              <div class="tree-row ${isChanged ? 'pr-row-changed' : 'pr-row-untouched'}" style="padding-left:${padLeft}px;">
+              <div class="tree-row ${isChanged ? 'pr-row-changed' : row.status === 'untouched' ? 'pr-row-untouched' : ''}" style="padding-left:${padLeft}px;">
                 <div class="tree-main">
                   ${foldControl}
                   <span class="badge ${km.cls}">${escapeHtml(km.label)}</span>
@@ -237,7 +247,9 @@ export function renderPrView(container, activeCase, uiState) {
                       ? `<span class="badge b-amber">${escapeHtml(row.diffSummary)}</span>`
                       : isChanged
                         ? '<span class="badge b-amber">changed</span>'
-                        : ''
+                        : row.status === 'unknown'
+                          ? `<span class="badge b-slate">Can't tell if changed</span>`
+                          : ''
                   }
                 </div>
                 <div class="tree-right">
@@ -250,7 +262,9 @@ export function renderPrView(container, activeCase, uiState) {
             `;
           })
           .join('')
-      : '<div class="empty-state">No changed behavioral rows match the active filter.</div>';
+      : changeUnknown
+        ? `<div class="empty-state" role="status">Can't tell which steps changed: no history is available for this entry point.</div>`
+        : '<div class="empty-state">No changed behavioral rows match the active filter.</div>';
 
   const noiseHtml =
     noiseFiles.length > 0
@@ -385,8 +399,7 @@ export function renderPrView(container, activeCase, uiState) {
         </div>
         <div class="subbar-meta">
           ${escapeHtml(shortSha(pr.baseCommitSha))} → ${escapeHtml(shortSha(pr.headCommitSha))} ·
-          +${escapeHtml(String(pr.logicLinesAdded ?? 0))} / -${escapeHtml(String(pr.logicLinesRemoved ?? 0))} logic lines ·
-          ${escapeHtml(shapeDeltaText)} path-shape delta ·
+          ${escapeHtml(countsText)} ·
           ${escapeHtml(String(noiseFiles.length))} test/doc ${noiseFiles.length === 1 ? 'file' : 'files'}
         </div>
       </div>
@@ -451,6 +464,7 @@ export function renderPrView(container, activeCase, uiState) {
 
       <aside class="pane-right" aria-label="Decision log and safety verification">
         <div class="insp-panel-body">
+          ${renderImpact(uiState.journeyImpact)}
           <div>
             <div class="info-title">
               <span>AGENT DECISION LOG</span>

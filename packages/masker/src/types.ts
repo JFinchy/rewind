@@ -31,6 +31,10 @@ export const DEFAULT_SAFE_ALLOWLIST: readonly string[] = [
   'flag.key',
   'flag.value',
   'error.type',
+  // Newer names for the above, shown only when wholly structural.
+  'code.function.name',
+  'db.operation.name',
+  'exception.type',
   'rewind.smoke',
   'severity',
   'log.prefix',
@@ -47,6 +51,8 @@ export interface RawTelemetrySpan {
   readonly attributes?: Readonly<Record<string, unknown>>;
   readonly statusCode: 'unset' | 'ok' | 'error';
   readonly statusMessage?: string;
+  /** As the source wrote it; only a known kind survives masking. */
+  readonly kind?: string | number;
 }
 
 /** Unmasked telemetry log record prior to default-deny PII scrubbing. */
@@ -90,7 +96,18 @@ export class MaskerRefusalError extends Error {
 /** Configuration options for constructing an ephemeral session masker. */
 export interface SessionMaskerOptions {
   readonly policy?: MaskPolicy;
+  /**
+   * Keys whose values are fingerprinted without regard to case, so they can be
+   * matched against a declared name while staying masked.
+   */
+  readonly caseInsensitiveKeys?: readonly string[];
+  /** Keys that hold a subject's id, where `0` and `-1` are ids, not stand-ins. */
+  readonly identifierKeys?: readonly string[];
   readonly extraAllowlist?: readonly string[];
+  /** Regular expression sources of identifiers that must never appear in cleartext. */
+  readonly sensitivePatterns?: readonly string[];
+  /** Defaults to `structural`, which is default-deny. See `createTextScrubber`. */
+  readonly textScrub?: 'structural' | 'patterns';
 }
 
 /** Ephemeral session-scoped PII scrubber and HMAC fingerprinter. */

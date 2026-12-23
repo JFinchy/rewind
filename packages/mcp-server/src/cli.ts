@@ -1,5 +1,10 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  createWorkbenchServer,
+  loadInvestigateOptions,
+  type InvestigateFlags,
+} from '@rewind/ui-workbench';
 import { createMcpServer } from './server.js';
 
 /** Parsed CLI options for the Rewind MCP server entrypoint. */
@@ -9,6 +14,9 @@ export interface ParsedMcpCliArgs {
   readonly port?: number;
   readonly auditLogPath?: string;
   readonly allowedRepoRoots?: readonly string[];
+  readonly unrestrictedRepoPaths?: boolean;
+  /** Sources for the investigation tools; absent when no such flag was given. */
+  readonly investigate?: InvestigateFlags;
   readonly help: boolean;
 }
 
@@ -20,6 +28,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
   let auditLogPath: string | undefined;
   const allowedRepoRoots: string[] = [];
   let help = false;
+  let unrestrictedRepoPaths = false;
+  const sources: Record<string, string> = {};
+  const otlp: string[] = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -28,6 +39,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
     }
     if (arg === '--help' || arg === '-h') {
       help = true;
+      continue;
+    }
+    if (arg === '--unrestricted-repo-paths') {
+      unrestrictedRepoPaths = true;
       continue;
     }
     if (arg === '--http') {
@@ -80,17 +95,46 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
         allowedRepoRoots.push(rawRoot);
         break;
       }
+      case '--otlp':
+        otlp.push(consumeNext());
+        break;
+      case '--repo':
+      case '--ref':
+      case '--app':
+      case '--entry':
+      case '--pack':
+      case '--tempo':
+      case '--loki':
+      case '--jaeger':
+      case '--incident-host':
+      case '--incident-api':
+      case '--deploys-api':
+        sources[flag.slice(2).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())] =
+          consumeNext();
+        break;
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
   }
 
+  if (sources['repo'] === undefined && ['ref', 'app', 'entry'].some((key) => key in sources)) {
+    throw new Error('--ref, --app and --entry need --repo');
+  }
+
+  if (unrestrictedRepoPaths && allowedRepoRoots.length > 0) {
+    throw new Error('--unrestricted-repo-paths and --allowed-repo-root contradict each other');
+  }
+
   return {
     http,
+    ...(unrestrictedRepoPaths ? { unrestrictedRepoPaths } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(auditLogPath !== undefined ? { auditLogPath } : {}),
     ...(allowedRepoRoots.length > 0 ? { allowedRepoRoots } : {}),
+    ...(otlp.length > 0 || Object.keys(sources).length > 0
+      ? { investigate: { ...sources, otlp } }
+      : {}),
     help,
   };
 }
@@ -111,10 +155,31 @@ function printHelp(): void {
       '  --host <loopback>              Loopback host for HTTP mode (default: 127.0.0.1)',
       '  --port <number>                Port for HTTP mode (default: 0)',
       '  --audit-log <path>             Append sanitized AuditRecord JSONL lines to file',
-      '  --allowed-repo-root <dir>      Restrict repoPath lookups to dir (repeatable)',
+      '  --allowed-repo-root <dir>      Let repoPath read dir (repeatable); --repo is included',
+      '  --unrestricted-repo-paths      Let repoPath read any directory (off by default)',
+      '  --repo <path>                  Git repository whose code explains traces (read-only)',
+      '  --ref, --app, --entry <value>  Commit, application id and entry point for --repo',
+      '  --pack <module>                Domain pack for lookup_subject (runs its code; trust it first)',
+      '  --otlp <file>                  Import an OTLP capture (repeatable)',
+      '  --tempo, --loki, --jaeger <url>  Local telemetry backends',
+      '  --incident-host <host>         Incident URL host; needs REWIND_INCIDENT_TOKEN',
+      '  --incident-api, --deploys-api <url>  Vendor API bases, as for the workbench',
       '  --help, -h                     Show this help message',
     ].join('\n'),
   );
+}
+
+/**
+ * The directories `history_digest.repoPath` may read: the configured roots and
+ * the `--repo` repository. None at all refuses every path.
+ */
+export function repoRootsFor(args: ParsedMcpCliArgs, env: NodeJS.ProcessEnv): readonly string[] {
+  const fromEnv = (env['REWIND_MCP_ALLOWED_REPO_ROOTS'] ?? '')
+    .split(path.delimiter)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const repo = args.investigate?.repo;
+  return [...(args.allowedRepoRoots ?? fromEnv), ...(repo !== undefined ? [repo] : [])];
 }
 
 /** CLI entrypoint launching either stdio or loopback HTTP MCP transport. */
@@ -128,28 +193,24 @@ export async function runMcpCli(
     return;
   }
 
-  const envAllowedRootsRaw = env['REWIND_MCP_ALLOWED_REPO_ROOTS'];
-  const envAllowedRoots =
-    envAllowedRootsRaw !== undefined
-      ? envAllowedRootsRaw
-          .split(path.delimiter)
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0)
-      : [];
-  const allowedRepoRoots =
-    args.allowedRepoRoots !== undefined
-      ? args.allowedRepoRoots
-      : envAllowedRoots.length > 0
-        ? envAllowedRoots
-        : undefined;
+  const allowedRepoRoots = repoRootsFor(args, env);
 
   const authToken = env['REWIND_MCP_TOKEN'] ?? '';
+  // Dropped before a pack module is loaded, so its code cannot read it from there.
+  delete env['REWIND_MCP_TOKEN'];
+  // The workbench is never started: only its investigation answers are used.
+  const workbench = createWorkbenchServer(
+    await loadInvestigateOptions(args.investigate ?? { otlp: [] }),
+  );
+  await workbench.investigator.load();
   const server = createMcpServer({
     authToken,
+    investigator: workbench.investigator,
     ...(args.auditLogPath !== undefined
       ? { auditLogPath: args.auditLogPath }
       : {}),
-    ...(allowedRepoRoots !== undefined ? { allowedRepoRoots } : {}),
+    allowedRepoRoots,
+    ...(args.unrestrictedRepoPaths === true ? { unrestrictedRepoPaths: true } : {}),
   });
 
   const shutdown = (): void => {

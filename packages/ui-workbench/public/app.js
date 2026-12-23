@@ -7,6 +7,9 @@ import {
   showToast,
   writeHashState,
 } from './lib/dom.js';
+import { forgetFailed, loadCasePart, resetCaseParts } from './lib/case-parts.js';
+import { playNextStep } from './lib/journey-view.js';
+import { lookupState, toggleCompare } from './lib/lookup-state.js';
 import { initHistoryView, renderHistoryView } from './lenses/history.js';
 import { initPrView, renderPrView } from './lenses/pr.js';
 import { initStageView, renderStageView } from './lenses/stage.js';
@@ -55,7 +58,17 @@ const state = {
   sandboxOverrideByCase: new Map(),
   paletteIdx: 0,
   lookupQuery: '',
+  lookupResult: null,
+  subjectViews: {},
+  incident: null,
+  // Keyed by the case object, so a reloaded case starts over. Overrides live
+  // only here: the server stores none.
+  verdicts: new WeakMap(),
+  overrides: new WeakMap(),
+  impacts: new WeakMap(),
 };
+
+let lookupSeq = 0;
 
 /** @type {AbortController | null} */
 let sandboxAbortController = null;
@@ -113,6 +126,7 @@ function getEffectiveStepModel(activeCase) {
  */
 function getActiveEntryLabel(activeCase) {
   if (!activeCase) return 'Loading…';
+  if (activeCase.unmapped) return 'Unknown code';
   const entryPoints = activeCase.codeMap?.entryPoints ?? [];
   const stepEntryId = activeCase.stepModel?.entryPointId;
   const matched = entryPoints.find((ep) => ep.id === stepEntryId) ?? entryPoints[0];
@@ -280,6 +294,33 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
   }
 }
 
+function fetchCasePart(parts, activeCase, route, pick) {
+  const url = `/api/cases/${encodeURIComponent(activeCase.id)}/${route}`;
+  return loadCasePart(parts, activeCase, async () => pick(await fetchJson(url)), renderActiveLens);
+}
+
+/** @param {string | undefined} [category] Override to set; absent keeps the current one. */
+function handleVerdict(category) {
+  const activeCase = getActiveCase();
+  if (!activeCase) return;
+  if (category !== undefined) {
+    if (category) state.overrides.set(activeCase, category);
+    else state.overrides.delete(activeCase);
+  }
+  const override = state.overrides.get(activeCase);
+  const suffix = override ? `?override=${encodeURIComponent(override)}` : '';
+  void fetchCasePart(state.verdicts, activeCase, `verdict${suffix}`, (payload) => payload);
+}
+
+/** Drops the lookup card and invalidates every request made from it. */
+function clearLookup() {
+  lookupSeq += 1;
+  state.lookupQuery = '';
+  state.lookupResult = null;
+  state.subjectViews = {};
+  state.incident = null;
+}
+
 /**
  * Loads a case by ID (from cache unless force=true) and updates active state.
  * @param {string} caseId
@@ -299,6 +340,8 @@ async function loadCase(caseId, opts = {}) {
     }
   }
   if (!loaded) return null;
+  // Another case: the subject on screen no longer belongs to what is shown.
+  if (state.caseId !== null && state.caseId !== loaded.id) clearLookup();
   state.caseId = loaded.id;
   state.foldedNodeIds = new Set();
   syncDefaultsForCase(loaded, opts.preferredStepId);
@@ -408,12 +451,19 @@ function renderChrome() {
     stagePill.textContent = `${stageCount} ${stageCount === 1 ? 'step' : 'steps'}`;
   }
 
+  // A zero would read as "nothing ran" or "nothing changed".
+  if (activeCase?.unmapped) {
+    for (const pill of [stepPill, histPill, stagePill]) {
+      if (pill) pill.textContent = '—';
+    }
+  }
+
   const prPill = qs('#nav-pill-pr');
   if (prPill) {
-    const pr = activeCase?.prReview;
+    const pr = activeCase?.unmapped ? null : activeCase?.prReview;
     if (pr && pr.prNumber !== null && pr.prNumber !== undefined) {
       prPill.textContent = `#${pr.prNumber}`;
-    } else if (pr) {
+    } else if (pr && !(pr.rows ?? []).some((r) => r.status === 'unknown')) {
       const changedCount = (pr.rows ?? []).filter((r) => r.status === 'changed').length;
       prPill.textContent = `${changedCount} diff`;
     } else {
@@ -445,7 +495,13 @@ function renderActiveLens() {
   if (state.lens === 'trace') {
     const el = qs('#view-trace');
     if (el instanceof HTMLElement) {
-      renderTraceView(el, { activeCase, lookupQuery: state.lookupQuery });
+      renderTraceView(el, {
+        activeCase,
+        lookupQuery: state.lookupQuery,
+        lookupResult: state.lookupResult,
+        subjectViews: state.subjectViews,
+        incident: state.incident,
+      });
     }
   } else if (state.lens === 'step') {
     const el = qs('#view-step');
@@ -463,6 +519,8 @@ function renderActiveLens() {
         explainLoadingKey: state.explainLoadingKey,
         explainErrors: state.explainErrors,
         sandboxOverride,
+        verdict: activeCase ? state.verdicts.get(activeCase) : undefined,
+        override: activeCase ? state.overrides.get(activeCase) : undefined,
       });
       if (state.inspectorTab === 'ai' && activeCase && state.stepId) {
         const effectiveSteps = getEffectiveStepModel(activeCase)?.steps ?? [];
@@ -505,7 +563,11 @@ function renderActiveLens() {
         prCollapseNoise: state.prCollapseNoise,
         prGhostOpen: state.prGhostOpen,
         prFoldedNodeIds: state.prFoldedNodeIds,
+        journeyImpact: activeCase ? state.impacts.get(activeCase) : undefined,
       });
+      if (activeCase && !activeCase.unmapped && !state.impacts.has(activeCase)) {
+        void fetchCasePart(state.impacts, activeCase, 'journey-impact', (payload) => payload.impact);
+      }
     }
   }
 
@@ -527,6 +589,7 @@ function switchLens(lens, opts = {}) {
   }
   state.lens = lens;
   const activeCase = getActiveCase();
+  if (activeCase) forgetFailed(state.impacts, activeCase);
 
   if (opts.stepId) {
     selectStepId(opts.stepId);
@@ -654,35 +717,191 @@ function handleResetSandbox() {
   showToast('Restored captured trace.', 'info');
 }
 
+/** Makes a case returned by a lookup or a history row the active one. */
+function showCase(foundCase) {
+  stopStagePlayback();
+  cancelPendingSandboxFork();
+  state.caseCache.set(foundCase.id, foundCase);
+  if (!state.cases.some((c) => c.id === foundCase.id)) {
+    state.cases.push(foundCase);
+  }
+  state.caseId = foundCase.id;
+  state.foldedNodeIds = new Set();
+  syncDefaultsForCase(foundCase);
+}
+
 /**
- * Looks up a trace or case ID via GET /api/trace/lookup?id=...
+ * Looks up any identifier via GET /api/lookup. The identifier is sent in a
+ * header so it never appears in a URL, and is dropped from state when sensitive.
  * @param {string} query
+ * @param {string} [kind] Kind the engineer chose when detection was not exact.
  */
-async function handleTraceLookup(query) {
-  state.lookupQuery = query;
+async function handleTraceLookup(query, kind) {
+  clearLookup();
+  const seq = lookupSeq;
+  // A pasted link is an incident URL, never an identifier; the server decides if it is allowed.
+  if (/^https?:\/\//i.test(query)) return handleIncident(query, seq);
+  // Render now, so the previous answer is not shown while this one is pending.
+  renderActiveLens();
+  const suffix = kind ? `?kind=${encodeURIComponent(kind)}` : '';
   try {
-    const data = await fetchJson(`/api/trace/lookup?id=${encodeURIComponent(query)}`);
-    if (!data?.case) {
-      showToast(`No matching trace or case for "${query}".`, 'err');
-      return;
+    const data = await fetchJson(`/api/lookup${suffix}`, {
+      headers: { 'x-rewind-identifier': encodeURIComponent(query) },
+    });
+    if (seq !== lookupSeq) return;
+    Object.assign(state, lookupState(query, data));
+    if (data.case) {
+      showCase(data.case);
+      const matchInfo = data.matchedBy ? ` (matched by ${data.matchedBy})` : '';
+      showToast(`Loaded ${data.case.title || data.case.id}${matchInfo}.`, 'ok');
     }
-    stopStagePlayback();
-    cancelPendingSandboxFork();
-    const foundCase = data.case;
-    state.caseCache.set(foundCase.id, foundCase);
-    if (!state.cases.some((c) => c.id === foundCase.id)) {
-      state.cases.push(foundCase);
-    }
-    state.caseId = foundCase.id;
-    state.foldedNodeIds = new Set();
-    syncDefaultsForCase(foundCase);
-    const matchInfo = data.matchedBy ? ` (matched by ${data.matchedBy})` : '';
-    showToast(`Loaded ${foundCase.title || foundCase.id}${matchInfo}.`, 'ok');
     renderActiveLens();
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Trace lookup failed';
-    showToast(`Trace lookup failed: ${msg}`, 'err');
+    if (seq !== lookupSeq) return;
+    const msg = err instanceof Error ? err.message : 'Lookup failed';
+    showToast(`Lookup failed: ${msg}`, 'err');
+    renderActiveLens();
   }
+}
+
+/**
+ * Opens an incident by its URL, sent in a header.
+ * @param {string} url
+ * @param {number} seq
+ */
+async function handleIncident(url, seq) {
+  state.incident = { loading: true };
+  renderActiveLens();
+  try {
+    const data = await fetchJson('/api/incident', {
+      headers: { 'x-rewind-incident': encodeURIComponent(url) },
+    });
+    if (seq !== lookupSeq) return;
+    state.incident = { data: data.incident };
+  } catch (err) {
+    if (seq !== lookupSeq) return;
+    state.incident = { error: err instanceof Error ? err.message : 'Request failed' };
+  }
+  renderActiveLens();
+}
+
+/** @param {string} incidentId */
+async function handleBlastRadius(incidentId) {
+  const incident = state.incident;
+  if (!incident) return;
+  const request = { loading: true };
+  incident.blast = request;
+  renderActiveLens();
+  const stale = () => state.incident !== incident || incident.blast !== request;
+  try {
+    const data = await fetchJson(`/api/incidents/${encodeURIComponent(incidentId)}/blast-radius`);
+    if (stale()) return;
+    incident.blast = { data: data.blastRadius };
+    resetCaseParts(state);
+  } catch (err) {
+    if (stale()) return;
+    incident.blast = { error: err instanceof Error ? err.message : 'Request failed' };
+  }
+  renderActiveLens();
+}
+
+/**
+ * Loads a subject's card or history, ignoring answers that arrive late.
+ * @param {string} ref
+ * @param {'card' | 'history'} part
+ */
+async function handleSubject(ref, part) {
+  const generation = lookupSeq;
+  const view = (state.subjectViews[ref] ??= {});
+  const request = { loading: true };
+  view[part] = request;
+  renderActiveLens();
+  const stale = () => generation !== lookupSeq || view[part] !== request;
+  try {
+    const hex = encodeURIComponent(ref.slice(ref.indexOf(':') + 1));
+    const data = await fetchJson(`/api/subjects/${hex}/${part}`);
+    if (stale()) return;
+    view[part] = { data: data[part] };
+  } catch (err) {
+    if (stale()) return;
+    view[part] = { error: err instanceof Error ? err.message : 'Request failed' };
+  }
+  renderActiveLens();
+}
+
+let rowSeq = 0;
+
+/**
+ * Opens a history row in Step-Through, or plays it back in the Visual Stage.
+ * @param {string} traceId
+ * @param {'case' | 'replay' | 'pr'} mode
+ * @returns {Promise<boolean>} True once the request is on screen.
+ */
+async function handleOpenRow(traceId, mode) {
+  const generation = lookupSeq;
+  const seq = ++rowSeq;
+  const stale = () => generation !== lookupSeq || seq !== rowSeq;
+  try {
+    const route = mode === 'replay' ? 'replay' : 'case';
+    const data = await fetchJson(`/api/traces/${encodeURIComponent(traceId)}/${route}`);
+    if (stale()) return false;
+    showCase(data.case);
+    if (mode === 'replay') showToast('Playing back the captured trace. Nothing is re-sent.', 'info');
+    switchLens(mode === 'replay' ? 'stage' : mode === 'pr' ? 'pr' : 'step');
+    return true;
+  } catch (err) {
+    if (stale()) return false;
+    showToast(err instanceof Error ? err.message : 'Unable to open the request', 'err');
+    renderActiveLens();
+    return false;
+  }
+}
+
+/**
+ * Plays a run's next read-only step, naming every step it passes over. The
+ * server refuses anything that is not read-only, whatever is asked here.
+ * @param {string} ref
+ * @param {number} journeyIndex
+ * @param {number} runIndex
+ */
+async function handleJourneyReplay(ref, journeyIndex, runIndex) {
+  const view = state.subjectViews[ref];
+  const run = view?.journeys?.data?.journeys[journeyIndex]?.runs[runIndex];
+  if (!run) return;
+  const next = await playNextStep(view, `${journeyIndex}:${runIndex}`, run, (traceId) =>
+    handleOpenRow(traceId, 'replay')
+  );
+  if (next.passed.length > 0) showToast(next.passed.join('; '), 'info');
+  if (!next.step) showToast('No further read-only step in this run.', 'info');
+}
+
+/**
+ * Selects a history row; the second selection for a subject compares the two.
+ * @param {string} ref
+ * @param {string} traceId
+ */
+async function handleCompare(ref, traceId) {
+  const view = (state.subjectViews[ref] ??= {});
+  const [left, right] = toggleCompare(view, traceId);
+  if (!right) {
+    renderActiveLens();
+    return;
+  }
+  const generation = lookupSeq;
+  const request = { loading: true };
+  view.comparison = request;
+  renderActiveLens();
+  const stale = () => generation !== lookupSeq || view.comparison !== request;
+  try {
+    const params = new URLSearchParams({ left, right });
+    const data = await fetchJson(`/api/compare?${params.toString()}`);
+    if (stale()) return;
+    view.comparison = { data: data.comparison };
+  } catch (err) {
+    if (stale()) return;
+    view.comparison = { error: err instanceof Error ? err.message : 'Comparison failed' };
+  }
+  renderActiveLens();
 }
 
 /**
@@ -863,7 +1082,13 @@ function bindEvents() {
   if (traceEl instanceof HTMLElement) {
     initTraceView(traceEl, {
       onJumpLens: (lens, entryPointId) => switchLens(lens, { entryPointId }),
-      onTraceLookup: (query) => void handleTraceLookup(query),
+      onTraceLookup: (query, kind) => void handleTraceLookup(query, kind),
+      getLookupQuery: () => state.lookupResult?.query ?? '',
+      onSubject: (ref, part) => void handleSubject(ref, part),
+      onBlastRadius: (incidentId) => void handleBlastRadius(incidentId),
+      onOpenRow: (traceId, mode) => void handleOpenRow(traceId, mode),
+      onCompare: (ref, traceId) => void handleCompare(ref, traceId),
+      onJourneyReplay: (ref, journey, run) => void handleJourneyReplay(ref, journey, run),
     });
   }
 
@@ -906,6 +1131,7 @@ function bindEvents() {
       onRequestExplain: (stepId, force) => void requestExplain(stepId, force),
       onSandboxFork: (flagKey, value) => void handleSandboxFork(flagKey, value),
       onResetSandbox: () => handleResetSandbox(),
+      onVerdict: (category) => handleVerdict(category),
     });
   }
 
@@ -969,6 +1195,11 @@ function bindEvents() {
       },
       onToggleNoise: (checked) => {
         state.prCollapseNoise = checked;
+        renderActiveLens();
+      },
+      onRetryImpact: () => {
+        const activeCase = getActiveCase();
+        if (activeCase) state.impacts.delete(activeCase);
         renderActiveLens();
       },
       onToggleGhostDiff: () => {

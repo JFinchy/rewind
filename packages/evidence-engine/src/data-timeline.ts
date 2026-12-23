@@ -150,6 +150,8 @@ export function buildDataTimeline(
     const mutatedBetweenHops: (readonly [number, number])[] = [];
     let lastFingerprint: string | null = null;
     let lastFingerprintHopIndex: number | null = null;
+    // A value was there but could not be compared since the last fingerprint.
+    let unknownSince = false;
 
     for (let hopIndex = 0; hopIndex < rawHops.length; hopIndex += 1) {
       const hop = rawHops[hopIndex];
@@ -176,16 +178,19 @@ export function buildDataTimeline(
           lastFingerprintHopIndex = null;
         } else {
           status = 'unobserved';
+          unknownSince = !isAbsent;
         }
       } else if (lastFingerprint === null) {
         status = 'introduced';
         lastFingerprint = fingerprint;
         lastFingerprintHopIndex = hopIndex;
       } else if (fingerprint === lastFingerprint) {
-        status = 'unchanged';
+        status = unknownSince ? 'unobserved' : 'unchanged';
+        unknownSince = false;
         lastFingerprintHopIndex = hopIndex;
       } else {
         status = 'changed';
+        unknownSince = false;
         if (lastFingerprintHopIndex !== null) {
           mutatedBetweenHops.push([lastFingerprintHopIndex, hopIndex]);
         }

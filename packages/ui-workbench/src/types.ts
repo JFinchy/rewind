@@ -1,3 +1,6 @@
+import type { DeploysAdapter, IncidentAdapter } from '@rewind/core-model';
+import type { DomainPack } from '@rewind/core-model';
+import type { Investigator } from './investigator.js';
 import type http from 'node:http';
 import type {
   SandboxFlagArmTelemetry,
@@ -57,7 +60,8 @@ export interface WorkbenchOperationField {
 export type WorkbenchCaseSource =
   | 'real_codemap'
   | 'builtin_sample'
-  | 'live_otel';
+  | 'live_otel'
+  | 'imported_capture';
 
 /** Single behavioral diff row in PR Review mode. */
 export interface PrReviewRow {
@@ -70,7 +74,8 @@ export interface PrReviewRow {
   readonly depth: number;
   readonly file: string;
   readonly line: number;
-  readonly status: 'changed' | 'untouched';
+  /** `unknown`: no history or file list says what changed. */
+  readonly status: 'changed' | 'untouched' | 'unknown';
   readonly foldable: boolean;
   readonly pseudocode?: string;
   readonly diffSummary?: string;
@@ -121,7 +126,7 @@ export interface PrReviewModel {
   readonly ghostDiff: PrGhostDiffSummary;
 }
 
-/** Complete case payload served by `/api/cases/:id` and `/api/trace/lookup`. */
+/** Complete case payload served by `/api/cases/:id` and `/api/lookup`. */
 export interface WorkbenchCase {
   readonly id: string;
   readonly title: string;
@@ -129,6 +134,10 @@ export interface WorkbenchCase {
   readonly commitSha: string;
   readonly branchLabel: string;
   readonly source: WorkbenchCaseSource;
+  /** True when the trace is not shown to have run the model's entry point. */
+  readonly entryUnproven?: boolean;
+  /** No loaded case has the trace's commit: recorded hops and logs only. */
+  readonly unmapped?: boolean;
   readonly traceId: string;
   readonly statusLabel: string;
   readonly totalDurationMs: number;
@@ -229,6 +238,9 @@ export interface BuildRepoCaseOptions {
 
 /** Configuration options for constructing the local read-only workbench server. */
 export interface WorkbenchServerOptions {
+  /** Reads incidents; absent means the incident lens says it cannot answer. */
+  readonly incidentAdapter?: IncidentAdapter;
+  readonly deploysAdapter?: DeploysAdapter;
   readonly host?: string;
   readonly port?: number;
   readonly initialCases?: readonly WorkbenchCase[];
@@ -239,6 +251,12 @@ export interface WorkbenchServerOptions {
   readonly sandboxConfigs?:
     | ReadonlyMap<string, SandboxCaseConfig>
     | Readonly<Record<string, SandboxCaseConfig>>;
+  /** Optional domain pack enabling subject lookup. */
+  readonly domainPack?: DomainPack;
+  /** OTLP JSON or JSONL captures imported at startup. */
+  readonly otlpFiles?: readonly string[];
+  /** Runtime recordings to show, written by the capture tool. */
+  readonly recordingFiles?: readonly string[];
 }
 
 /** Running or ready local HTTP workbench server instance. */
@@ -248,4 +266,27 @@ export interface WorkbenchServer {
   stop(): Promise<void>;
   url(): string;
   registerCase(workbenchCase: WorkbenchCase): void;
+  /** The same answers without HTTP, for the MCP server. */
+  readonly investigator: Investigator;
+}
+
+/** One side of a comparison. */
+export interface TraceComparisonSide {
+  readonly caseId: string;
+  readonly traceId: string;
+}
+
+/** Node-by-node comparison of two requests. */
+export interface TraceComparison {
+  readonly left: TraceComparisonSide;
+  readonly right: TraceComparisonSide;
+  readonly status: 'compared' | 'cant_tell';
+  readonly reason?: string;
+  readonly rows: readonly {
+    readonly nodeId: string;
+    readonly symbol: string;
+    readonly left: string;
+    readonly right: string;
+    readonly result: 'both_evidenced' | 'differs' | 'cant_tell';
+  }[];
 }

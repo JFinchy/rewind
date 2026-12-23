@@ -16,6 +16,7 @@ import type {
 } from '@rewind/map-builder';
 import { hashAstText } from './hash.js';
 import { createImportResolver, type ImportResolver } from './paths.js';
+import { extractFlows } from './flows.js';
 
 const MAX_HELPER_DEPTH = 3;
 
@@ -2115,6 +2116,9 @@ function buildEntryPointGraph(
 export function createTypeScriptAdapter(): LanguageAdapter {
   return {
     language: 'typescript',
+    extractFlows(ctx: AdapterExtractContext) {
+      return extractFlows(ctx, ctx.files.filter(isIncludedTypeScriptFile).sort(compareUtf16));
+    },
     extract(ctx: AdapterExtractContext): AdapterExtractResult {
       const tsFiles = ctx.files
         .filter(isIncludedTypeScriptFile)

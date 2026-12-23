@@ -141,6 +141,9 @@ function parseRawSpans(
       ...(attributes !== undefined ? { attributes } : {}),
       statusCode: normalizeStatusCode(item['statusCode'], fallbackStatus),
       ...(statusMessage !== undefined ? { statusMessage } : {}),
+      ...(typeof item['kind'] === 'string' || typeof item['kind'] === 'number'
+        ? { kind: item['kind'] }
+        : {}),
     });
   }
   return spans;

@@ -54,6 +54,15 @@ function registerSandboxConfig(
  * Look up the server-only sandbox replay configuration scoped strictly to a
  * `WorkbenchCase` object instance via WeakMap.
  */
+/**
+ * Flag overrides run against mock stacks only (invariant 5). A fork of a case
+ * built from a real repository or recording would put simulated telemetry
+ * under its name.
+ */
+export function isMockCase(workbenchCase: WorkbenchCase): boolean {
+  return workbenchCase.source === 'builtin_sample';
+}
+
 export function getSandboxConfigForCase(
   workbenchCase: WorkbenchCase,
 ): SandboxCaseConfig | undefined {

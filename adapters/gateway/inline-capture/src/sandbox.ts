@@ -83,6 +83,7 @@ interface MutableSpan {
   attributes?: Record<string, unknown>;
   readonly statusCode: 'unset' | 'ok' | 'error';
   readonly statusMessage?: string;
+  readonly kind?: string | number;
 }
 
 interface MutableLog {
@@ -112,6 +113,7 @@ function cloneSpan(span: RawTelemetrySpan): MutableSpan {
     ...(span.statusMessage !== undefined
       ? { statusMessage: span.statusMessage }
       : {}),
+    ...(span.kind !== undefined ? { kind: span.kind } : {}),
   };
 }
 

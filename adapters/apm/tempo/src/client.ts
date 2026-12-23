@@ -1,5 +1,13 @@
-import type { NormalizedTrace, ReplayPayloadMeta } from '@rewind/core-model';
-import type { RawTelemetrySpan, SessionMasker } from '@rewind/masker';
+import type {
+  ApmSearch,
+  ApmSearchQuery,
+  ApmSearchResult,
+  ApmTraceSummary,
+  NormalizedTrace,
+  ReplayPayloadMeta,
+} from '@rewind/core-model';
+import type { RawTelemetryLog,
+  RawTelemetrySpan, SessionMasker } from '@rewind/masker';
 
 const DEFAULT_TEMPO_BASE_URL = 'http://127.0.0.1:3200';
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -49,7 +57,7 @@ export interface TempoTraceOptions {
 }
 
 /** Local Grafana Tempo OTLP trace query client. */
-export interface TempoAdapter {
+export interface TempoAdapter extends ApmSearch {
   checkReady(): Promise<boolean>;
   fetchTrace(
     traceId: string,
@@ -374,7 +382,12 @@ function decodeOtlpAttributes(rawAttrs: unknown): Record<string, unknown> {
     }
     const decoded = decodeOtlpAnyValue(item['value']);
     if (decoded !== undefined) {
-      result[key] = decoded;
+      // Copies that disagree leave the value unknown; the last one does not win.
+      const earlier = result[key];
+      result[key] =
+        earlier === undefined || JSON.stringify(earlier) === JSON.stringify(decoded)
+          ? decoded
+          : '[masked]';
     }
   }
   return result;
@@ -392,6 +405,36 @@ function mapOtlpStatusCode(rawStatus: unknown): 'unset' | 'ok' | 'error' {
     return 'ok';
   }
   return 'unset';
+}
+
+/** Span events carry writes, flags and errors too, so they are kept as logs. */
+function eventLogs(
+  rawEvents: unknown,
+  traceId: string,
+  spanId: string,
+): RawTelemetryLog[] {
+  if (!Array.isArray(rawEvents)) return [];
+  return rawEvents.flatMap((event, index) => {
+    if (!isPlainRecord(event)) return [];
+    const attributes = decodeOtlpAttributes(event['attributes']);
+    // `exception.*` alone says nothing about a write, flag or log branch.
+    if (Object.keys(attributes).every((key) => key.startsWith('exception.'))) return [];
+    const errorType = asNonEmptyString(attributes['exception.type']);
+    if (attributes['error.type'] === undefined && errorType !== undefined) {
+      attributes['error.type'] = errorType;
+    }
+    return [
+      {
+        logId: `event-${spanId}-${String(index)}`,
+        traceId,
+        spanId,
+        timestampUnixNano: normalizeNanoString(event['timeUnixNano']),
+        severity: event['name'] === 'exception' || errorType !== undefined ? 'error' : 'info',
+        body: typeof event['name'] === 'string' ? event['name'] : '',
+        attributes,
+      } satisfies RawTelemetryLog,
+    ];
+  });
 }
 
 /**
@@ -414,6 +457,7 @@ export function parseOtlpTrace(
   masker.assertSafePayloadMeta(payloadMeta);
 
   const rawSpans: RawTelemetrySpan[] = [];
+  const rawLogs: RawTelemetryLog[] = [];
   const discoveredCommitShas = new Set<string>();
 
   const batches: unknown[] = [];
@@ -513,7 +557,9 @@ export function parseOtlpTrace(
           attributes: mergedAttrs,
           statusCode,
           ...(statusMessage !== undefined ? { statusMessage } : {}),
+          ...(rawSpan['kind'] !== undefined ? { kind: rawSpan['kind'] as string | number } : {}),
         });
+        rawLogs.push(...eventLogs(rawSpan['events'], traceId, spanId));
       }
     }
   }
@@ -543,7 +589,7 @@ export function parseOtlpTrace(
       ? { commitSha: resolvedCommitSha }
       : {}),
     spans: rawSpans,
-    logs: [],
+    logs: rawLogs,
     payloadMeta,
   });
 }
@@ -588,6 +634,43 @@ function parseTempoSearchResponse(rawJson: unknown): TempoTraceSummary[] {
   }
 
   return summaries;
+}
+
+/** Backends may trim leading zeros from a trace id; restore them. */
+function padTraceId(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^[0-9a-f]{1,32}$/i.test(value)) return undefined;
+  if (/^0+$/.test(value)) return undefined;
+  const lower = value.toLowerCase();
+  return lower.length === 16 ? lower : lower.padStart(32, '0');
+}
+
+/** Read a search answer strictly: anything unclear is a failure, not "no traces". */
+function parseSearchStrict(rawJson: unknown): ApmTraceSummary[] {
+  const bad = new Error('Tempo search returned an unrecognized response');
+  if (!isPlainRecord(rawJson)) throw bad;
+  const traces = rawJson['traces'];
+  // An empty result omits `traces` but still reports `metrics`.
+  if (traces === undefined && isPlainRecord(rawJson['metrics'])) return [];
+  if (!Array.isArray(traces)) throw bad;
+  return traces.map((item) => {
+    if (!isPlainRecord(item)) throw bad;
+    const traceId = padTraceId(item['traceID'] ?? item['traceId']);
+    if (traceId === undefined) throw bad;
+    const entryName = asNonEmptyString(item['rootTraceName']);
+    const serviceName = asNonEmptyString(item['rootServiceName']);
+    const durationMs = item['durationMs'];
+    return {
+      traceId,
+      ...(entryName !== undefined ? { entryName } : {}),
+      ...(serviceName !== undefined ? { serviceName } : {}),
+      ...(item['startTimeUnixNano'] !== undefined
+        ? { startTimeUnixNano: normalizeNanoString(item['startTimeUnixNano']) }
+        : {}),
+      ...(typeof durationMs === 'number' && Number.isFinite(durationMs)
+        ? { durationMs }
+        : {}),
+    };
+  });
 }
 
 /**
@@ -637,8 +720,12 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
     const response = await fetchFn(url, buildRequestInit());
     if (!response.ok) {
       const snippet = await readSanitizedErrorSnippet(response);
-      throw new Error(
-        `Tempo fetchTrace(${normalizedTraceId}) failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
+      // `status` lets a caller tell "no such trace" (404) from a failure.
+      throw Object.assign(
+        new Error(
+          `Tempo fetchTrace(${normalizedTraceId}) failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
+        ),
+        { status: response.status },
       );
     }
     const rawJson = await readBoundedJson(response);
@@ -720,7 +807,34 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
     return parseTempoSearchResponse(rawJson);
   }
 
+  async function search(query: ApmSearchQuery): Promise<ApmSearchResult> {
+    if (
+      !SAFE_TAG_TOKEN_RE.test(query.attribute) ||
+      !SAFE_TAG_TOKEN_RE.test(query.value)
+    ) {
+      return { status: 'unsupported', reason: 'This value cannot be a search tag.' };
+    }
+    const params = new URLSearchParams({
+      tags: `${query.attribute}=${query.value}`,
+      limit: String(query.limit),
+      start: String(Math.floor(query.startEpochMs / 1000)),
+      end: String(Math.ceil(query.endEpochMs / 1000)),
+    });
+    const response = await fetchFn(
+      `${baseUrl}/api/search?${params.toString()}`,
+      buildRequestInit(),
+    );
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => undefined);
+      // The body may quote the searched value, so only the status is kept.
+      throw new Error(`Tempo search failed with HTTP ${String(response.status)}`);
+    }
+    const traces = parseSearchStrict(await readBoundedJson(response));
+    return { status: 'ok', traces };
+  }
+
   return Object.freeze({
+    search,
     checkReady,
     fetchTrace,
     searchTraces,

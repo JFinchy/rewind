@@ -1,4 +1,11 @@
-import type { NormalizedTrace, ReplayPayloadMeta } from '@rewind/core-model';
+import type {
+  ApmSearch,
+  ApmSearchQuery,
+  ApmSearchResult,
+  ApmTraceSummary,
+  NormalizedTrace,
+  ReplayPayloadMeta,
+} from '@rewind/core-model';
 import type {
   RawTelemetryLog,
   RawTelemetrySpan,
@@ -54,7 +61,7 @@ export interface JaegerTraceOptions {
 }
 
 /** Local Jaeger Query API client. */
-export interface JaegerAdapter {
+export interface JaegerAdapter extends ApmSearch {
   checkReady(): Promise<boolean>;
   fetchTrace(
     traceId: string,
@@ -304,7 +311,10 @@ function decodeJaegerTags(rawTags: unknown): Record<string, unknown> {
     }
     const val = item['value'];
     if (val !== undefined && val !== null) {
-      result[key] = val;
+      // Copies that disagree leave the value unknown; the last one does not win.
+      const earlier = result[key];
+      result[key] =
+        earlier === undefined || String(earlier) === String(val) ? val : '[masked]';
     }
   }
   return result;
@@ -572,6 +582,8 @@ export function parseJaegerTrace(
       attributes: mergedAttrs,
       statusCode,
       ...(statusMessage !== undefined ? { statusMessage } : {}),
+      // A tag repeated with different values was made unreadable above.
+      ...(spanTags['span.kind'] !== undefined ? { kind: String(spanTags['span.kind']) } : {}),
     });
 
     const spanLogs = Array.isArray(rawSpan['logs']) ? rawSpan['logs'] : [];
@@ -768,6 +780,35 @@ function parseJaegerSearchResponse(rawJson: unknown): JaegerTraceSummary[] {
   return summaries;
 }
 
+/** Backends may trim leading zeros from a trace id; restore them. */
+function padTraceId(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^[0-9a-f]{1,32}$/i.test(value)) return undefined;
+  if (/^0+$/.test(value)) return undefined;
+  const lower = value.toLowerCase();
+  return lower.length === 16 ? lower : lower.padStart(32, '0');
+}
+
+/** Read a search answer strictly: anything unclear is a failure, not "no traces". */
+function parseSearchStrict(rawJson: unknown): ApmTraceSummary[] {
+  const bad = new Error('Jaeger search returned an unrecognized response');
+  if (!isPlainRecord(rawJson) || !Array.isArray(rawJson['data'])) throw bad;
+  const errors = rawJson['errors'];
+  if (Array.isArray(errors) && errors.length > 0) throw bad;
+  const items: unknown[] = rawJson['data'];
+  const padded = items.map((item) => {
+    if (!isPlainRecord(item)) throw bad;
+    const traceId = padTraceId(item['traceID'] ?? item['traceId']);
+    if (traceId === undefined) throw bad;
+    return { ...item, traceID: traceId };
+  });
+  const summaries = parseJaegerSearchResponse({ data: padded });
+  if (summaries.length !== items.length) throw bad;
+  return summaries.map(({ rootSpanName, ...rest }) => ({
+    ...rest,
+    ...(rootSpanName !== undefined ? { entryName: rootSpanName } : {}),
+  }));
+}
+
 /**
  * Construct a Jaeger Query API adapter that fetches traces and scrubs all
  * returned spans and span logs through `config.masker`.
@@ -818,8 +859,12 @@ export function createJaegerAdapter(config: JaegerAdapterConfig): JaegerAdapter 
     const response = await fetchFn(url, buildRequestInit());
     if (!response.ok) {
       const snippet = await readSanitizedErrorSnippet(response);
-      throw new Error(
-        `Jaeger fetchTrace(${normalizedTraceId}) failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
+      // `status` lets a caller tell "no such trace" (404) from a failure.
+      throw Object.assign(
+        new Error(
+          `Jaeger fetchTrace(${normalizedTraceId}) failed with HTTP ${String(response.status)}${snippet.length > 0 ? `: ${snippet}` : ''}`,
+        ),
+        { status: response.status },
       );
     }
     const rawJson = await readBoundedJson(response);
@@ -920,7 +965,38 @@ export function createJaegerAdapter(config: JaegerAdapterConfig): JaegerAdapter 
     return parseJaegerSearchResponse(rawJson);
   }
 
+  async function search(query: ApmSearchQuery): Promise<ApmSearchResult> {
+    if (query.service === undefined) {
+      return {
+        status: 'unsupported',
+        reason: 'This backend searches one service at a time and none is declared.',
+      };
+    }
+    const params = new URLSearchParams({
+      service: query.service,
+      // The service is its own parameter; it is not a tag on spans here.
+      ...(query.attribute === 'service.name' && query.value === query.service
+        ? {}
+        : { tags: JSON.stringify({ [query.attribute]: query.value }) }),
+      limit: String(query.limit),
+      start: String(Math.floor(query.startEpochMs) * 1000),
+      end: String(Math.ceil(query.endEpochMs) * 1000),
+    });
+    const response = await fetchFn(
+      `${baseUrl}/api/traces?${params.toString()}`,
+      buildRequestInit(),
+    );
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => undefined);
+      // The body may quote the searched value, so only the status is kept.
+      throw new Error(`Jaeger search failed with HTTP ${String(response.status)}`);
+    }
+    const traces = parseSearchStrict(await readBoundedJson(response));
+    return { status: 'ok', traces };
+  }
+
   return Object.freeze({
+    search,
     checkReady,
     fetchTrace,
     searchTraces,

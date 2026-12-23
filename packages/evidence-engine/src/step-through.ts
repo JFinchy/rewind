@@ -9,6 +9,7 @@ import {
   type EntryPoint,
   type EvidenceItem,
   type ExecutionStep,
+  type NormalizedTrace,
   type StepModel,
   type StepThroughInput,
   type TelemetryLog,
@@ -18,9 +19,11 @@ import { buildDataTimeline } from './data-timeline.js';
 import {
   evaluateBoundaryEdgeRule,
   evaluateEntrySpanMatch,
+  isUnreadable,
   mergeAndDeduplicateLogs,
   type RuleEvaluationResult,
 } from './rules.js';
+import { requestConflict, requestRecords } from './ownership.js';
 
 interface BranchArmContext {
   readonly certainty: Certainty;
@@ -60,12 +63,43 @@ function resolveEntryPoint(
   warnings: string[],
 ): EntryPointResolution {
   const { entryPoints } = input.map;
+  const entryOptions = {
+    commitMismatch,
+    context: input.ancestry ?? input.trace.spans,
+    ...(input.services !== undefined ? { services: input.services } : {}),
+  };
+  /** Say so when a span fits an entry point but sits below another span. */
+  const warnBelowRoot = (candidates: readonly EntryPoint[]): void => {
+    const unparented: NormalizedTrace = {
+      ...input.trace,
+      spans: input.trace.spans.map(({ parentSpanId: _parent, kind: _kind, ...span }) => span),
+    };
+    for (const ep of candidates) {
+      if (evaluateEntrySpanMatch(ep, unparented, { commitMismatch }).matched) {
+        warnings.push(
+          `A span matched entry point "${ep.label}" but is not the trace root or a server span shown to be this app's, so it does not prove the entry`,
+        );
+      }
+    }
+  };
+  const matching = (trace: NormalizedTrace): EntryPoint[] =>
+    entryPoints.filter((ep) => evaluateEntrySpanMatch(ep, trace, entryOptions).matched);
+
   if (input.entryPointId !== undefined) {
     const found = entryPoints.find((ep) => ep.id === input.entryPointId);
     if (found === undefined) {
       throw new Error(`EntryPoint not found: ${input.entryPointId}`);
     }
-    return { entryPoint: found, ambiguousMatch: false };
+    const matched = matching(input.trace);
+    // Naming an entry point does not prove it when the trace matches several.
+    if (matched.length > 1) {
+      warnings.push(
+        `Multiple entryPoints (${String(matched.length)}) matched trace spans (${matched.map((e) => e.id).join(', ')}); R1 treated as ambiguous ("Can't tell")`,
+      );
+    } else if (!matched.includes(found)) {
+      warnBelowRoot([found]);
+    }
+    return { entryPoint: found, ambiguousMatch: matched.length > 1 };
   }
 
   const firstEntry = entryPoints[0];
@@ -73,13 +107,7 @@ function resolveEntryPoint(
     throw new Error('CodeMap contains no entryPoints');
   }
 
-  const matched: EntryPoint[] = [];
-  for (const ep of entryPoints) {
-    const res = evaluateEntrySpanMatch(ep, input.trace, { commitMismatch });
-    if (res.matched) {
-      matched.push(ep);
-    }
-  }
+  const matched = matching(input.trace);
 
   if (matched.length === 1 && matched[0] !== undefined) {
     return { entryPoint: matched[0], ambiguousMatch: false };
@@ -92,6 +120,7 @@ function resolveEntryPoint(
     return { entryPoint: matched[0], ambiguousMatch: true };
   }
 
+  warnBelowRoot(entryPoints);
   warnings.push(
     `No entryPoint evidenced by R1_ENTRY_SPAN_MATCH; falling back to "${firstEntry.id}"`,
   );
@@ -288,6 +317,9 @@ function computeFlipCondition(
   return armNode.symbol;
 }
 
+const UNPROVEN_ENTRY =
+  "Can't tell which entry point this trace ran, so none of these steps is evidenced";
+
 /**
  * Reconcile a masked, read-only `NormalizedTrace` + `TelemetryLog[]` against a
  * deterministic `CodeMap` to produce a validated `StepModel`.
@@ -326,8 +358,58 @@ export function stepThrough(input: StepThroughInput): StepModel {
     );
   }
 
+  if (input.logsIncomplete === true) {
+    warnings.push(
+      'Logs are unavailable or incomplete: flag values and arms a missing log could contradict are "Can\'t tell"',
+    );
+  }
   const entryResolution = resolveEntryPoint(input, commitMismatch, warnings);
   const { entryPoint, ambiguousMatch } = entryResolution;
+
+  // Only the request's own lines are read. Which request ran is a matter of
+  // spans alone, and is settled before any log is looked at.
+  const bare: NormalizedTrace = { ...input.trace, logs: [] };
+  const entryOptions = {
+    context: input.ancestry ?? input.trace.spans,
+    ...(input.services !== undefined ? { services: input.services } : {}),
+  };
+  const matchedEntrySpans = ambiguousMatch
+    ? []
+    : input.trace.spans.filter(
+        (span) => evaluateEntrySpanMatch(entryPoint, { ...bare, spans: [span] }, entryOptions).matched,
+      );
+  const conflict = requestConflict(input.trace, entryPoint, matchedEntrySpans, input.services);
+  if (conflict !== undefined) warnings.push(conflict);
+  const entrySpans = conflict === undefined ? matchedEntrySpans : [];
+  const records = requestRecords(input.trace, mergedLogs, entrySpans, input.services);
+  const ownLogs = records.logs;
+  const setAside = records.foreign + records.unattributed;
+  if (setAside > 0) {
+    warnings.push(
+      `${String(setAside)} log line(s) not shown to belong to this request were set aside`,
+    );
+  }
+  const logIds = new Set(ownLogs.map((l) => l.logId));
+  // With a proven entry, only its descendants are this request's: other
+  // services, and other requests in the same trace, say nothing about its code.
+  // With none, every step is withdrawn below, so nothing needs removing.
+  const isOwn = (spanId: string) => entrySpans.length === 0 || records.spanIds.has(spanId);
+  const ownTrace: NormalizedTrace = { ...bare, spans: bare.spans.filter((s) => isOwn(s.spanId)) };
+  const otherSpans = bare.spans.filter((s) => !isOwn(s.spanId));
+  if (otherSpans.length > 0) {
+    warnings.push(
+      `${String(otherSpans.length)} span(s) not under this request's entry span, or of another or unreadable service, were set aside`,
+    );
+  }
+  // A line that may be its own could contradict, as a missing one could.
+  const logsIncomplete = input.logsIncomplete === true || records.unattributed > 0;
+
+  const hiddenLogPrefix = ownLogs.some((log) =>
+    log.attributes.some((a) => a.key === 'log.prefix' && isUnreadable(a)),
+  );
+  if (hiddenLogPrefix) {
+    warnings.push('A log.prefix cannot be read, so no branch arm is listed as untaken');
+  }
 
   const nodeById = new Map<string, CodeNode>();
   for (const node of input.map.nodes) {
@@ -352,19 +434,39 @@ export function stepThrough(input: StepThroughInput): StepModel {
         ruleId: 'R1_ENTRY_SPAN_MATCH',
         reason: `Multiple entryPoints matched trace spans for "${entryPoint.label}"; entry match is ambiguous ("Can't tell")`,
       }
-    : evaluateEntrySpanMatch(entryPoint, input.trace, {
-        commitMismatch,
-      });
+    : conflict !== undefined
+      ? {
+          matched: false,
+          ruleId: 'R1_ENTRY_SPAN_MATCH',
+          reason: `${conflict} ("Can't tell")`,
+        }
+      : evaluateEntrySpanMatch(entryPoint, bare, { ...entryOptions, commitMismatch });
 
   const edgeResultById = new Map<string, RuleEvaluationResult>();
   for (const edge of input.map.boundaryEdges) {
     edgeResultById.set(
       edge.id,
-      evaluateBoundaryEdgeRule(edge, input.trace, mergedLogs, {
+      evaluateBoundaryEdgeRule(edge, ownTrace, ownLogs, {
         commitMismatch,
+        logsIncomplete,
       }),
     );
   }
+  /** Edges a set-aside span records, so it could disagree about which arm ran. */
+  const asideEdgeIds = new Set(
+    input.map.boundaryEdges
+      .filter((edge) =>
+        edge.kind === 'feature_flag'
+          ? otherSpans.some((s) =>
+              s.attributes.some(
+                (a) => a.key === 'flag.key' && (isUnreadable(a) || a.display === edge.staticKey),
+              ),
+            )
+          : evaluateBoundaryEdgeRule(edge, { ...bare, spans: otherSpans }, [], { commitMismatch })
+              .matched,
+      )
+      .map((edge) => edge.id),
+  );
 
   const rootNode = findRootCodeNode(input.map.nodes, entryPoint);
   const steps: ExecutionStep[] = [];
@@ -398,9 +500,8 @@ export function stepThrough(input: StepThroughInput): StepModel {
         : {}),
     });
   } else {
-    const findBranchFlagEvaluation = (
-      branchNode: CodeNode,
-    ): BranchFlagEvaluation | undefined => {
+    /** The branch itself and any flag node directly around it. */
+    const flagNodeIds = (branchNode: CodeNode): string[] => {
       const candidateNodeIds: string[] = [branchNode.id];
       for (const childId of branchNode.childrenIds) {
         const child = nodeById.get(childId);
@@ -414,6 +515,43 @@ export function stepThrough(input: StepThroughInput): StepModel {
           candidateNodeIds.push(parent.id);
         }
       }
+      return candidateNodeIds;
+    };
+
+    const hasEdge = (nodeId: string, kinds: readonly BoundaryEdge['kind'][]): boolean =>
+      (edgesBySourceNodeId.get(nodeId) ?? []).some((e) => kinds.includes(e.kind));
+
+    const subtreeReadsLogs = (nodeId: string, visited: Set<string>): boolean => {
+      if (visited.has(nodeId)) return false;
+      visited.add(nodeId);
+      return (
+        hasEdge(nodeId, ['log_call', 'throw', 'feature_flag']) ||
+        (nodeById.get(nodeId)?.childrenIds ?? []).some((id) => subtreeReadsLogs(id, visited))
+      );
+    };
+
+    const subtreeRecordedAside = (nodeId: string, visited: Set<string>): boolean => {
+      if (visited.has(nodeId)) return false;
+      visited.add(nodeId);
+      return (
+        (edgesBySourceNodeId.get(nodeId) ?? []).some((e) => asideEdgeIds.has(e.id)) ||
+        (nodeById.get(nodeId)?.childrenIds ?? []).some((id) => subtreeRecordedAside(id, visited))
+      );
+    };
+
+    /** A missing log could report the flag, or show that another arm ran. */
+    const missingLogsCouldContradict = (
+      branchNode: CodeNode,
+      otherArms: readonly CodeNode[],
+    ): boolean =>
+      logsIncomplete &&
+      (flagNodeIds(branchNode).some((id) => hasEdge(id, ['feature_flag'])) ||
+        otherArms.some((arm) => subtreeReadsLogs(arm.id, new Set())));
+
+    const findBranchFlagEvaluation = (
+      branchNode: CodeNode,
+    ): BranchFlagEvaluation | undefined => {
+      const candidateNodeIds = flagNodeIds(branchNode);
 
       const matchedFlags: BranchFlagEvaluation[] = [];
       for (const cid of candidateNodeIds) {
@@ -622,12 +760,10 @@ export function stepThrough(input: StepThroughInput): StepModel {
         }
       }
 
-      let matchedEdgeCount = 0;
       const matchedSummaries: string[] = [];
       for (const edge of nodeEdges) {
         const res = edgeResultById.get(edge.id);
         if (res?.matched === true) {
-          matchedEdgeCount += 1;
           directEvidence.push(...res.evidence);
           matchedSummaries.push(res.summary);
           if (firstDurationMs === undefined && res.durationMs !== undefined) {
@@ -793,13 +929,19 @@ export function stepThrough(input: StepThroughInput): StepModel {
         let branchEvidence: readonly EvidenceItem[];
         let untakenArms: UntakenArm[] = [];
         const conflicting = evidencedArms.length >= 2;
+        const unsettled =
+          evidencedArms.length === 1 &&
+          missingLogsCouldContradict(
+            node,
+            armNodes.filter((arm) => arm.id !== evidencedArms[0]?.arm.id),
+          );
 
         if (insideConflictingBranch) {
           branchCertainty = "Can't tell";
           branchReason =
             'Parent branch had conflicting telemetry across multiple arms';
           branchEvidence = [];
-        } else if (evidencedArms.length === 1 && evidencedArms[0] !== undefined) {
+        } else if (!unsettled && evidencedArms.length === 1 && evidencedArms[0] !== undefined) {
           const taken = evidencedArms[0];
           branchCertainty = 'Evidenced';
           branchEvidence = deduplicateEvidence([
@@ -811,7 +953,16 @@ export function stepThrough(input: StepThroughInput): StepModel {
             ? `Branch arm "${takenLabel}" evidenced by feature flag "${flagEval.flagKey}" = ${String(flagEval.flagBooleanValue)}`
             : `Branch arm "${takenLabel}" evidenced by descendant telemetry`;
 
-          untakenArms = armEvaluations
+          const contradictable =
+            flagNodeIds(node).some((id) =>
+              (edgesBySourceNodeId.get(id) ?? []).some(
+                (e) => e.kind === 'feature_flag' && asideEdgeIds.has(e.id),
+              ),
+            ) ||
+            armNodes.some(
+              (arm) => arm.id !== taken.arm.id && subtreeRecordedAside(arm.id, new Set()),
+            );
+          untakenArms = (hiddenLogPrefix || contradictable ? [] : armEvaluations)
             .filter((entry) => entry.arm.id !== taken.arm.id)
             .map((entry) => ({
               nodeId: entry.arm.id,
@@ -861,6 +1012,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
 
         if (
           !insideConflictingBranch &&
+          !unsettled &&
           evidencedArms.length === 1 &&
           evidencedArms[0] !== undefined
         ) {
@@ -982,10 +1134,9 @@ export function stepThrough(input: StepThroughInput): StepModel {
         if (r1Result.matched) {
           certainty = 'Evidenced';
           certaintyReason = r1Result.summary;
-        } else if (matchedEdgeCount > 0) {
-          certainty = 'Evidenced';
-          certaintyReason = matchedSummaries.join('; ');
         } else {
+          // A boundary edge shows that call happened, not that this entry ran
+          // it: the root may be a fallback.
           certainty = "Can't tell";
           certaintyReason = commitMismatch
             ? 'Commit SHA mismatch invalidates entry evidence'
@@ -1047,6 +1198,38 @@ export function stepThrough(input: StepThroughInput): StepModel {
     visitNode(rootNode.id, 0, "Can't tell", false);
   }
 
+  // As verdict() does: a throw read only from a log line, beside lines that may
+  // be the request's own, is inferred.
+  if (records.unattributed > 0) {
+    steps.forEach((step, i) => {
+      const onlyLogged =
+        step.kind === 'throw' && step.evidence.every((item) => item.source === 'error_event' && logIds.has(item.sourceRef));
+      if (step.certainty === 'Evidenced' && step.evidence.length > 0 && onlyLogged) {
+        steps[i] = {
+          ...step,
+          certainty: 'Inferred',
+          certaintyReason: `${step.certaintyReason}; read from a log line only, with other lines unattributed`,
+        };
+      }
+    });
+  }
+
+  // A trace not shown to have run this entry says nothing about its steps. A
+  // view with no trace at all makes no claim to withdraw.
+  if (!r1Result.matched && (input.trace.spans.length > 0 || mergedLogs.length > 0)) {
+    warnings.push(UNPROVEN_ENTRY);
+    steps.forEach((step, i) => {
+      const { durationMs: _duration, ...rest } = step;
+      steps[i] = {
+        ...rest,
+        certainty: "Can't tell",
+        certaintyReason: i === 0 ? step.certaintyReason : UNPROVEN_ENTRY,
+        evidence: [],
+        untakenArms: [],
+      };
+    });
+  }
+
   let evidenced = 0;
   let inferred = 0;
   let cantTell = 0;
@@ -1066,7 +1249,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
     cantTell,
   };
 
-  const dataTimeline = buildDataTimeline(input.trace, mergedLogs, steps);
+  const dataTimeline = buildDataTimeline(ownTrace, ownLogs, steps);
 
   const model: StepModel = {
     schemaVersion: SCHEMA_VERSION,

@@ -161,7 +161,24 @@ function makeBaseInput(params: {
     ...(params.traceCommitSha !== undefined
       ? { commitSha: params.traceCommitSha }
       : {}),
-    spans: params.spans ?? [],
+    // The boundary rules are about calls made under a proven entry, so those
+    // inputs record the entry span. Without it every step is "Can't tell".
+    spans: [
+      ...((params.boundaryEdges?.length ?? 0) > 0 && params.entryPoints === undefined
+        ? [
+            makeSpan('span-entry-proof', 'request', [
+              allowed('http.method', 'GET'),
+              allowed('http.route', '/api/jobs'),
+            ]),
+          ]
+        : []),
+      // Calls made by the request sit under its entry span.
+      ...(params.spans ?? []).map((s) =>
+        (params.boundaryEdges?.length ?? 0) > 0 && params.entryPoints === undefined
+          ? { parentSpanId: 'span-entry-proof', ...s }
+          : s,
+      ),
+    ],
     logs: params.traceLogs ?? [],
     payloadMeta: {
       revealed: false,
@@ -809,7 +826,238 @@ describe('Evidence Engine Twin Tests (all 7 Evidenced rules)', () => {
     });
   });
 
+  describe('R6 unreadable and conflicting values (scrubbing never strengthens)', () => {
+    const nodes = [
+      makeNode('node-entry', 'entry', 'handleJobs', ['node-branch']),
+      makeNode('node-branch', 'branch', 'if (flags.newPipeline)', ['arm-then', 'arm-else'], {
+        parentId: 'node-entry',
+        condition: 'flags.newPipeline',
+      }),
+      makeNode('arm-then', 'branch_arm', 'then', [], {
+        parentId: 'node-branch',
+        armLabel: 'then',
+      }),
+      makeNode('arm-else', 'branch_arm', 'else', [], {
+        parentId: 'node-branch',
+        armLabel: 'else',
+      }),
+    ];
+    const edges = [
+      makeEdge('edge-flag', 'feature_flag', 'node-branch', 'flag.eval', 'new_pipeline', true),
+    ];
+    const FP_A = 'fp-a';
+    const FP_B = 'fp-b';
+    const flagSpan = (id: string, value: MaskedField, key = allowed('flag.key', 'new_pipeline')) =>
+      makeSpan(id, 'flag.evaluate', [key, value]);
+    const branchCertainty = (spans: readonly TelemetrySpan[], logs: readonly TelemetryLog[] = []) =>
+      stepThrough(
+        makeBaseInput({ nodes, boundaryEdges: edges, spans, inputLogs: logs }),
+      ).steps.find((s) => s.nodeId === 'node-branch')?.certainty;
+    const readable = flagSpan('sp-1', allowed('flag.value', 'true', FP_A));
+
+    it('evidences two agreeing readable evaluations', () => {
+      expect(
+        branchCertainty([readable, flagSpan('sp-2', allowed('flag.value', 'true', FP_A))]),
+      ).toBe('Evidenced');
+    });
+
+    it.each([
+      ['fully masked', masked('flag.value', '[masked]', FP_B)],
+      ['partly masked', allowed('flag.value', 'v2-[masked]', FP_B)],
+      ['pre-redacted', masked('flag.value', '[pre-redacted]')],
+      ['refused', { key: 'flag.value', state: 'redacted_refused', display: '[redacted_refused]' } as const],
+      ['empty', { key: 'flag.value', state: 'absent', display: '[absent]' } as const],
+    ])('a second, %s value blocks the rule', (_name, value) => {
+      expect(branchCertainty([readable, flagSpan('sp-2', value)])).toBe("Can't tell");
+      expect(branchCertainty([flagSpan('sp-2', value), readable])).toBe("Can't tell");
+      expect(
+        branchCertainty(
+          [readable],
+          [makeLog('log-1', allowed('body', 'eval'), [allowed('flag.key', 'new_pipeline'), value])],
+        ),
+      ).toBe("Can't tell");
+    });
+
+    it('compares conflicts by fingerprint, not only by display', () => {
+      expect(
+        branchCertainty([readable, flagSpan('sp-2', allowed('flag.value', 'true', FP_B))]),
+      ).toBe("Can't tell");
+      expect(
+        branchCertainty([
+          flagSpan('sp-1', allowed('flag.value', 'exp [masked]', FP_A)),
+          flagSpan('sp-2', allowed('flag.value', 'exp [masked]', FP_B)),
+        ]),
+      ).toBe("Can't tell");
+    });
+
+    it('a key without a value, or an empty key with a value, blocks the rule', () => {
+      const noValue = makeSpan('sp-2', 'flag.evaluate', [allowed('flag.key', 'new_pipeline')]);
+      const emptyKey = flagSpan('sp-2', allowed('flag.value', 'false', FP_B), {
+        key: 'flag.key',
+        state: 'absent',
+        display: '[absent]',
+      });
+      expect(branchCertainty([readable, noValue])).toBe("Can't tell");
+      expect(branchCertainty([readable, emptyKey])).toBe("Can't tell");
+      expect(
+        branchCertainty([
+          readable,
+          makeSpan('sp-2', 'flag.evaluate', [allowed('flag.key', 'other')]),
+        ]),
+      ).toBe('Evidenced');
+    });
+
+    it('unavailable or capped logs block the rule, with a warning', () => {
+      const model = stepThrough({
+        ...makeBaseInput({ nodes, boundaryEdges: edges, spans: [readable] }),
+        logsIncomplete: true,
+      });
+      const branch = model.steps.find((s) => s.nodeId === 'node-branch');
+      expect(branch?.certainty).toBe("Can't tell");
+      expect(branch?.untakenArms).toEqual([]);
+      expect(model.warnings.join(' ')).toMatch(/incomplete/);
+    });
+
+    it('a hidden flag key blocks unless its fingerprint shows another flag', () => {
+      const value = allowed('flag.value', 'false', FP_B);
+      expect(
+        branchCertainty([readable, flagSpan('sp-2', value, masked('flag.key'))]),
+      ).toBe("Can't tell");
+      expect(
+        branchCertainty([
+          readable,
+          flagSpan('sp-2', value, masked('flag.key', '[masked]', 'fp-other-key')),
+        ]),
+      ).toBe('Evidenced');
+    });
+  });
+
+  describe('log-evidenced arms when logs are missing or hidden', () => {
+    const nodes = [
+      makeNode('node-entry', 'entry', 'handleJobs', ['node-branch']),
+      makeNode('node-branch', 'branch', 'if (x)', ['arm-then', 'arm-else'], {
+        parentId: 'node-entry',
+        condition: 'x',
+      }),
+      makeNode('arm-then', 'branch_arm', 'then', ['log-a'], {
+        parentId: 'node-branch',
+        armLabel: 'then',
+      }),
+      makeNode('arm-else', 'branch_arm', 'else', ['log-b'], {
+        parentId: 'node-branch',
+        armLabel: 'else',
+      }),
+      makeNode('log-a', 'log', 'log.a', [], { parentId: 'arm-then' }),
+      makeNode('log-b', 'log', 'log.b', [], { parentId: 'arm-else' }),
+    ];
+    const edges = [
+      makeEdge('edge-a', 'log_call', 'log-a', 'log', 'arm a ran'),
+      makeEdge('edge-b', 'log_call', 'log-b', 'log', 'arm b ran'),
+    ];
+    const armA = makeLog('log-1', allowed('body', 'arm a ran'));
+    const run = (logs: readonly TelemetryLog[], logsIncomplete = false) => {
+      const model = stepThrough({
+        ...makeBaseInput({ nodes, boundaryEdges: edges, inputLogs: logs }),
+        ...(logsIncomplete ? { logsIncomplete } : {}),
+      });
+      return model.steps.find((s) => s.nodeId === 'node-branch');
+    };
+
+    it('lists the other arm as untaken when every log was read', () => {
+      expect(run([armA])?.certainty).toBe('Evidenced');
+      expect(run([armA])?.untakenArms).toHaveLength(1);
+    });
+
+    it('removal twin: incomplete logs mean the branch is unknown', () => {
+      expect(run([armA], true)?.certainty).toBe("Can't tell");
+      expect(run([armA], true)?.untakenArms).toEqual([]);
+    });
+
+    it.each([
+      ['masked', masked('log.prefix')],
+      ['partly masked', allowed('log.prefix', 'arm [masked]')],
+    ])('corruption twin: a %s log.prefix lists no arm as untaken', (_name, prefix) => {
+      const hidden = makeLog('log-2', allowed('body', 'something'), [prefix]);
+      expect(run([armA, hidden])?.untakenArms).toEqual([]);
+    });
+  });
+
+  describe('hidden command and code.function', () => {
+    const certainty = (ep: EntryPoint, span: TelemetrySpan) =>
+      stepThrough(
+        makeBaseInput({
+          entryPoints: [ep],
+          nodes: [makeNode('node-entry', 'entry', ep.symbol)],
+          spans: [span],
+        }),
+      ).steps[0]?.certainty;
+
+    it.each([
+      ['server_action', 'code.function'],
+      ['ipc_command', 'command'],
+    ] as const)('%s: a masked %s does not fall back to the span name', (kind, key) => {
+      const ep = makeEntryPoint({ kind, symbol: 'save', label: 'save' });
+      expect(certainty(ep, makeSpan('sp', 'save'))).toBe('Evidenced');
+      expect(certainty(ep, makeSpan('sp', 'save', [masked(key)]))).toBe("Can't tell");
+    });
+
+    it('ipc invoke: a masked command does not fall back to the span name', () => {
+      const run = (attributes: readonly MaskedField[]) =>
+        stepThrough(
+          makeBaseInput({
+            nodes: [
+              makeNode('node-entry', 'entry', 'handleJobs', ['node-ipc']),
+              makeNode('node-ipc', 'call', 'invoke', [], { parentId: 'node-entry' }),
+            ],
+            boundaryEdges: [makeEdge('edge-ipc', 'ipc_invoke', 'node-ipc', 'ipc', 'save')],
+            spans: [makeSpan('sp', 'ipc.save', attributes)],
+          }),
+        ).steps.find((s) => s.nodeId === 'node-ipc')?.certainty;
+      expect(run([])).toBe('Evidenced');
+      expect(run([masked('command')])).toBe("Can't tell");
+    });
+  });
+
+  describe('R1 hidden contradicting attributes', () => {
+    const nodes = [makeNode('node-entry', 'entry', 'handleJobs')];
+    const certainty = (ep: EntryPoint, span: TelemetrySpan) =>
+      stepThrough(makeBaseInput({ entryPoints: [ep], nodes, spans: [span] })).steps[0]?.certainty;
+
+    it.each(['http.route', 'http.method', 'http.request.method'])(
+      'a masked %s is not treated as absent',
+      (key) => {
+        const ep = makeEntryPoint();
+        expect(certainty(ep, makeSpan('sp', 'GET /api/jobs'))).toBe('Evidenced');
+        expect(certainty(ep, makeSpan('sp', 'GET /api/jobs', [masked(key)]))).toBe("Can't tell");
+      },
+    );
+
+    it('a masked action.name is not treated as absent', () => {
+      const ep = makeEntryPoint({ kind: 'server_action', symbol: 'submitOrder', label: 'submitOrder' });
+      expect(certainty(ep, makeSpan('sp', 'submitOrder'))).toBe('Evidenced');
+      expect(certainty(ep, makeSpan('sp', 'submitOrder', [masked('action.name')]))).toBe(
+        "Can't tell",
+      );
+    });
+  });
+
   describe('R7_THROW_ERROR_EVENT', () => {
+    it('does not match text that only the mask token contains', () => {
+      const model = stepThrough(
+        makeBaseInput({
+          nodes: [
+            makeNode('node-entry', 'entry', 'handleJobs', ['node-throw']),
+            makeNode('node-throw', 'throw', 'throw', [], { parentId: 'node-entry' }),
+          ],
+          boundaryEdges: [makeEdge('edge-throw', 'throw', 'node-throw', 'Error', 'mask')],
+          spans: [
+            makeSpan('sp', 'x', [], { statusCode: 'error', statusMessage: 'failed for [masked]' }),
+          ],
+        }),
+      );
+      expect(model.steps.find((s) => s.nodeId === 'node-throw')?.certainty).toBe("Can't tell");
+    });
+
     const nodes = [
       makeNode('node-entry', 'entry', 'handleJobs', ['node-throw']),
       makeNode('node-throw', 'throw', 'throw ValidationError', [], {
@@ -1056,6 +1304,28 @@ describe('Evidence Engine Twin Tests (all 7 Evidenced rules)', () => {
   });
 
   describe('DataTimeline', () => {
+    it('does not call a value unchanged across a hop that hid it', () => {
+      const hop = (id: string, time: string, field: MaskedField) =>
+        makeSpan(id, id, [field], { startTimeUnixNano: time });
+      const trace: NormalizedTrace = {
+        traceId: TRACE_ID,
+        spans: [
+          hop('sp-1', '1000', masked('flag.value', '[masked]', 'fp-1')),
+          hop('sp-2', '2000', masked('flag.value', '[pre-redacted]')),
+          hop('sp-3', '3000', masked('flag.value', '[masked]', 'fp-1')),
+          hop('sp-4', '4000', masked('flag.value', '[masked]', 'fp-1')),
+        ],
+        logs: [],
+        payloadMeta: { revealed: false, readOnly: true, source: 'live_trace' },
+      };
+      expect(buildDataTimeline(trace, [], [])[0]?.hops.map((h) => h.status)).toEqual([
+        'introduced',
+        'unobserved',
+        'unobserved',
+        'unchanged',
+      ]);
+    });
+
     it('tracks introduced -> unchanged -> changed -> dropped/unobserved using fingerprints only', () => {
       const trace: NormalizedTrace = {
         traceId: TRACE_ID,

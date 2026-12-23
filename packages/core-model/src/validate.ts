@@ -4,9 +4,21 @@ import {
   type CodeMap,
 } from './code-map.js';
 import {
+  RUNTIME_RECORDING_FORMAT,
+  WATCH_STATUSES,
+  WATCH_VALUE_TYPES,
+  type RuntimeRecording,
+} from './runtime.js';
+import {
   HISTORY_TIERS,
   type HistoryLedger,
 } from './history-ledger.js';
+import {
+  FACT_DISCLOSURES,
+  isNeverAllowedFactKey,
+  type DomainPackManifest,
+  type SubjectRef,
+} from './investigate.js';
 import {
   MASK_STATES,
   REPLAY_SOURCES,
@@ -1461,4 +1473,435 @@ export function validateVisualStage(
   }
 
   return makeResult<VisualStage>(value, errors);
+}
+
+const DOMAIN_PACK_KEYS: ReadonlySet<string> = new Set([
+  'schemaVersion',
+  'packId',
+  'subjectType',
+  'identifierKinds',
+  'cardFacts',
+  'history',
+  'journeys',
+  'incidentServices',
+  'appServices',
+]);
+
+const JOURNEY_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'label',
+  'appId',
+  'steps',
+  'maxGapMs',
+  'correlationAttribute',
+]);
+
+const JOURNEY_STEP_KEYS: ReadonlySet<string> = new Set(['id', 'label', 'entryKind', 'entry']);
+
+const CARD_FACT_KEYS: ReadonlySet<string> = new Set(['key', 'label', 'disclosure', 'values']);
+const FACT_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,31}$/;
+
+const HISTORY_KEYS: ReadonlySet<string> = new Set([
+  'attribute',
+  'identifierKind',
+  'service',
+]);
+
+const ATTRIBUTE_NAME_RE = /^[A-Za-z0-9_.-]+$/;
+
+/** These values go into backend URLs, so only plain names are accepted. */
+const INCIDENT_SERVICE_FIELDS: readonly (readonly [string, RegExp, boolean])[] = [
+  ['incidentServiceId', ATTRIBUTE_NAME_RE, true],
+  ['service', ATTRIBUTE_NAME_RE, true],
+  ['repository', /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/, false],
+  ['environment', ATTRIBUTE_NAME_RE, false],
+];
+
+function checkIncidentServices(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    pushError(errors, '$.incidentServices', 'Must be an array');
+    return;
+  }
+  const seen = new Set<unknown>();
+  value.forEach((item: unknown, i) => {
+    const path = `$.incidentServices[${String(i)}]`;
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      return;
+    }
+    checkNoUnknownKeys(item, new Set(INCIDENT_SERVICE_FIELDS.map(([k]) => k)), path, errors);
+    for (const [key, pattern, required] of INCIDENT_SERVICE_FIELDS) {
+      const field = item[key];
+      if (field === undefined && !required) continue;
+      if (typeof field !== 'string' || !pattern.test(field)) {
+        pushError(errors, `${path}.${key}`, 'Must be a plain name');
+      }
+    }
+    if (seen.has(item['incidentServiceId'])) {
+      pushError(errors, `${path}.incidentServiceId`, 'Duplicate service');
+    }
+    seen.add(item['incidentServiceId']);
+  });
+}
+
+/** A name can be in one app only, or two apps' records would be one. */
+function checkAppServices(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    pushError(errors, '$.appServices', 'Must be an array');
+    return;
+  }
+  const apps = new Set<unknown>();
+  const names = new Set<unknown>();
+  value.forEach((item: unknown, i) => {
+    const path = `$.appServices[${String(i)}]`;
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      return;
+    }
+    checkNoUnknownKeys(item, new Set(['appId', 'services']), path, errors);
+    const appId = checkNonEmptyString(item, 'appId', path, errors);
+    if (apps.has(appId)) pushError(errors, `${path}.appId`, 'Duplicate app');
+    apps.add(appId);
+    const services = item['services'];
+    if (!Array.isArray(services) || services.length === 0) {
+      pushError(errors, `${path}.services`, 'Must be a non-empty array');
+      return;
+    }
+    services.forEach((name: unknown, j) => {
+      const at = `${path}.services[${String(j)}]`;
+      // Plain names only, so none can equal a masked or partly masked value.
+      if (typeof name !== 'string' || !ATTRIBUTE_NAME_RE.test(name)) {
+        pushError(errors, at, 'Must be a plain name');
+        return;
+      }
+      if (names.has(name)) pushError(errors, at, 'A service is declared once');
+      names.add(name);
+    });
+  });
+}
+
+const IDENTIFIER_KIND_KEYS: ReadonlySet<string> = new Set([
+  'kind',
+  'label',
+  'sensitive',
+  'exactPattern',
+  'likelyPattern',
+]);
+
+const SUBJECT_REF_KEYS: ReadonlySet<string> = new Set(['subjectType', 'ref']);
+
+const SUBJECT_REF_RE = /^hmac-sha256:[0-9a-f]{64}$/;
+
+function checkAnchoredPattern(
+  obj: Record<string, unknown>,
+  key: string,
+  path: string,
+  errors: ValidationError[],
+): void {
+  const val = obj[key];
+  if (val === undefined) {
+    return;
+  }
+  if (typeof val !== 'string' || !val.startsWith('^') || !val.endsWith('$')) {
+    pushError(errors, `${path}.${key}`, 'Must be a pattern anchored with ^ and $');
+    return;
+  }
+  try {
+    new RegExp(val);
+  } catch {
+    pushError(errors, `${path}.${key}`, 'Must be a valid regular expression');
+  }
+}
+
+/** Validate a domain pack manifest before its patterns are compiled. */
+export function validateDomainPackManifest(
+  value: unknown,
+): ValidationResult<DomainPackManifest> {
+  const errors: ValidationError[] = [];
+  if (!isPlainRecord(value)) {
+    pushError(errors, '$', 'DomainPackManifest must be an object');
+    return makeResult(value, errors);
+  }
+  checkNoUnknownKeys(value, DOMAIN_PACK_KEYS, '$', errors);
+  checkSchemaVersion(value, '$', errors);
+  checkNonEmptyString(value, 'packId', '$', errors);
+  checkNonEmptyString(value, 'subjectType', '$', errors);
+  const kinds = value['identifierKinds'];
+  if (!Array.isArray(kinds) || kinds.length === 0) {
+    pushError(errors, '$.identifierKinds', 'Must be a non-empty array');
+    return makeResult(value, errors);
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < kinds.length; i += 1) {
+    const path = `$.identifierKinds[${String(i)}]`;
+    const item: unknown = kinds[i];
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      continue;
+    }
+    checkNoUnknownKeys(item, IDENTIFIER_KIND_KEYS, path, errors);
+    const kind = checkNonEmptyString(item, 'kind', path, errors);
+    if (kind !== undefined) {
+      if (seen.has(kind)) {
+        pushError(errors, `${path}.kind`, `Duplicate identifier kind "${kind}"`);
+      }
+      seen.add(kind);
+    }
+    checkNonEmptyString(item, 'label', path, errors);
+    checkBoolean(item, 'sensitive', path, errors);
+    checkAnchoredPattern(item, 'exactPattern', path, errors);
+    checkAnchoredPattern(item, 'likelyPattern', path, errors);
+    if (item['exactPattern'] === undefined && item['likelyPattern'] === undefined) {
+      pushError(errors, path, 'Needs exactPattern or likelyPattern');
+    }
+  }
+  checkCardFacts(value['cardFacts'], errors);
+  checkHistory(value['history'], kinds, errors);
+  checkJourneys(value['journeys'], errors);
+  checkIncidentServices(value['incidentServices'], errors);
+  checkAppServices(value['appServices'], errors);
+  return makeResult(value, errors);
+}
+
+function checkCardFacts(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    pushError(errors, '$.cardFacts', 'Must be an array');
+    return;
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < value.length; i += 1) {
+    const path = `$.cardFacts[${String(i)}]`;
+    const item: unknown = value[i];
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      continue;
+    }
+    checkNoUnknownKeys(item, CARD_FACT_KEYS, path, errors);
+    const key = checkNonEmptyString(item, 'key', path, errors);
+    checkNonEmptyString(item, 'label', path, errors);
+    const disclosure = item['disclosure'];
+    if (!(FACT_DISCLOSURES as readonly unknown[]).includes(disclosure)) {
+      pushError(errors, `${path}.disclosure`, 'Must be "allowed" or "masked"');
+    }
+    const values = item['values'];
+    if (
+      values !== undefined &&
+      (!Array.isArray(values) ||
+        values.length === 0 ||
+        !values.every((v: unknown) => typeof v === 'string' && FACT_VALUE_RE.test(v)))
+    ) {
+      pushError(errors, `${path}.values`, 'Must be a non-empty list of plain words');
+    }
+    if (key === undefined) continue;
+    if (seen.has(key)) pushError(errors, `${path}.key`, `Duplicate fact "${key}"`);
+    seen.add(key);
+    if (disclosure === 'allowed' && isNeverAllowedFactKey(key)) {
+      pushError(errors, `${path}.disclosure`, `Fact "${key}" can never be allowed`);
+    }
+  }
+}
+
+function checkHistory(
+  value: unknown,
+  kinds: readonly unknown[],
+  errors: ValidationError[],
+): void {
+  if (value === undefined) return;
+  if (!isPlainRecord(value)) {
+    pushError(errors, '$.history', 'Must be an object');
+    return;
+  }
+  checkNoUnknownKeys(value, HISTORY_KEYS, '$.history', errors);
+  const attribute = checkNonEmptyString(value, 'attribute', '$.history', errors);
+  if (attribute !== undefined && !ATTRIBUTE_NAME_RE.test(attribute)) {
+    pushError(errors, '$.history.attribute', 'Must be a plain attribute name');
+  }
+  if (value['service'] !== undefined) {
+    checkNonEmptyString(value, 'service', '$.history', errors);
+  }
+  const wanted = checkNonEmptyString(value, 'identifierKind', '$.history', errors);
+  if (wanted === undefined) return;
+  const kind = kinds.find((k) => isPlainRecord(k) && k['kind'] === wanted);
+  if (
+    !isPlainRecord(kind) ||
+    kind['sensitive'] !== false ||
+    kind['exactPattern'] === undefined
+  ) {
+    pushError(
+      errors,
+      '$.history.identifierKind',
+      'Must name a declared, non-sensitive kind with an exactPattern',
+    );
+  }
+}
+
+function checkJourneys(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    pushError(errors, '$.journeys', 'Must be an array');
+    return;
+  }
+  const journeyIds = new Set<string>();
+  for (let i = 0; i < value.length; i += 1) {
+    const path = `$.journeys[${String(i)}]`;
+    const item: unknown = value[i];
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      continue;
+    }
+    checkNoUnknownKeys(item, JOURNEY_KEYS, path, errors);
+    const id = checkNonEmptyString(item, 'id', path, errors);
+    if (id !== undefined) {
+      if (journeyIds.has(id)) pushError(errors, `${path}.id`, `Duplicate journey "${id}"`);
+      journeyIds.add(id);
+    }
+    checkNonEmptyString(item, 'label', path, errors);
+    if (item['appId'] !== undefined) checkNonEmptyString(item, 'appId', path, errors);
+    const gap = item['maxGapMs'];
+    if (typeof gap !== 'number' || !Number.isSafeInteger(gap) || gap <= 0) {
+      pushError(errors, `${path}.maxGapMs`, 'Must be a positive integer');
+    }
+    const key = item['correlationAttribute'];
+    if (key !== undefined && (typeof key !== 'string' || !ATTRIBUTE_NAME_RE.test(key))) {
+      pushError(errors, `${path}.correlationAttribute`, 'Must be a plain attribute name');
+    }
+    const steps = item['steps'];
+    if (!Array.isArray(steps) || steps.length === 0) {
+      pushError(errors, `${path}.steps`, 'Must be a non-empty array');
+      continue;
+    }
+    const stepIds = new Set<string>();
+    const entries = new Set<string>();
+    for (let j = 0; j < steps.length; j += 1) {
+      const stepPath = `${path}.steps[${String(j)}]`;
+      const step: unknown = steps[j];
+      if (!isPlainRecord(step)) {
+        pushError(errors, stepPath, 'Must be an object');
+        continue;
+      }
+      checkNoUnknownKeys(step, JOURNEY_STEP_KEYS, stepPath, errors);
+      const stepId = checkNonEmptyString(step, 'id', stepPath, errors);
+      if (stepId !== undefined) {
+        if (stepIds.has(stepId)) pushError(errors, `${stepPath}.id`, `Duplicate step "${stepId}"`);
+        stepIds.add(stepId);
+      }
+      checkNonEmptyString(step, 'label', stepPath, errors);
+      const kind = step['entryKind'];
+      if (!(ENTRY_POINT_KINDS as readonly unknown[]).includes(kind)) {
+        pushError(errors, `${stepPath}.entryKind`, 'Must be a known entry point kind');
+      }
+      const entry = checkNonEmptyString(step, 'entry', stepPath, errors);
+      if (entry === undefined) continue;
+      // One request could not be told apart from another step's.
+      const signature = JSON.stringify([kind, entry]);
+      if (entries.has(signature)) {
+        pushError(errors, `${stepPath}.entry`, 'Two steps cannot share an entry point');
+      }
+      entries.add(signature);
+    }
+  }
+}
+
+/** Validate that a subject reference is opaque and carries no native id. */
+export function validateSubjectRef(value: unknown): ValidationResult<SubjectRef> {
+  const errors: ValidationError[] = [];
+  if (!isPlainRecord(value)) {
+    pushError(errors, '$', 'SubjectRef must be an object');
+    return makeResult(value, errors);
+  }
+  checkNoUnknownKeys(value, SUBJECT_REF_KEYS, '$', errors);
+  checkNonEmptyString(value, 'subjectType', '$', errors);
+  const ref = value['ref'];
+  if (typeof ref !== 'string' || !SUBJECT_REF_RE.test(ref)) {
+    pushError(errors, '$.ref', 'Must be a session HMAC');
+  }
+  return makeResult(value, errors);
+}
+
+/**
+ * A recording is read from disk, where anything may have edited it, so only the
+ * exact shape is accepted and every value must still be masked or absent.
+ */
+export function validateRuntimeRecording(value: unknown): ValidationResult<RuntimeRecording> {
+  const errors: ValidationError[] = [];
+  const record = (
+    item: unknown,
+    path: string,
+    keys: readonly string[],
+  ): Record<string, unknown> | undefined => {
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'must be an object');
+      return undefined;
+    }
+    for (const key of Object.keys(item)) {
+      if (!keys.includes(key)) pushError(errors, path, 'has an unknown key');
+    }
+    return item;
+  };
+  const check = (ok: boolean, path: string) => {
+    if (!ok) pushError(errors, path, 'is not valid');
+  };
+  const text = (v: unknown, pattern: RegExp) => typeof v === 'string' && pattern.test(v);
+  const list = (v: unknown, path: string): readonly unknown[] => {
+    check(Array.isArray(v), path);
+    return Array.isArray(v) ? v : [];
+  };
+  const count = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1;
+  /** Printable. Function names and watch paths also hold no `@`, as an address would. */
+  const PLAIN = /^[^\u0000-\u001f]{1,400}$/;
+  const NAME = /^[^\u0000-\u001f@]{1,400}$/;
+
+  const top = record(value, '$', [
+    'format', 'version', 'source', 'appId', 'commitSha', 'mapContentHash',
+    'enteredNodeIds', 'frames', 'warnings',
+  ]);
+  if (top === undefined) return makeResult<RuntimeRecording>(value, errors);
+  check(top['format'] === RUNTIME_RECORDING_FORMAT, '$.format');
+  check(top['version'] === 1, '$.version');
+  check(top['source'] === 'sandbox_mock', '$.source');
+  check(text(top['appId'], PLAIN), '$.appId');
+  check(text(top['commitSha'], /^[0-9a-f]{40}$/), '$.commitSha');
+  check(text(top['mapContentHash'], /^sha256:[0-9a-f]{64}$/), '$.mapContentHash');
+  list(top['enteredNodeIds'], '$.enteredNodeIds').forEach((id, i) =>
+    check(text(id, PLAIN), `$.enteredNodeIds[${String(i)}]`),
+  );
+  list(top['warnings'], '$.warnings').forEach((w, i) =>
+    check(text(w, PLAIN), `$.warnings[${String(i)}]`),
+  );
+  list(top['frames'], '$.frames').forEach((item, i) => {
+    const path = `$.frames[${String(i)}]`;
+    const frame = record(item, path, ['seq', 'file', 'line', 'column', 'functionName', 'watches']);
+    if (frame === undefined) return;
+    check(frame['seq'] === i + 1, `${path}.seq`);
+    check(text(frame['file'], PLAIN), `${path}.file`);
+    check(count(frame['line']), `${path}.line`);
+    check(count(frame['column']), `${path}.column`);
+    check(text(frame['functionName'], NAME), `${path}.functionName`);
+    list(frame['watches'], `${path}.watches`).forEach((entry, j) => {
+      const at = `${path}.watches[${String(j)}]`;
+      const watch = record(entry, at, ['path', 'status', 'type', 'value', 'sameValueGroup']);
+      if (watch === undefined) return;
+      check(text(watch['path'], NAME), `${at}.path`);
+      check(WATCH_STATUSES.includes(watch['status'] as never), `${at}.status`);
+      if (watch['type'] !== undefined) {
+        check(WATCH_VALUE_TYPES.includes(watch['type'] as never), `${at}.type`);
+      }
+      if (watch['sameValueGroup'] !== undefined) {
+        check(count(watch['sameValueGroup']), `${at}.sameValueGroup`);
+      }
+      if (watch['value'] === undefined) return;
+      const shown = record(watch['value'], `${at}.value`, ['key', 'state', 'display']);
+      if (shown === undefined) return;
+      check(text(shown['key'], NAME), `${at}.value.key`);
+      check(
+        (shown['state'] === 'masked' && shown['display'] === '[masked]') ||
+          (shown['state'] === 'absent' && shown['display'] === '[absent]'),
+        `${at}.value`,
+      );
+    });
+  });
+  return makeResult<RuntimeRecording>(value, errors);
 }

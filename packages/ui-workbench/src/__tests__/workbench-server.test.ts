@@ -128,9 +128,9 @@ describe('ui-workbench server & code-only explain', () => {
       await srv.start();
       activeServers.push(srv);
 
-      const lookupRes = await fetch(
-        `${srv.url()}/api/trace/lookup?id=${encodeURIComponent(liveTraceId)}`,
-      );
+      const lookupRes = await fetch(`${srv.url()}/api/lookup`, {
+        headers: { 'x-rewind-identifier': liveTraceId },
+      });
       expect(lookupRes.status).toBe(200);
       expect(requestedPath).toBe(`/api/traces/${liveTraceId}`);
 
@@ -307,15 +307,17 @@ describe('ui-workbench server & code-only explain', () => {
     expect(caseData.case.stepModel.steps.length).toBeGreaterThan(0);
     expect(caseData.case.historyLedger.entries.length).toBeGreaterThan(0);
 
-    const lookupRes = await fetch(
-      `${base}/api/trace/lookup?id=${encodeURIComponent(caseData.case.traceId.slice(0, 8))}`,
-    );
+    const lookupRes = await fetch(`${base}/api/lookup`, {
+      headers: { 'x-rewind-identifier': encodeURIComponent(caseData.case.traceId.slice(0, 8)) },
+    });
     expect(lookupRes.status).toBe(200);
     const lookupData = (await lookupRes.json()) as { case: WorkbenchCase };
     expect(lookupData.case.id).toBe(firstId);
 
-    const missingLookup = await fetch(`${base}/api/trace/lookup?id=nonexistent999`);
-    expect(missingLookup.status).toBe(404);
+    const missingLookup = await fetch(`${base}/api/lookup`, {
+      headers: { 'x-rewind-identifier': 'nonexistent999' },
+    });
+    expect(await missingLookup.json()).not.toHaveProperty('case');
 
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutRes = await fetch(`${base}/api/workbench`, { method });

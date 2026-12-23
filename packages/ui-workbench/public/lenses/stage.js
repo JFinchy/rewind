@@ -1,3 +1,4 @@
+import { renderUnmapped } from '../lib/unmapped.js';
 import { escapeHtml, formatDurationMs, shortSha } from '../lib/dom.js';
 
 const boundContainers = new WeakSet();
@@ -855,6 +856,7 @@ export function initStageView(container, callbacks) {
  * }} uiState
  */
 export function renderStageView(container, activeCase, uiState) {
+  if (renderUnmapped(container, activeCase)) return;
   const visualStage = activeCase?.visualStage;
   if (!activeCase || !visualStage) {
     container.innerHTML = '<div class="empty-state">No synchronized Visual Stage model available for this case.</div>';

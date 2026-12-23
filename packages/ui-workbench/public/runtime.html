@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rewind: runtime recordings</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main style="max-width:60rem;margin:2rem auto;padding:0 1rem;overflow:auto">
+  <h1>Runtime recordings</h1>
+  <p>From a local mock sandbox. "Entered" means some request ran it during the capture window.
+     Anything not listed is "Can't tell". Values are masked; equal group numbers mean equal values.</p>
+  <label>Recording <select id="pick"></select></label>
+  <p id="note"></p>
+  <h2>Pauses</h2>
+  <input id="scrub" type="range" min="1" value="1" style="width:100%" aria-label="Pause">
+  <p id="where"></p>
+  <ul id="watches"></ul>
+  <h2>Entered</h2>
+  <ul id="entered"></ul>
+  <h2>Warnings</h2>
+  <ul id="warnings"></ul>
+</main>
+<script src="runtime.js" type="module"></script>
+</body>
+</html>

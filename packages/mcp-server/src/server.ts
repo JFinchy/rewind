@@ -1,12 +1,17 @@
 import http from 'node:http';
 import readline from 'node:readline';
-import { createBuiltinCases, type WorkbenchCase } from '@rewind/ui-workbench';
+import {
+  createBuiltinCases,
+  type Investigator,
+  type WorkbenchCase,
+} from '@rewind/ui-workbench';
 import {
   createAuditLogger,
   sanitizeAuditTargets,
   type AuditRecord,
 } from './audit.js';
 import { createTokenAuthenticator } from './auth.js';
+import { executeInvestigateTool, INVESTIGATE_TOOL_NAMES } from './investigate-tools.js';
 import {
   MCP_TOOL_DEFINITIONS,
   McpToolError,
@@ -25,6 +30,8 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_HTTP_BODY_BYTES = 1024 * 1024;
+const MAX_DRAINED_BODY_BYTES = 8 * MAX_HTTP_BODY_BYTES;
+const BODY_DRAIN_TIMEOUT_MS = 5_000;
 
 /** Authentication context passed to JSON-RPC or stdio handlers. */
 export interface McpAuthContext {
@@ -39,6 +46,12 @@ export interface McpServerOptions {
   readonly sandboxConfigs?: ReadonlyMap<string, SandboxCaseConfig>;
   readonly auditLogPath?: string;
   readonly allowedRepoRoots?: readonly string[];
+  /** Lets `history_digest.repoPath` name any directory. Off by default. */
+  readonly unrestrictedRepoPaths?: boolean;
+  /** Answers lookup_subject, incident_triage and verdict; absent means unsupported. */
+  readonly investigator?: Investigator;
+  /** How long an oversized request may keep sending before it is dropped. */
+  readonly bodyDrainTimeoutMs?: number;
 }
 
 /** Options for starting the loopback-only HTTP MCP transport. */
@@ -143,10 +156,22 @@ function hasNonFalseRevealedOrUnmasked(value: unknown, depth = 0): boolean {
   return false;
 }
 
-function extractAuditTargets(rawArgs: unknown): Readonly<Record<string, string>> {
+/** Argument keys that are ids, where an identifier typed by mistake must not be logged. */
+const ID_ARGUMENT_KEYS = ['caseId', 'traceId', 'entryPointId', 'appId'];
+
+function extractAuditTargets(
+  toolName: string,
+  rawArgs: unknown,
+  isSensitive: (text: string) => boolean,
+): Readonly<Record<string, string>> {
   if (!isPlainRecord(rawArgs)) {
     return {};
   }
+  const revealed = hasNonFalseRevealedOrUnmasked(rawArgs)
+    ? { revealedRequested: true }
+    : {};
+  // These take identifiers and links: nothing from their arguments is logged.
+  if (INVESTIGATE_TOOL_NAMES.has(toolName)) return sanitizeAuditTargets(revealed);
   const candidate: Record<string, unknown> = {
     ...(rawArgs['caseId'] !== undefined ? { caseId: rawArgs['caseId'] } : {}),
     ...(rawArgs['traceId'] !== undefined
@@ -177,55 +202,60 @@ function extractAuditTargets(rawArgs: unknown): Readonly<Record<string, string>>
       rawArgs['sandboxFlagOverrides'],
     ).length;
   }
-  if (hasNonFalseRevealedOrUnmasked(rawArgs)) {
-    candidate['revealedRequested'] = true;
+  for (const key of ID_ARGUMENT_KEYS) {
+    const value = candidate[key];
+    if (typeof value === 'string' && isSensitive(value)) delete candidate[key];
   }
 
-  return sanitizeAuditTargets(candidate);
+  return sanitizeAuditTargets({ ...candidate, ...revealed });
 }
 
-function readRequestBody(req: http.IncomingMessage): Promise<string> {
+/**
+ * Read a request body of at most `MAX_HTTP_BODY_BYTES`. Past that nothing is
+ * kept, but the rest is drained so the client can read the 413. A sender that
+ * goes past `MAX_DRAINED_BODY_BYTES` or takes too long loses its socket.
+ */
+function readRequestBody(req: http.IncomingMessage, drainTimeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
+    let drain: NodeJS.Timeout | undefined;
     let settled = false;
 
-    const onData = (chunk: Buffer): void => {
-      if (settled) {
-        return;
-      }
-      totalBytes += chunk.length;
-      if (totalBytes > MAX_HTTP_BODY_BYTES) {
-        settled = true;
-        req.pause();
-        req.off('data', onData);
-        reject(new Error('PAYLOAD_TOO_LARGE'));
-        return;
-      }
-      chunks.push(chunk);
+    const settle = (done: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(drain);
+      done();
+    };
+    const abandon = (): void => {
+      settle(() => reject(new Error('REQUEST_ABORTED')));
+      req.socket.destroy();
     };
 
-    req.on('data', onData);
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes <= MAX_HTTP_BODY_BYTES) {
+        chunks.push(chunk);
+        return;
+      }
+      chunks.length = 0;
+      drain ??= setTimeout(abandon, drainTimeoutMs);
+      if (totalBytes > MAX_DRAINED_BODY_BYTES) abandon();
+    });
 
     req.on('end', () => {
-      if (!settled) {
-        settled = true;
-        resolve(Buffer.concat(chunks).toString('utf8'));
-      }
+      settle(() => {
+        if (totalBytes > MAX_HTTP_BODY_BYTES) reject(new Error('PAYLOAD_TOO_LARGE'));
+        else resolve(Buffer.concat(chunks).toString('utf8'));
+      });
     });
 
-    req.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
+    req.on('error', (err) => settle(() => reject(err)));
 
     req.on('close', () => {
-      if (!settled && !req.complete) {
-        settled = true;
-        reject(new Error('REQUEST_ABORTED'));
-      }
+      if (!req.complete) settle(() => reject(new Error('REQUEST_ABORTED')));
     });
   });
 }
@@ -276,7 +306,25 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     initialized = true;
   }
 
+  const repoScope = {
+    ...(options.allowedRepoRoots !== undefined
+      ? { allowedRepoRoots: options.allowedRepoRoots }
+      : {}),
+    ...(options.unrestrictedRepoPaths === true ? { unrestrictedRepoPaths: true } : {}),
+  };
+
   async function ensureCasesInitialized(): Promise<McpToolContext> {
+    // The investigator holds the cases `verdict` can see, `--repo` and imports
+    // included, so the other tools read the same ones.
+    if (options.cases === undefined && options.investigator !== undefined) {
+      const listed = await options.investigator.listCases();
+      return {
+        cases: new Map(listed.cases.map((c) => [c.id, c])),
+        ...(sandboxConfigsMap !== undefined ? { sandboxConfigs: sandboxConfigsMap } : {}),
+        ...(listed.omitted > 0 ? { omittedCases: listed.omitted } : {}),
+        ...repoScope,
+      };
+    }
     if (!initialized) {
       if (initPromise === undefined) {
         initPromise = createBuiltinCases()
@@ -302,9 +350,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       ...(sandboxConfigsMap !== undefined
         ? { sandboxConfigs: sandboxConfigsMap }
         : {}),
-      ...(options.allowedRepoRoots !== undefined
-        ? { allowedRepoRoots: options.allowedRepoRoots }
-        : {}),
+      ...repoScope,
     };
   }
 
@@ -413,7 +459,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           ? paramsObj['name']
           : 'unknown';
       const rawArgs = paramsObj['arguments'];
-      const targetIdsOnly = extractAuditTargets(rawArgs);
+      let targetIdsOnly = extractAuditTargets(
+        toolName,
+        rawArgs,
+        (text) => text.includes('@') || options.investigator?.isSensitive(text) === true,
+      );
 
       const authResult = authenticate(authContext);
       if (!authResult.ok) {
@@ -437,7 +487,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       }
 
       try {
-        const ctx = await ensureCasesInitialized();
+        // The investigate tools ask the investigator themselves.
+        const ctx = INVESTIGATE_TOOL_NAMES.has(toolName)
+          ? { cases: casesMap }
+          : await ensureCasesInitialized();
         let toolOutput: unknown;
 
         if (toolName === 'lookup') {
@@ -446,6 +499,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           toolOutput = executeStepThrough(ctx, rawArgs);
         } else if (toolName === 'history_digest') {
           toolOutput = await executeHistoryDigest(ctx, rawArgs);
+        } else if (INVESTIGATE_TOOL_NAMES.has(toolName)) {
+          const outcome = await executeInvestigateTool(options.investigator, toolName, rawArgs);
+          toolOutput = outcome.output;
+          targetIdsOnly = sanitizeAuditTargets({ ...targetIdsOnly, ...outcome.auditTargets });
         } else {
           throw new McpToolError(
             -32601,
@@ -604,21 +661,15 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
           let rawBody: string;
           try {
-            rawBody = await readRequestBody(req);
+            rawBody = await readRequestBody(req, options.bodyDrainTimeoutMs ?? BODY_DRAIN_TIMEOUT_MS);
           } catch (err: unknown) {
             if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
-              sendHttpJson(
-                res,
-                413,
-                { error: 'Request payload too large' },
-                { Connection: 'close' },
-                () => {
-                  req.socket.destroy();
-                },
-              );
+              sendHttpJson(res, 413, { error: 'Request payload too large' }, { Connection: 'close' });
               return;
             }
-            sendHttpJson(res, 400, { error: 'Failed to read request body' });
+            if (!req.socket.destroyed) {
+              sendHttpJson(res, 400, { error: 'Failed to read request body' });
+            }
             return;
           }
           let parsedJson: unknown;

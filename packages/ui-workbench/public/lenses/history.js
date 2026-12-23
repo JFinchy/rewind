@@ -1,3 +1,4 @@
+import { renderUnmapped } from '../lib/unmapped.js';
 import { escapeHtml, shortSha } from '../lib/dom.js';
 
 const boundContainers = new WeakSet();
@@ -154,6 +155,7 @@ export function initHistoryView(container, callbacks) {
  * }} state
  */
 export function renderHistoryView(container, state) {
+  if (renderUnmapped(container, state.activeCase)) return;
   const { activeCase } = state;
   const ledger = activeCase?.historyLedger;
   if (!activeCase || !ledger) {

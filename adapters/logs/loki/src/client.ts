@@ -26,6 +26,8 @@ export interface LokiQueryOptions {
   readonly endUnixNano?: string;
   readonly limit?: number;
   readonly direction?: 'forward' | 'backward';
+  /** Called when the answer reaches `limit`, so more lines may exist. */
+  readonly onIncomplete?: () => void;
 }
 
 /** Local Grafana Loki structured-log query client. */
@@ -374,6 +376,17 @@ function extractSpanId(
     : undefined;
 }
 
+/**
+ * OTLP ingestion turns `db.operation` into `db_operation`. These namespaces get
+ * their first dot back, so the rules and replay checks see them.
+ */
+const OTLP_NAMESPACE_RE =
+  /^(action|code|db|egress|email|error|exception|faas|flag|graphql|http|log|messaging|rpc)[._](.+)$/;
+const OTLP_ALIASES: Readonly<Record<string, string>> = {
+  db_operation_name: 'db.operation.name',
+  http_request_method: 'http.request.method',
+};
+
 function copyMappedAttributes(
   source: Readonly<Record<string, unknown>>,
   target: Record<string, unknown>,
@@ -398,19 +411,16 @@ function copyMappedAttributes(
       }
       continue;
     }
-    if (key === 'log_prefix') {
-      if (target['log.prefix'] === undefined) {
-        target['log.prefix'] = value;
-      }
+    const namespaced = OTLP_NAMESPACE_RE.exec(key);
+    if (namespaced === null) {
+      target[key] = value;
       continue;
     }
-    if (key === 'error_type') {
-      if (target['error.type'] === undefined) {
-        target['error.type'] = value;
-      }
-      continue;
-    }
-    target[key] = value;
+    const dotted = OTLP_ALIASES[key] ?? `${namespaced[1]!}.${namespaced[2]!}`;
+    // Sources that disagree leave the value unknown; neither one wins.
+    const earlier = target[dotted];
+    target[dotted] =
+      earlier === undefined || String(earlier) === String(value) ? value : '[masked]';
   }
 }
 
@@ -432,6 +442,16 @@ function makeDeterministicLogId(
   const digest =
     fp !== undefined ? fp.replace(/^hmac-sha256:/, '').slice(0, 16) : '0';
   return `loki-${tsNs}-${digest}`;
+}
+
+/** True for a `[timestamp, line]` pair the parser can read. */
+function isLogEntry(entry: unknown): boolean {
+  return (
+    Array.isArray(entry) &&
+    typeof entry[0] === 'string' &&
+    entry[0].trim().length > 0 &&
+    typeof entry[1] === 'string'
+  );
 }
 
 /**
@@ -665,7 +685,28 @@ export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
     }
 
     const rawJson = await readBoundedJson(response);
-    return parseLokiQueryRange(rawJson, masker);
+    const logs = parseLokiQueryRange(rawJson, masker);
+    // An answer with no result list is a failure, not "there are no logs".
+    const data = isPlainRecord(rawJson) ? rawJson['data'] : undefined;
+    const streams = isPlainRecord(data) ? data['result'] : undefined;
+    if (!Array.isArray(streams)) {
+      throw new Error('Loki query_range answer has no result list');
+    }
+    let lines = 0;
+    let malformed = false;
+    for (const stream of streams) {
+      const values: unknown = isPlainRecord(stream) ? stream['values'] : undefined;
+      if (!Array.isArray(values)) {
+        malformed = true;
+        continue;
+      }
+      lines += values.length;
+      malformed ||= !values.every(isLogEntry);
+    }
+    if (malformed || (opts?.limit !== undefined && lines >= opts.limit)) {
+      opts?.onIncomplete?.();
+    }
+    return logs;
   }
 
   async function queryLogsByTraceId(
@@ -678,11 +719,26 @@ export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
       );
     }
     const safeHexTraceId = traceId.toLowerCase();
-    const logql = `{service_name=~".+"} |~ "(?i)${safeHexTraceId}"`;
-    const logs = await queryRange(logql, opts);
-    return logs.filter(
-      (log) => log.traceId === undefined || log.traceId === safeHexTraceId,
-    );
+    // The id is either in the line, or, after OTLP ingestion, only in
+    // structured metadata. A line filter does not see the latter.
+    const selector = '{service_name=~".+"}';
+    const byId = new Map<string, TelemetryLog>();
+    for (const logql of [
+      `${selector} |~ "(?i)${safeHexTraceId}"`,
+      // A label filter names one label, so each spelling is its own query.
+      ...['trace_id', 'traceID', 'traceid'].map(
+        (label) => `${selector} | ${label}=~"(?i)${safeHexTraceId}"`,
+      ),
+    ]) {
+      for (const log of await queryRange(logql, opts)) byId.set(log.logId, log);
+    }
+    return [...byId.values()]
+      .filter((log) => log.traceId === undefined || log.traceId === safeHexTraceId)
+      .sort(
+        (a, b) =>
+          compareNano(a.timestampUnixNano, b.timestampUnixNano) ||
+          compareUtf16(a.logId, b.logId),
+      );
   }
 
   return Object.freeze({
