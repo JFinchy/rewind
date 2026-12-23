@@ -105,6 +105,36 @@ export function createCardBuilder(
   };
 }
 
+const EMAIL_LIKE_RE = /[^\s/]+(?:@|%40)[^\s/]+\.[^\s/]+/i;
+const LONG_NUMBER_RE = /^\d{8,}$/;
+
+/**
+ * Build a scrubber for span names, which are free text and end up in hop titles
+ * and evidence summaries. It replaces path or word tokens that look personal
+ * (an email, a long number, a sensitive identifier) and keeps the rest, so
+ * matching against code names still works. It cannot recognize a person's name.
+ */
+export function createSpanNameScrubber(
+  pack: DomainPack | undefined,
+): (trace: NormalizedTrace) => NormalizedTrace {
+  const sensitive = (pack?.manifest.identifierKinds ?? [])
+    .filter((k) => k.sensitive)
+    .map(createPatternDetector);
+  const looksPersonal = (token: string): boolean =>
+    EMAIL_LIKE_RE.test(token) ||
+    LONG_NUMBER_RE.test(token) ||
+    sensitive.some((d) => d.detect(token) !== null);
+  const scrub = (name: string): string =>
+    name
+      .split(/([\s/?&=:,;()"']+)/)
+      .map((token) => (looksPersonal(token) ? '[masked]' : token))
+      .join('');
+  return (trace) => ({
+    ...trace,
+    spans: trace.spans.map((span) => ({ ...span, name: scrub(span.name) })),
+  });
+}
+
 /** The method of the trace's single root request, when it is readable. */
 export function rootRequestMethod(trace: NormalizedTrace): string | undefined {
   const ids = new Set(trace.spans.map((s) => s.spanId));

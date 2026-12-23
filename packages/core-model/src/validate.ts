@@ -1592,10 +1592,16 @@ function checkCardFacts(value: unknown, errors: ValidationError[]): void {
     if (key === undefined) continue;
     if (seen.has(key)) pushError(errors, `${path}.key`, `Duplicate fact "${key}"`);
     seen.add(key);
-    const last = key.toLowerCase().split('.').pop() ?? '';
+    // Any word of the key counts: `home_phone` and `homeAddress` are refused too.
+    const words = key
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .toLowerCase()
+      .split(/[._-]+/);
     if (
       disclosure === 'allowed' &&
-      (NEVER_ALLOWED_FACT_KEYS as readonly string[]).includes(last)
+      (NEVER_ALLOWED_FACT_KEYS as readonly string[]).some(
+        (never) => words.includes(never) || key.toLowerCase() === never,
+      )
     ) {
       pushError(errors, `${path}.disclosure`, `Fact "${key}" can never be allowed`);
     }

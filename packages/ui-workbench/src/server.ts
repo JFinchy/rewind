@@ -53,6 +53,7 @@ import { buildPrReviewModel } from './pr-review.js';
 import {
   compareCases,
   createCardBuilder,
+  createSpanNameScrubber,
   createSubjectDirectory,
   rootRequestMethod,
   type RememberedSubject,
@@ -513,6 +514,7 @@ export function createWorkbenchServer(
   const subjects = createSubjectDirectory();
   const identifierLookup = createIdentifierLookup(options?.domainPack, subjects.remember);
   const buildCard = createCardBuilder(options?.domainPack);
+  const scrubSpanNames = createSpanNameScrubber(options?.domainPack);
   // One masker for imports, so history can match on its fingerprints.
   const importMasker = createSessionMasker();
   const imported = new Map<string, NormalizedTrace>();
@@ -621,12 +623,13 @@ export function createWorkbenchServer(
   }
 
   async function buildTraceCase(
-    trace: NormalizedTrace,
+    masked: NormalizedTrace,
     query: string,
     masker: ReturnType<typeof createSessionMasker>,
     source: 'live_otel' | 'imported_capture' = 'live_otel',
   ): Promise<LiveLookup> {
     try {
+      const trace = scrubSpanNames(masked);
       let lokiLogs: readonly TelemetryLog[] = [];
       let logsUnavailable = false;
       if (options?.lokiUrl !== undefined && source === 'live_otel') {
@@ -1347,6 +1350,7 @@ export function createWorkbenchServer(
       const reader = createOtlpFileAdapter({ masker: importMasker });
       for (const file of options?.otlpFiles ?? []) {
         for (const trace of (await reader.loadFile(file)).traces) {
+          if (trace.spans.length === 0) continue;
           if (imported.has(trace.traceId)) {
             throw new Error('Refused import: one trace appears in two capture files');
           }

@@ -140,6 +140,9 @@ describe('request history from a backend', () => {
 
     const opened = await get(`/api/traces/${READ_ID}/case`);
     expect(opened.body.case.mapCommitVerified).toBe(false);
+    // The span name carried an email; the loaded case must not.
+    expect(opened.text).not.toContain('ada.reader');
+    expect(opened.body.case.hops[0].title).toBe('GET /people/[masked]');
     expect((await get(`/api/traces/${READ_ID}/replay`)).status).toBe(200);
     const refused = await get(`/api/traces/${WRITE_ID}/replay`);
     expect(refused.status).toBe(403);
