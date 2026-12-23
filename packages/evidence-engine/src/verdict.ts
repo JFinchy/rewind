@@ -8,6 +8,7 @@ import {
   assertStepThroughPayloadSafe,
   type Certainty,
   type CodeMap,
+  type MaskedField,
   type NormalizedTrace,
   type TelemetryLog,
   type TelemetrySpan,
@@ -37,6 +38,32 @@ export interface VerdictInput {
 const DEPENDENCY_RULE_RE = /^ev-(R3_HTTP_EGRESS_SPAN|R4_DB_QUERY_SPAN|R5_IPC_INVOKE_SPAN)-/;
 const RECORDED_ONLY = 'Only recorded telemetry was considered; other causes may be unrecorded.';
 
+/** The service a record names; a hidden name is its own value, never a match. */
+function serviceOf(attributes: readonly MaskedField[]): string | undefined {
+  const recorded = attributes.find((a) => a.key === 'service.name' && a.state !== 'absent');
+  if (recorded === undefined) return undefined;
+  return recorded.state === 'allowed' ? recorded.display : (recorded.fingerprint ?? 'hidden');
+}
+
+/**
+ * Log lines of this request: from one of its own spans, or, with no span id,
+ * only when every span in the trace is its own. A line naming another service
+ * is never counted.
+ */
+function ownLogs(
+  logs: readonly TelemetryLog[],
+  own: ReadonlySet<string>,
+  spanCount: number,
+  entrySpans: readonly TelemetrySpan[],
+): readonly TelemetryLog[] {
+  const services = new Set(entrySpans.map((s) => serviceOf(s.attributes)));
+  return logs.filter((log) => {
+    const name = serviceOf(log.attributes);
+    if (name !== undefined && !services.has(name)) return false;
+    return log.spanId === undefined ? own.size === spanCount : own.has(log.spanId);
+  });
+}
+
 /**
  * The entry spans and what descends from them without leaving their service. A
  * span that records another service, or a hidden one, is not counted.
@@ -45,11 +72,7 @@ function ownSpans(
   spanById: ReadonlyMap<string, TelemetrySpan>,
   entrySpans: readonly TelemetrySpan[],
 ): ReadonlySet<string> {
-  const service = (span: TelemetrySpan): string | undefined => {
-    const recorded = span.attributes.find((a) => a.key === 'service.name' && a.state !== 'absent');
-    if (recorded === undefined) return undefined;
-    return recorded.state === 'allowed' ? recorded.display : (recorded.fingerprint ?? 'hidden');
-  };
+  const service = (span: TelemetrySpan) => serviceOf(span.attributes);
   const entryIds = new Set(entrySpans.map((s) => s.spanId));
   const services = new Set(entrySpans.map(service));
   const own = new Set<string>();
@@ -117,10 +140,19 @@ export function verdict(input: VerdictInput): Verdict {
     );
   }
 
-  const logs = input.logs ?? [];
+  const spanById = new Map(
+    trace.spans.filter((s) => s.traceId === trace.traceId).map((s) => [s.spanId, s]),
+  );
+  const own = ownSpans(spanById, entrySpans);
+  const allLogs = mergeAndDeduplicateLogs(trace.logs, input.logs ?? []).filter(
+    (l) => l.traceId === trace.traceId,
+  );
+  const ownLogList = ownLogs(allLogs, own, spanById.size, entrySpans);
+  // The rules see only this request's records: they stop at the first match, so
+  // another service's record would otherwise be taken for, or hide, its own.
   const model = stepThrough({
-    trace,
-    logs,
+    trace: { ...trace, spans: [...spanById.values()].filter((s) => own.has(s.spanId)), logs: ownLogList },
+    logs: [],
     map,
     manifest: map.manifest,
     entryPointId: entry.id,
@@ -133,11 +165,7 @@ export function verdict(input: VerdictInput): Verdict {
       .filter((s) => s.traceId === trace.traceId && s.statusCode === 'error')
       .map((s) => s.spanId),
   );
-  const spanById = new Map(
-    trace.spans.filter((s) => s.traceId === trace.traceId).map((s) => [s.spanId, s]),
-  );
-  const own = ownSpans(spanById, entrySpans);
-  const logsById = new Map(mergeAndDeduplicateLogs(trace.logs, logs).map((l) => [l.logId, l]));
+  const logIds = new Set(ownLogList.map((l) => l.logId));
   const citedLogs = new Set<string>();
   const citations: VerdictCitation[] = [];
   const cite = (category: VerdictCategory, ruleId: string, nodeId: string, ref?: string) => {
@@ -152,15 +180,13 @@ export function verdict(input: VerdictInput): Verdict {
       if (
         dependency !== undefined &&
         errorSpans.has(item.sourceRef) &&
-        !entryIds.has(item.sourceRef) &&
-        own.has(item.sourceRef)
+        !entryIds.has(item.sourceRef)
       ) {
         cite('dependency_error', dependency, step.nodeId, item.sourceRef);
       }
-      // A span outside this request's own, such as another service's, is not its error.
-      if (item.source === 'error_event' && spanById.has(item.sourceRef) && own.has(item.sourceRef)) {
+      if (item.source === 'error_event' && own.has(item.sourceRef)) {
         cite('thrown_error', 'R7_THROW_ERROR_EVENT', step.nodeId, item.sourceRef);
-      } else if (item.source === 'error_event' && logsById.has(item.sourceRef)) {
+      } else if (item.source === 'error_event' && logIds.has(item.sourceRef)) {
         citedLogs.add(item.sourceRef);
         cite('thrown_error', 'R7_THROW_ERROR_EVENT', step.nodeId);
       }
@@ -212,11 +238,9 @@ export function verdict(input: VerdictInput): Verdict {
     warnings.push('One record matches several code locations; all are cited.');
   }
   if (citations.some((c) => c.category === 'thrown_error' && c.spanId === undefined)) {
-    warnings.push('A throw was matched by a log line, which is not tied to a span of this request.');
+    warnings.push('A throw was matched only by a log line, not by a span.');
   }
-  const otherLogs = [...logsById.values()].filter(
-    (l) => l.traceId === trace.traceId && l.severity === 'error' && !citedLogs.has(l.logId),
-  ).length;
+  const otherLogs = allLogs.filter((l) => l.severity === 'error' && !citedLogs.has(l.logId)).length;
   if (otherLogs > 0) {
     warnings.push(`${String(otherLogs)} error log line(s) are explained by no evidenced step.`);
   }
