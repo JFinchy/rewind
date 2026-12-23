@@ -269,7 +269,7 @@ describe('a request served behind an outgoing call is not this request’s', () 
 
   it('sets the served request’s log lines aside and calls the logs incomplete', () => {
     const t = traceOf(without, call('client'), served('server', []));
-    const line = { logId: 'l', traceId: TRACE, spanId: TOP, timeUnixNano: '1500', body: field('body', 'x'), attributes: [] };
+    const line = { logId: 'l', traceId: TRACE, spanId: TOP, timestampUnixNano: '1500', severity: 'info' as const, body: field('body', 'x'), attributes: [] };
     const records = requestRecords(t, [line], [t.spans[0]!]);
     expect(records).toMatchObject({ logs: [], unattributed: 1 });
     expect([...records.spanIds]).toEqual([OURS, MID]);

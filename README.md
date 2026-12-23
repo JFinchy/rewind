@@ -224,7 +224,7 @@ export const domainPack = {
     identifierKinds: [
       { kind: 'customer_id', label: 'Customer id', sensitive: false, exactPattern: '^CUS-\\d{4}$' },
     ],
-    cardFacts: [{ key: 'plan', label: 'Plan', disclosure: 'allowed' }],
+    cardFacts: [{ key: 'plan', label: 'Plan', disclosure: 'allowed', values: ['free', 'paid'] }],
     history: { attribute: 'myshop.customer_id', identifierKind: 'customer_id', service: 'my-shop-web' },
   },
   subjectAdapter: {
@@ -241,8 +241,8 @@ export const domainPack = {
 
 - Patterns are anchored regular expressions. `exactPattern` resolves at once; `likelyPattern` asks the user first.
 - Mark personal identifiers `sensitive: true`. Declare every personal fact `masked`. As a backstop, a key matching a built-in list of personal names (email, name, phone, address, contact, handle, login and so on) cannot be `allowed`.
-- Cleartext is denied by default even for an `allowed` fact. Words are shown only under a key ending in `active`, `category`, `count`, `enabled`, `level`, `plan`, `points`, `since`, `status`, `tier`, `total` or `type`, and only if they pass the structural scrubber. Under any other key only booleans, ISO dates and numbers that pass the scrubber (up to three digits) are shown. A pack that puts a name under `owner_status` would still show it.
-- `appServices` lists the service names that are one app: `[{ appId: 'my-shop', services: ['my-shop-web', 'my-shop-api'] }]`. When the entry span's service is in the list, spans and log lines of the others count like its own. Names must match exactly what telemetry records; a hidden or masked name never matches.
+- Cleartext is denied by default even for an `allowed` fact. A word is shown only if the fact lists it in `values`, its key ends in `category`, `level`, `plan`, `status`, `tier` or `type`, and it passes the structural scrubber. A date is shown only under `member_since`, `customer_since`, or `created`, `updated`, `expires` or `renews` with `_at` or `_on`. A number is shown only under a key ending in `count`, `points` or `total`. Booleans are shown. A pack that lists personal words in `values` would show them.
+- `appServices` lists the service names that are one app: `[{ appId: 'my-shop', services: ['my-shop-web', 'my-shop-api'] }]`. When the entry span's service is in the list, spans and log lines of the others count like its own, except a request one of them serves: a `server` or `consumer` span reached through a `client` or `producer` span, and everything below it, is a separate request. Names must match exactly what telemetry records; a hidden or masked name never matches.
 - `history.identifierKind` must be a non-sensitive kind, because its value goes into backend search URLs. All-digit ids are never searched.
 - A journey with an `appId` only counts requests from the app loaded with that `--app`.
 
@@ -252,7 +252,7 @@ Your service's traces need:
 
 - `commit.sha` (or `vcs.commit.sha`) equal to the commit loaded with `--repo`/`--ref`. Without it there are no steps.
 - One `service.name` used consistently by spans and logs, or the pack's `appServices` when the app uses several.
-- For HTTP routes, a span of kind `server`. Below another service's spans (a gateway, an instrumented browser) it must also record `commit.sha` itself (a resource attribute does) or belong to a declared app service. Where no span kind is recorded, the route span must be the trace root.
+- For HTTP routes, a span of kind `server`. Below another service's spans (a gateway, an instrumented browser) it must also record the trace's own `commit.sha` as a full 40 or 64 character hash (a resource attribute does) or belong to a declared app service. Where no span kind is recorded, the route span must be the trace root.
 - The pack's `history.attribute` on spans, for request history.
 
 ```bash
@@ -268,7 +268,7 @@ Local stacks are in [`ops/`](./ops/); see [`docs/otel-prep/`](./docs/otel-prep/R
 
 ### Connecting incidents and releases
 
-Declare `incidentServices` in your pack (incident service id, telemetry service, repository, environment). Up to 300 releases of an environment are read (at most 303 requests per incident opened; without `REWIND_DEPLOYS_TOKEN` the vendor's anonymous rate limit is far lower). Export the credentials in your shell; do not put them on the command line or in a file in this repository.
+Declare `incidentServices` in your pack (incident service id, telemetry service, repository, environment). Up to 300 releases of an environment are read (at most 305 requests per incident opened; without `REWIND_DEPLOYS_TOKEN` the vendor's anonymous rate limit is far lower). Export the credentials in your shell; do not put them on the command line or in a file in this repository.
 
 - `REWIND_INCIDENT_TOKEN`: required with `--incident-host`.
 - `REWIND_DEPLOYS_TOKEN`: turns on the release source.
@@ -317,7 +317,7 @@ Other options:
 
 - `--host <loopback>` for HTTP mode.
 - `--audit-log <path>`: append sanitized `AuditRecord` JSONL lines to a file.
-- `--allowed-repo-root <dir>` (repeatable) or `REWIND_MCP_ALLOWED_REPO_ROOTS` (delimited by `path.delimiter`): the directories `history_digest` `repoPath` may read, along with `--repo`. **With none of these, every `repoPath` is refused.**
+- `--allowed-repo-root <dir>` (repeatable) or `REWIND_MCP_ALLOWED_REPO_ROOTS` (delimited by `path.delimiter`): the directories `history_digest` `repoPath` may read, along with `--repo`. The path and the top level of the git repository holding it must both be inside one, so allowing a subfolder of a repository is not enough. **With none of these, every `repoPath` is refused.**
 - `--unrestricted-repo-paths`: lets a client holding the token have `history_digest` read any local git repository the server's user can read. It cannot be combined with `--allowed-repo-root`.
 
 ### Runtime capture
@@ -349,7 +349,7 @@ Other flags: `--ref`, `--app-root` (where the process loads the repository from)
 2. **Twin Tests:** Every `Evidenced` rule in `packages/evidence-engine` ships with both a *Removal twin* and a *Corruption twin* that downgrade to `"Can't tell"` when the deciding datum is missing or corrupted.
 3. **Zero-PII Storage:** Deny-by-default masking (`{ key, state, display }`) with closure-scoped in-memory session HMAC fingerprints; `revealed: true` / `unmasked: true` requests are refused across Step-Through, Workbench, Gateway Replay, and MCP. Pattern scrubbing has a known gap: see [Limits](#limits).
 4. **Read-Only Target Repos:** Target repositories are inspected strictly via read-only `git archive`, `git rev-parse`, `git ls-tree`, `git log`, `git diff` and `git diff-tree`—never modified.
-5. **Read-Only Replay:** No page or MCP tool sends a live replay. **Replay** plays back a captured trace. The live runner (`runReadOnlyReplay`) is a library only, and rejects mutations (`POST`/`PUT`/`PATCH`/`DELETE`, HTTP method-override headers, redirects, GraphQL `mutation`/`subscription`, and `readOnly: false`). Feature Flag Fork Bars are an in-process simulation labelled `sandbox_mock`; they contact no stack. In the workbench only one built-in sample (`repo-b-memory-route`) has fork data. MCP `step_through` can fork flags only on the built-in samples.
+5. **Read-Only Replay:** No page or MCP tool sends a live replay. **Replay** plays back a captured trace. The live runner (`runReadOnlyReplay`) is a library only, and rejects mutations (`POST`/`PUT`/`PATCH`/`DELETE`, HTTP method-override headers, redirects, GraphQL `mutation`/`subscription`, and `readOnly: false`). Feature Flag Fork Bars are an in-process simulation labelled `sandbox_mock`; they contact no stack. In the workbench only one built-in sample (`repo-b-memory-route`) has fork data. The workbench and MCP `step_through` refuse flag overrides on anything but a built-in sample, so a fork is never shown for an imported capture, a live trace or a case built from your repository.
 6. **Code-Only AI:** AST explanations read only static `CodeMap` and `HistoryLedger` data (`traceBytesRead: 0`) cached by `(astHash + commitSha)`.
 7. **Adapter Isolation:** `packages/core-*` and `packages/evidence-engine` contain zero vendor or framework tokens (enforced by `npm run lint`).
 
@@ -406,8 +406,8 @@ Other flags: `--ref`, `--app-root` (where the process loads the repository from)
 
 - **Strict single service.** Only the request's own spans and logs under one entry service are evidence, or under the services a pack declares as one app. An undeclared downstream service, or logs named differently from spans, are set aside. Two services serving the matched route in one trace prove neither, declared or not. Two requests matching one entry point in a trace prove neither.
 - **`commit.sha` is required.** A trace without a matching one has no steps.
-- **HTTP entry spans** must be `server` spans, or the trace root where no kind is recorded. Behind a gateway or browser they also need `commit.sha` or a declared service, as above.
-- **More than 300 releases** in an environment, or any release page or status that could not be read: the deploy window rule gives no `Evidenced` answer.
+- **HTTP entry spans** must be `server` spans, or the trace root where no kind is recorded. Behind a gateway or browser they also need the full `commit.sha` or a declared service, as above.
+- **More than 300 releases** in an environment, any release page or status that could not be read, or a release list that changed while it was paged: the deploy window rule gives no `Evidenced` answer.
 - **`skipped` never appears** with the shipped history adapters, because none can prove its history is complete.
 - **Runtime capture** covers only type-stripped TypeScript (`.ts`, `.mts`, `.cts`). Built, bundled or source-mapped code, worker threads and child processes are not covered.
 - A failed request whose cause was not instrumented, a throw answered with a 4xx, and the built-in sample cases in the workbench get `cant_tell`.
