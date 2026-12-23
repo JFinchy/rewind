@@ -681,7 +681,8 @@ async function handleTraceLookup(query, kind) {
     state.lookupQuery = sensitive ? '' : query;
     const foundCase = data.case;
     if (!foundCase) {
-      state.lookupResult = { ...data, query };
+      // The value is kept only while a kind still has to be chosen.
+      state.lookupResult = data.resolution ? data : { ...data, query };
       renderActiveLens();
       return;
     }
@@ -698,8 +699,10 @@ async function handleTraceLookup(query, kind) {
     showToast(`Loaded ${foundCase.title || foundCase.id}${matchInfo}.`, 'ok');
     renderActiveLens();
   } catch (err) {
+    if (seq !== lookupSeq) return;
     const msg = err instanceof Error ? err.message : 'Lookup failed';
     showToast(`Lookup failed: ${msg}`, 'err');
+    renderActiveLens();
   }
 }
 

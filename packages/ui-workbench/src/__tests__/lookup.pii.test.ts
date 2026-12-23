@@ -119,6 +119,8 @@ describe('identifier lookup privacy and ambiguity', () => {
       await boot({ jaegerUrl: `http://127.0.0.1:${port}` });
       await get('/api/lookup', EMAIL);
       expect(hits).toBe(0);
+      await get('/api/lookup', '4111111111111111');
+      expect(hits).toBe(0);
       await get('/api/lookup', 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
       expect(hits).toBe(1);
     } finally {
@@ -132,6 +134,13 @@ describe('identifier lookup privacy and ambiguity', () => {
     const traceId: string = workbench.cases[0].traceId;
     const res = JSON.parse((await get('/api/lookup', traceId)).body);
     expect(res.case.traceId).toBe(traceId);
+  });
+
+  it('does not load a case from a short fragment', async () => {
+    await boot();
+    for (const fragment of ['4', '4bf92f3']) {
+      expect(JSON.parse((await get('/api/lookup', fragment)).body).case).toBeUndefined();
+    }
   });
 
   it('refuses a pack with an invalid manifest', () => {

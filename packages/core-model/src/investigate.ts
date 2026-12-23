@@ -104,6 +104,11 @@ export interface DomainPack {
 /** Longest input any detector is asked to inspect; longer text is not an identifier. */
 export const MAX_IDENTIFIER_LENGTH = 256;
 
+/** Force a whole-input match, so a top-level `|` cannot escape the anchors. */
+function compileWhole(source: string): RegExp {
+  return new RegExp(`^(?:${source})$`);
+}
+
 /** Build the detector for one declarative kind definition. */
 export function createPatternDetector(
   definition: IdentifierKindDefinition,
@@ -111,11 +116,11 @@ export function createPatternDetector(
   const exact =
     definition.exactPattern === undefined
       ? undefined
-      : new RegExp(definition.exactPattern);
+      : compileWhole(definition.exactPattern);
   const likely =
     definition.likelyPattern === undefined
       ? undefined
-      : new RegExp(definition.likelyPattern);
+      : compileWhole(definition.likelyPattern);
   return {
     kind: definition.kind,
     label: definition.label,

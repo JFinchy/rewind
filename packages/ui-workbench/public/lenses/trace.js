@@ -269,10 +269,13 @@ function renderLookupResult(result) {
   const { status, candidates } = result.detection;
   const resolution = result.resolution;
   let summary;
-  if (resolution) {
+  const matches = resolution?.subjects?.length ?? 0;
+  if (matches > 1) {
+    summary = `${matches} subjects match this identifier. Can't tell which one is meant.`;
+  } else if (resolution) {
     summary = RESOLUTION_TEXT[resolution.status] ?? RESOLUTION_TEXT.error;
   } else if (status === 'unrecognized') {
-    summary = "Can't tell what this identifier is, and no trace or case matches it.";
+    summary = "Can't tell what this identifier is. No trace or case was loaded for it.";
   } else {
     summary = "Can't tell which kind this is. Choose one to continue.";
   }

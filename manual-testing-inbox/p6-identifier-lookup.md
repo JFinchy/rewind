@@ -22,6 +22,8 @@ The Trace lens lookup box accepts any identifier, resolves it to an opaque subje
 - `000123`: two choices, nothing resolved until you pick. Picking one reports no matching subject.
 - Gift card: "Can't tell: this subject source cannot search by that kind."
 - `BK-999999`: "No subject matches this identifier."
-- `nonsense`: "Can't tell what this identifier is…".
+- `nonsense`: "Can't tell what this identifier is. No trace or case was loaded for it.".
 - Trace id: the case loads as before.
+- `shared.household@example.com`: says 2 subjects match.
+- Submit 300 characters after a successful lookup: the old result card disappears.
 - The lookup card is readable in the layout.

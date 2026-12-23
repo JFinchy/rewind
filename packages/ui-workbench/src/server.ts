@@ -66,6 +66,7 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 4310;
 const MAX_CACHED_LIVE_CASES = 20;
 const HEX_TRACE_ID_RE = /^[0-9a-f]{16,32}$/i;
+const MIN_TRACE_PREFIX_LENGTH = 8;
 const REVEALED_QUERY_RE = /(?:^|[?&])(?:revealed|unmasked)=true(?:&|$)/i;
 
 /**
@@ -400,9 +401,13 @@ function findMatchingLocalCase(
       return item;
     }
   }
-  for (const item of cases.values()) {
-    if (allowPrefix && item.traceId.toLowerCase().startsWith(qLower)) {
-      return item;
+  // A fragment is only trusted when it is long and names exactly one trace.
+  if (allowPrefix && qLower.length >= MIN_TRACE_PREFIX_LENGTH) {
+    const prefixed = [...cases.values()].filter((item) =>
+      item.traceId.toLowerCase().startsWith(qLower),
+    );
+    if (prefixed.length === 1) {
+      return prefixed[0];
     }
   }
   for (const item of cases.values()) {
@@ -933,7 +938,11 @@ export function createWorkbenchServer(
           sendJson(res, 200, { ...result, case: local, matchedBy: 'local_index' }, headOnly);
           return;
         }
-        const live = await tryLiveTraceLookup(identifier);
+        // An all-digit string is more likely an account or card number than
+        // a trace id, so it is never put into a backend URL.
+        const live = /[a-f]/i.test(identifier)
+          ? await tryLiveTraceLookup(identifier)
+          : undefined;
         if (live !== undefined) {
           registerCase(live);
           sendJson(res, 200, { ...result, case: live, matchedBy: 'live_otel' }, headOnly);

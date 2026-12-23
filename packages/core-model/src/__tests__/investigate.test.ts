@@ -51,6 +51,13 @@ describe('detectIdentifier', () => {
     expect(detectIdentifier('BK-00O123', detectors).status).toBe('unrecognized');
   });
 
+  it('matches the whole input even when a pattern alternates outside its anchors', () => {
+    const loose = createPatternDetector({ ...order, exactPattern: '^AB-\\d+|\\d{4}$' });
+    expect(loose.detect('phone 5551234')).toBeNull();
+    expect(loose.detect('AB-1 trailing')).toBeNull();
+    expect(loose.detect('AB-1')).toBe('exact');
+  });
+
   it('ignores empty and oversized input and never echoes the input', () => {
     expect(detectIdentifier('   ', detectors).status).toBe('unrecognized');
     expect(detectIdentifier('1'.repeat(10_000), detectors).status).toBe('unrecognized');
