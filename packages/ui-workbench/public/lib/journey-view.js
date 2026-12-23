@@ -16,7 +16,7 @@ const OUTCOME_TEXT = {
 const STALE_TEXT = {
   removed: 'stale: the head commit no longer has this entry point',
   renamed: 'stale: the entry point was renamed',
-  cant_tell: "can't tell whether this step is stale: no loaded commit has its entry point",
+  cant_tell: "can't tell whether this step is stale: not found in the loaded code of its app",
 };
 
 /** What journey replay says about a step it will not play. */

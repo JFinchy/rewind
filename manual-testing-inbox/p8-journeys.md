@@ -60,5 +60,7 @@ npm run ui -- --repo "$SHOP" --app bookshop --otlp "$SHOP/capture.json" \
 - The page shows a warning that history may be partial. No email or customer id
   appears in the journey panel, the URL or the terminal.
 
-Not covered here: `skipped` and `failed` need a live backend (they are covered
-by `journey-routes.pii` and `journey-twins`).
+Not covered here: `failed` and `Evidenced` (a key run) need a live backend or a
+capture with `bookshop.checkout_id` and a status; see `journey-routes.pii` and
+`journey-twins`. `skipped` cannot appear with the shipped adapters, because none
+can prove its history is complete (ADR-018).
