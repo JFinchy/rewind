@@ -9,6 +9,7 @@ import {
   type TelemetrySpan,
 } from '@rewind/core-model';
 import { matchEntryPoint, observeRequest, stepThrough, verdict } from '../index.js';
+import { requestRecords } from '../ownership.js';
 
 const SHA = 'a'.repeat(40);
 const TRACE = 'b'.repeat(32);
@@ -229,5 +230,48 @@ describe('a server span below a span is this app’s only with the trace’s own
   it("is can't tell when the trace records no commit", () => {
     const { commitSha: _, ...t } = below(field('commit.sha', SHA));
     expect(matchEntryPoint(t, map)).toBeUndefined();
+  });
+});
+
+describe('a request served behind an outgoing call is not this request’s', () => {
+  const entry = request(undefined, 'server', named('shop'));
+  const without = span(OURS, undefined, 'server', [method, route, named('shop')]);
+  const call = (kind: SpanKind | undefined) => span(MID, OURS, kind, [named('shop')]);
+  /** Another request of the same service: a different route, with the edge. */
+  const served = (kind: SpanKind, attributes = [field('db.operation', 'insert')]) =>
+    span(TOP, MID, kind, [named('shop'), ...attributes]);
+  const edgeStep = (t: NormalizedTrace) =>
+    stepThrough({ trace: t, logs: [], map: branchy, manifest: branchy.manifest });
+  const branchy = {
+    ...map,
+    boundaryEdges: map.boundaryEdges,
+  } as CodeMap;
+  const evidencedEdges = (t: NormalizedTrace) =>
+    edgeStep(t).steps.flatMap((s) => s.evidence).filter((e) => e.id.includes('R4_DB_QUERY_SPAN'));
+
+  it.each([
+    ['client', 'server'],
+    ['producer', 'server'],
+    ['producer', 'consumer'],
+  ] as const)('ignores a %s call served by a %s span', (out, inbound) => {
+    const t = traceOf(without, call(out), served(inbound));
+    expect(evidencedEdges(t)).toEqual([]);
+    expect(edgeStep(t).warnings.join(' ')).toContain('set aside');
+    expect(verdict({ traceId: TRACE, trace: t, map }).category).toBe('cant_tell');
+  });
+
+  it('still reads the outgoing call itself and a nested server span without one', () => {
+    expect(evidencedEdges(traceOf(entry))).toHaveLength(1);
+    const clientWrite = span(MID, OURS, 'client', [field('db.operation', 'insert')]);
+    expect(evidencedEdges(traceOf(without, clientWrite))).toHaveLength(1);
+    expect(evidencedEdges(traceOf(without, call('internal'), served('server')))).toHaveLength(1);
+  });
+
+  it('sets the served request’s log lines aside and calls the logs incomplete', () => {
+    const t = traceOf(without, call('client'), served('server', []));
+    const line = { logId: 'l', traceId: TRACE, spanId: TOP, timeUnixNano: '1500', body: field('body', 'x'), attributes: [] };
+    const records = requestRecords(t, [line], [t.spans[0]!]);
+    expect(records).toMatchObject({ logs: [], unattributed: 1 });
+    expect([...records.spanIds]).toEqual([OURS, MID]);
   });
 });

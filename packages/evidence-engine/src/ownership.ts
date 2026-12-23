@@ -91,7 +91,9 @@ export interface RequestRecords {
  * Sort a trace's spans and log lines by ownership. A span naming a service
  * other than the entry's, and all below it, is another's. A line is the
  * request's own when its span is and nothing on it disagrees, or, with no span
- * id, when every span in the trace is. A line is foreign only when its span is
+ * id, when every span in the trace is. A server or consumer span reached through
+ * an outgoing call, in whichever service, is a request of its own: it and all
+ * below it are not this one's, and their lines may or may not be. A line is foreign only when its span is
  * in the trace, another service is positively recorded and nothing says it is
  * ours. With no entry
  * span, no line of a trace that has spans is anyone's. `services` are the names
@@ -117,16 +119,21 @@ export function requestRecords(
     const seen = new Set<string>();
     let span = spanById.get(id);
     let otherNamed = false;
+    // Walking upwards: a request was received below, and then a call was made.
+    let received = false;
+    let nested = false;
     while (span !== undefined && !seen.has(span.spanId)) {
       seen.add(span.spanId);
       // What is above the entry span, such as a gateway, is not part of the chain.
+      if (received && (span.kind === 'client' || span.kind === 'producer')) nested = true;
       if (entryIds.has(span.spanId)) {
-        if (!otherNamed) spanIds.add(id);
+        if (!otherNamed && !nested) spanIds.add(id);
         break;
       }
       const name = serviceOf(span.attributes);
       if (name !== undefined && !sameApp(name, entry, declared)) otherNamed = true;
       if (differs(name, entry) && !sameApp(name, entry, declared)) foreignSpanIds.add(id);
+      received ||= span.kind === 'server' || span.kind === 'consumer';
       span = span.parentSpanId === undefined ? undefined : spanById.get(span.parentSpanId);
     }
   }
