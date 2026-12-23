@@ -19,6 +19,8 @@ const BODILESS = new Set([204, 205, 304]);
 
 /** A credential that can be described and sent, never read back. */
 export interface ReplayIdentity {
+  /** The one environment it may be sent to. */
+  readonly environment: string;
   readonly expiresAt: number;
 }
 
@@ -27,6 +29,7 @@ const tokens = new WeakMap<ReplayIdentity, string>();
 /** `expiresAt` is in milliseconds since the epoch. */
 export function createReplayIdentity(
   token: string,
+  environment: string,
   expiresAt: number,
   now: () => number = Date.now,
 ): ReplayIdentity {
@@ -36,7 +39,7 @@ export function createReplayIdentity(
   if (!Number.isFinite(expiresAt) || expiresAt <= now()) {
     throw new ReplayRefusalError('IDENTITY_REFUSED', 'The token has expired or has no expiry');
   }
-  const identity = Object.freeze({ expiresAt });
+  const identity = Object.freeze({ environment, expiresAt });
   tokens.set(identity, token);
   return identity;
 }
@@ -124,8 +127,15 @@ export function createReplayGateway(
     return origins;
   };
 
+  const assertFor = (environment: string, identity: ReplayIdentity) => {
+    if (identity.environment !== environment) {
+      throw new ReplayRefusalError('IDENTITY_REFUSED', 'That identity is for another environment');
+    }
+  };
+
   return {
     describe(environment, identity) {
+      if (identity !== undefined) assertFor(environment, identity);
       return {
         environment,
         origins: originsOf(environment),
@@ -154,6 +164,7 @@ export function createReplayGateway(
       }
       let fetchImpl = input.fetchImpl ?? fetch;
       if (identity !== undefined) {
+        assertFor(environment, identity);
         const token = tokens.get(identity);
         if (token === undefined || identity.expiresAt <= now()) {
           throw new ReplayRefusalError('IDENTITY_REFUSED', 'The identity has expired or is unknown');

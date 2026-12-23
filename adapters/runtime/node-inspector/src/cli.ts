@@ -14,6 +14,7 @@ import { createTypeScriptAdapter } from '@rewind/adapter-typescript';
 import { canonicalizeJson } from '@rewind/core-model';
 import { buildCodeMapFromDirectory, extractCommitArchive, resolveCommitSha } from '@rewind/map-builder';
 import { captureRun, type BreakpointRequest } from './capture.js';
+import { canonical, isInside } from './paths.js';
 
 const HELP = [
   'Usage: node cli.js --inspector http://127.0.0.1:<port> --repo <path> --out <file> [options]',
@@ -34,17 +35,11 @@ function parseBreakpoint(text: string): BreakpointRequest {
   return { file: match?.[1] ?? '', line: Number(match?.[2] ?? 0) };
 }
 
-/** A directory's real path, or the path itself if it does not exist yet. */
-const real = (p: string) => (fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p));
-
 /** Where the recording goes: never inside the code being read. */
 export function outputPath(out: string, forbidden: readonly string[]): string {
-  const target = path.join(real(path.dirname(path.resolve(out))), path.basename(out));
-  for (const dir of forbidden) {
-    const relative = path.relative(real(dir), target);
-    if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
-      throw new Error('--out is inside the target repository, which is read-only');
-    }
+  const target = path.join(canonical(path.dirname(path.resolve(out))), path.basename(out));
+  if (forbidden.some((dir) => isInside(dir, target))) {
+    throw new Error('--out is inside the target repository, which is read-only');
   }
   return target;
 }

@@ -129,4 +129,69 @@ function hook(value: string) { return value; }
     expect(got.passedTo).toEqual([expect.objectContaining({ name: 'hook', arg: 0 })]);
     expect(got.complete).toBe(false);
   });
+
+  /** Each of these once moved a value without saying so. */
+  it.each([
+    ['an object pattern default', 'const o: { a?: string } = {}; const { a = p } = o; sink(a);'],
+    ['an array pattern default', 'const [a = p] = []; sink(a);'],
+    ['a second var declaration', "var a = 'x'; var a = p; sink(a);"],
+    ['a var over a parameter', 'var q = p; sink(q);'],
+    ['a computed key in a literal', 'sink({ [p]: 1 });'],
+    ['a computed key in a pattern', 'const t: any = {}; const { [p]: v } = t; sink(v);'],
+    ['a computed key never passed on', 'const o = { [p]: 1 }; return o;'],
+    ['a for-of binding', 'for (const x of [p]) sink(x);'],
+    ['a for-in binding', 'for (const x in { a: p }) sink(x);'],
+    ['a catch binding', 'try { sink(p); } catch (e) { sink(e); }'],
+    ['the arguments object', 'const all = arguments; sink(all);'],
+    ['an assignment pattern', 'let a; [a = p] = []; sink(a);'],
+    ['a getter in a literal', 'sink({ get x() { return p; } });'],
+    ['a closure', 'const later = () => sink(p); later();'],
+    ['an enum built from it', 'enum E { a = p.length } sink(E.a);'],
+    ['eval', "eval('sink(p)');"],
+  ])('is never complete through %s', async (_name, body) => {
+    const { report } = await flows({
+      'actions.ts': `'use server';
+export async function send(p: string, q: string) { ${body} }
+function sink(value: unknown) { return value; }
+`,
+    });
+    const sources = report.sources.filter((s) => s.symbol === 'send');
+    expect(sources.length).toBe(2);
+    // The pair matters for the redeclared parameter; the first is `p`.
+    expect(source(report.sources, 'send', 'p').complete).toBe(false);
+  });
+
+  it('is not complete for a parameter a var declares again', async () => {
+    const { report } = await flows({
+      'actions.ts': `'use server';
+export async function send(p: string, q: string) { var p = q; sink(p); }
+function sink(value: unknown) { return value; }
+`,
+    });
+    expect(source(report.sources, 'send', 'q').complete).toBe(false);
+  });
+
+  it('is not complete through a generator', async () => {
+    const { report } = await flows({
+      'actions.ts': `'use server';
+export async function send(p: string) { sink(make(p)); }
+function* make(v: string) { return v; }
+function sink(value: unknown) { return value; }
+`,
+    });
+    expect(source(report.sources, 'send', 'p').complete).toBe(false);
+  });
+
+  it('does not count a `this` annotation as an argument position', async () => {
+    const { report } = await flows({
+      'actions.ts': `'use server';
+export async function send(p: string) { sink(p); }
+function sink(this: unknown, value: string) { last(value); }
+function last(v: string) { return v; }
+`,
+    });
+    const got = source(report.sources, 'send', 'p');
+    expect(reached(got).sort()).toEqual(['last.v', 'sink.value']);
+    expect(got.complete).toBe(true);
+  });
 });

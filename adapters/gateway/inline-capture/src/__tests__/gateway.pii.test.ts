@@ -46,7 +46,7 @@ const input = (url: string, more: Partial<RunReadOnlyReplayInput['request']> = {
   entryPointId: 'ep',
   masker: createSessionMasker(),
 });
-const identity = () => createReplayIdentity(TOKEN, Date.now() + 60_000);
+const identity = () => createReplayIdentity(TOKEN, 'local', Date.now() + 60_000);
 
 describe('identity hook', () => {
   it('sends the token only on the request, and lets none of it back or into a log', async () => {
@@ -64,18 +64,31 @@ describe('identity hook', () => {
   });
 
   it('shows the expiry, and refuses an expired or forged identity', async () => {
-    const who = createReplayIdentity(TOKEN, 2000, () => 1000);
+    const who = createReplayIdentity(TOKEN, 'local', 2000, () => 1000);
     expect(gateway(() => 1000).describe('local', who)).toMatchObject({
       identityExpiresAt: '1970-01-01T00:00:02.000Z',
       identityExpired: false,
     });
     const before = seen.length;
-    for (const bad of [who, { expiresAt: Date.now() + 60_000 }]) {
+    for (const bad of [who, { environment: 'local', expiresAt: Date.now() + 60_000 }]) {
       await expect(gateway().replay('local', input(`${origin}/orders`), bad)).rejects.toMatchObject({ code: 'IDENTITY_REFUSED' });
     }
     expect(seen.length).toBe(before);
-    expect(() => createReplayIdentity(TOKEN, 1000, () => 2000)).toThrow('expired');
-    expect(() => createReplayIdentity('bad token\nx', Date.now() + 1000)).toThrow('usable');
+    expect(() => createReplayIdentity(TOKEN, 'local', 1000, () => 2000)).toThrow('expired');
+    expect(() => createReplayIdentity('bad token\nx', 'local', Date.now() + 1000)).toThrow('usable');
+  });
+
+  it('sends an identity to its own environment only', async () => {
+    const both = createReplayGateway({
+      local: { source: 'sandbox_mock', origins: [origin] },
+      sandbox: { source: 'sandbox_mock', origins: [origin] },
+    });
+    const fetchImpl = vi.fn();
+    await expect(
+      both.replay('sandbox', { ...input(`${origin}/orders`), fetchImpl: fetchImpl as never }, identity()),
+    ).rejects.toMatchObject({ code: 'IDENTITY_REFUSED' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(() => both.describe('sandbox', identity())).toThrow('another environment');
   });
 
   it('keeps the token out of a transport error', async () => {

@@ -46,6 +46,10 @@ export function boom(fail: boolean) {
     throw new Error('boom');
   }
 }
+export function halt() {
+  debugger;
+  console.log('[halt]');
+}
 export function early() {
   console.log('[early]');
 }
@@ -72,10 +76,15 @@ export function watched(secretEmail: string) {
 }
 `;
 
-const MAIN = `import { pick, route, guard, early, gen, short, watched } from './app.ts';
+const MAIN = `import { pick, route, guard, early, gen, short, watched, halt } from './app.ts';
 early();
 let last: () => number = () => 0;
 process.stdin.on('data', (data) => {
+  if (String(data).startsWith('halt')) {
+    halt();
+    process.stdout.write('done\\n');
+    return;
+  }
   if (String(data).startsWith('reads')) {
     process.stdout.write('reads=' + last() + '\\n');
     return;

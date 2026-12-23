@@ -172,6 +172,11 @@ export function extractFlows(
     const paramOf = new Map<ts.Symbol, number>();
     const flag = (node: ts.Node, reason: string) => unresolved.push({ line: positionOf(node).line, reason });
 
+    // A `this` annotation is not a parameter any argument fills.
+    const parameters = fn.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === 'this'));
+    /** Declared more than once, so no one declaration says what it holds. */
+    const redeclared = (symbol: ts.Symbol | undefined) => (symbol?.declarations?.length ?? 0) > 1;
+
     const bind = (name: ts.BindingName, index: number) => {
       if (ts.isIdentifier(name)) {
         const bound = checker.getSymbolAtLocation(name);
@@ -179,13 +184,10 @@ export function extractFlows(
         return;
       }
       for (const element of name.elements) {
-        if (ts.isBindingElement(element)) {
-          if (element.initializer !== undefined) flag(element, 'a default value is not followed');
-          bind(element.name, index);
-        }
+        if (ts.isBindingElement(element)) bind(element.name, index);
       }
     };
-    fn.parameters.forEach((p, i) => {
+    parameters.forEach((p, i) => {
       if (p.initializer !== undefined) flag(p, 'a default value is not followed');
       bind(p.name, i);
     });
@@ -194,14 +196,16 @@ export function extractFlows(
     const valueOfName = (name: ts.Identifier): FlowValue => {
       const bound = resolved(name);
       if (bound === undefined) return EMPTY;
+      if (redeclared(bound)) return unknown(`${name.text} is declared more than once`);
       if (assigned.has(bound)) return unknown(`${name.text} is reassigned`);
       const param = paramOf.get(bound);
       if (param !== undefined) return { ...EMPTY, params: [param] };
       let declaration: ts.Node | undefined = bound.declarations?.[0];
-      // Declared outside this function: it holds none of its parameters.
       if (declaration === undefined || declaration.pos < fn.pos || declaration.end > fn.end ||
           declaration.getSourceFile() !== fn.getSourceFile()) {
-        return EMPTY;
+        // Outside every function it holds no parameter; inside an outer one it may.
+        const captured = declaration !== undefined && ts.findAncestor(declaration.parent, ts.isFunctionLike);
+        return captured ? unknown(`${name.text} is captured from an enclosing function`) : EMPTY;
       }
       while (ts.isBindingElement(declaration)) declaration = declaration.parent.parent;
       if (!ts.isVariableDeclaration(declaration) || declaration.initializer === undefined) {
@@ -289,12 +293,32 @@ export function extractFlows(
         return;
       }
       if (ts.isTypeNode(node)) return;
+      if (ts.isBindingElement(node) && node.initializer !== undefined) {
+        flag(node, 'a default value is not followed');
+      }
+      if (ts.isComputedPropertyName(node)) flag(node, 'a computed key is not followed');
+      if (
+        (ts.isVariableDeclaration(node) || ts.isBindingElement(node)) &&
+        ts.isIdentifier(node.name) &&
+        redeclared(checker.getSymbolAtLocation(node.name))
+      ) {
+        flag(node, `${node.name.text} is declared more than once`);
+      }
+      if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+        flag(node, ts.isVariableDeclarationList(node.initializer) ? 'a loop binding is not followed' : 'an assignment can move a value');
+      }
+      if (ts.isCatchClause(node) && node.variableDeclaration !== undefined) {
+        flag(node, 'a caught value is not followed');
+      }
+      if (ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node) || ts.isWithStatement(node)) {
+        flag(node, 'a nested scope is not followed');
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && /^(eval|Function)$/.test(node.expression.text)) {
+        flag(node, 'evaluated text is not followed');
+      }
       if (ts.isIdentifier(node) && node.text === 'arguments') flag(node, '`arguments` is not followed');
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) {
         flag(node, 'markup is not followed');
-      }
-      if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
-        flag(node, 'an assignment can move a value');
       }
       if (isAssignment(node) !== undefined) flag(node, 'an assignment can move a value');
       if (ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node)) {
@@ -307,6 +331,9 @@ export function extractFlows(
       }
       ts.forEachChild(node, visit);
     };
+    if (!ts.isArrowFunction(fn) && fn.asteriskToken !== undefined) flag(fn, 'a generator is not followed');
+    // Patterns in the parameter list can hold defaults and computed keys too.
+    parameters.forEach((p) => visit(p.name));
     const body = fn.body!;
     if (ts.isBlock(body)) visit(body);
     else {
@@ -319,7 +346,7 @@ export function extractFlows(
       symbol,
       file: pathOf(fn.getSourceFile()),
       line: positionOf(anchor(fn)).line,
-      params: fn.parameters.map((p, i) => (ts.isIdentifier(p.name) ? p.name.text : `#${String(i)}`)),
+      params: parameters.map((p, i) => (ts.isIdentifier(p.name) ? p.name.text : `#${String(i)}`)),
       rest: fn.parameters.at(-1)?.dotDotDotToken !== undefined,
       calls,
       returns: union(returns),

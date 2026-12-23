@@ -29,6 +29,7 @@ import {
   RuntimeRefusalError,
   type DiscoveryOptions,
 } from './guard.js';
+import { canonical, relativeWithin } from './paths.js';
 import { analyzeSource, isSameSource } from './source.js';
 
 const MAX_FRAMES = 200;
@@ -163,7 +164,7 @@ function record(
   };
 }
 
-function repoPathOf(url: string, roots: readonly string[]): string | undefined {
+function repoPathOf(url: string, root: string): string | undefined {
   if (!url.startsWith('file:')) return undefined;
   let file: string;
   try {
@@ -171,13 +172,7 @@ function repoPathOf(url: string, roots: readonly string[]): string | undefined {
   } catch {
     return undefined;
   }
-  for (const root of roots) {
-    const relative = path.relative(root, file);
-    if (relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)) {
-      return relative.split(path.sep).join('/');
-    }
-  }
-  return undefined;
+  return relativeWithin(root, canonical(file))?.split(path.sep).join('/');
 }
 
 interface Coverage {
@@ -231,8 +226,7 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
   const { map } = options;
   const masker = createSessionMasker();
   const warnings = new Set<string>();
-  const roots = [path.resolve(options.appRoot)];
-  if (fs.existsSync(roots[0]!)) roots.push(fs.realpathSync(roots[0]!));
+  const appRoot = canonical(options.appRoot);
   const commitRoot = fs.realpathSync(options.commitDir);
   const mapFiles = new Set(map.nodes.map((n) => n.location.file));
 
@@ -245,6 +239,17 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
     { readonly line: number; readonly resolvedLine: number; readonly file: string; readonly script: Verified }
   >();
   let pauses = Promise.resolve();
+  let foreignPause = false;
+  let stop: (error: Error) => void = () => undefined;
+  const stopped = new Promise<never>((_resolve, reject) => {
+    stop = reject;
+  });
+  stopped.catch(() => undefined);
+  const foreignError = () =>
+    new RuntimeRefusalError(
+      'FOREIGN_PAUSE',
+      "Can't tell: the sandbox paused somewhere this tool did not set, so the capture stopped and left it",
+    );
 
   /** The one loaded script for `file`, if it is the commit's source. */
   const verify = async (file: string): Promise<Verified | undefined> => {
@@ -276,6 +281,12 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
   };
 
   const onPause = async (params: { hitBreakpoints?: string[]; callFrames: CallFrame[] }) => {
+    // Another debugger's breakpoint, or a `debugger` statement: not ours to resume.
+    if (foreignPause || !(params.hitBreakpoints ?? []).some((id) => breakpoints.has(id))) {
+      foreignPause = true;
+      stop(foreignError());
+      return;
+    }
     try {
       const [top] = params.callFrames;
       if (top === undefined) return;
@@ -318,7 +329,7 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
   session.on((method, params) => {
     if (method === 'Debugger.scriptParsed') {
       const script = params as Script;
-      const file = repoPathOf(script.url, roots);
+      const file = repoPathOf(script.url, appRoot);
       if (file !== undefined && mapFiles.has(file)) {
         scripts.set(file, [...(scripts.get(file) ?? []), script]);
       }
@@ -360,13 +371,15 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
       });
     }
 
-    await options.window();
+    if (foreignPause) throw foreignError();
+    await Promise.race([options.window(), stopped]);
 
     const coverage = (await session.send('Profiler.takePreciseCoverage')) as Coverage;
     for (const id of breakpoints.keys()) {
       await session.send('Debugger.removeBreakpoint', { breakpointId: id });
     }
     await pauses;
+    if (foreignPause) throw foreignError();
 
     const entered: string[] = [];
     for (const file of [...scripts.keys()].sort()) {

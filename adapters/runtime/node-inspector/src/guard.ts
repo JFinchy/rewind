@@ -14,6 +14,7 @@ export type RuntimeRefusalCode =
   | 'NOT_AN_INSPECTOR'
   | 'NOT_SANDBOX'
   | 'PRODUCTION_LIKE'
+  | 'FOREIGN_PAUSE'
   | 'BAD_REQUEST';
 
 export class RuntimeRefusalError extends Error {
@@ -101,13 +102,18 @@ export async function discoverInspector(
   return `ws://${bracketed(address)}:${url.port}${socket.pathname}`;
 }
 
-/** Reads only the sandbox marker and the variables that name an environment. */
+/** Variables that hosting platforms set in what they run. */
+const HOSTED_MARKER =
+  /^(KUBERNETES_|AWS_LAMBDA_|LAMBDA_|ECS_|AWS_ECS_|AWS_EXECUTION_ENV$|FLY_(APP_NAME|MACHINE_ID|ALLOC_ID|REGION)$|VERCEL($|_)|NOW_REGION$|K_(SERVICE|REVISION|CONFIGURATION)$|FUNCTION_(TARGET|NAME)$|GAE_|WEBSITE_|CONTAINER_APP_|DYNO$|HEROKU_(APP_NAME|DYNO_ID)$|RENDER($|_)|RAILWAY_|NETLIFY($|_)|CF_PAGES|NOMAD_)/i;
+
+const ENVIRONMENT_NAME = /(^|_)(ENV|ENVIRONMENT|STAGE)$/i;
+
+/** Reads only the sandbox marker and the variables that name an environment or a host. */
 const ENVIRONMENT_EXPRESSION =
   'JSON.stringify(Object.keys(process.env)' +
-  '.filter((k) => /(^|_)(ENV|ENVIRONMENT|STAGE)$|^REWIND_SANDBOX$|^KUBERNETES_SERVICE_HOST$|^K_SERVICE$|^DYNO$/i.test(k))' +
+  `.filter((k) => ${String(ENVIRONMENT_NAME)}.test(k) || ${String(HOSTED_MARKER)}.test(k) || /^REWIND_SANDBOX$/.test(k))` +
   '.map((k) => [k, process.env[k]]))';
 
-const HOSTED_MARKERS = new Set(['KUBERNETES_SERVICE_HOST', 'K_SERVICE', 'DYNO']);
 const SAFE_ENVIRONMENTS = new Set(['', 'development', 'dev', 'test', 'testing', 'local', 'sandbox', 'sandbox_mock']);
 
 /** Judge the variables read from the target. Values are never repeated back. */
@@ -120,7 +126,7 @@ export function assertSandboxEnvironment(entries: ReadonlyArray<readonly [string
   }
   for (const [key, value] of entries) {
     if (key === 'REWIND_SANDBOX') continue;
-    if (HOSTED_MARKERS.has(key.toUpperCase()) || !SAFE_ENVIRONMENTS.has(value.trim().toLowerCase())) {
+    if (HOSTED_MARKER.test(key) || !SAFE_ENVIRONMENTS.has(value.trim().toLowerCase())) {
       throw new RuntimeRefusalError(
         'PRODUCTION_LIKE',
         `The process looks deployed: ${key} is not a local or test environment`,

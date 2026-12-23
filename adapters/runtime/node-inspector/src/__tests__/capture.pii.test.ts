@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validateRuntimeRecording, type CodeNode, type RuntimeRecording } from '@rewind/core-model';
-import { captureRun, outputPath } from '../index.js';
+import { captureRun, connectInspector, discoverInspector, outputPath } from '../index.js';
 import { makeRepo, startSandbox, type Repo, type Sandbox } from './fixture.js';
 
 let repo: Repo;
@@ -63,6 +63,12 @@ describe('exact runs', () => {
     expect(has('unused', 'export function unused')).toBe(false);
     expect(has('early', 'export function early')).toBe(false);
     expect(has('gen', 'export function* gen')).toBe(false);
+  });
+
+  it('finds the sources under an app root spelled in another case', async () => {
+    const cased = path.join(path.dirname(repo.dir), path.basename(repo.dir).toUpperCase());
+    if (!fs.existsSync(cased)) return;
+    expect(entered(await capture(await start(), { appRoot: cased }))).not.toEqual([]);
   });
 
   it('claims no arm of a function that had already run', async () => {
@@ -164,6 +170,36 @@ describe('breakpoints and watches', () => {
   it('never writes inside the target repository', () => {
     expect(() => outputPath(path.join(repo.dir, 'run.json'), [repo.dir])).toThrow('read-only');
     expect(outputPath(path.join(repo.dir, '..', 'run.json'), [repo.dir])).toContain('run.json');
+    // A name starting with two dots is still inside.
+    expect(() => outputPath(path.join(repo.dir, '..rec.json'), [repo.dir])).toThrow('read-only');
+    // So is the same directory spelled in another case, where the disk allows it.
+    const cased = path.join(path.dirname(repo.dir), path.basename(repo.dir).toUpperCase());
+    if (fs.existsSync(cased)) {
+      expect(() => outputPath(path.join(cased, 'run.json'), [repo.dir])).toThrow('read-only');
+    }
+  });
+});
+
+describe('a pause the tool did not set', () => {
+  it('ends the capture and leaves the sandbox stopped', async () => {
+    const sandbox = await start();
+    // Stands for the user's own debugger.
+    const other = await connectInspector(await discoverInspector(sandbox.inspector));
+    const events: string[] = [];
+    other.on((method) => events.push(method));
+    await other.send('Debugger.enable');
+    let answered: Promise<string> | undefined;
+    await expect(
+      capture(sandbox, {
+        window: async () => void (await (answered = sandbox.ask('halt', 'done'))),
+      }),
+    ).rejects.toThrow('did not set');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(events).toContain('Debugger.paused');
+    expect(events).not.toContain('Debugger.resumed');
+    await other.send('Debugger.resume');
+    await expect(answered).resolves.toBe('done');
+    other.close();
   });
 });
 
@@ -174,6 +210,14 @@ describe('what is refused', () => {
     ['says production', { REWIND_SANDBOX: 'sandbox_mock', NODE_ENV: 'production' }],
     ['names another environment', { REWIND_SANDBOX: 'sandbox_mock', APP_ENV: 'eu-west-blue' }],
     ['runs on a cluster', { REWIND_SANDBOX: 'sandbox_mock', KUBERNETES_SERVICE_HOST: '10.0.0.1' }],
+    ['has AWS_LAMBDA_FUNCTION_NAME', { REWIND_SANDBOX: 'sandbox_mock', AWS_LAMBDA_FUNCTION_NAME: 'x' }],
+    ['has ECS_CONTAINER_METADATA_URI_V4', { REWIND_SANDBOX: 'sandbox_mock', ECS_CONTAINER_METADATA_URI_V4: 'x' }],
+    ['has FLY_APP_NAME', { REWIND_SANDBOX: 'sandbox_mock', FLY_APP_NAME: 'x' }],
+    ['has VERCEL', { REWIND_SANDBOX: 'sandbox_mock', VERCEL: 'x' }],
+    ['has K_REVISION', { REWIND_SANDBOX: 'sandbox_mock', K_REVISION: 'x' }],
+    ['has WEBSITE_SITE_NAME', { REWIND_SANDBOX: 'sandbox_mock', WEBSITE_SITE_NAME: 'x' }],
+    ['has RENDER_SERVICE_ID', { REWIND_SANDBOX: 'sandbox_mock', RENDER_SERVICE_ID: 'x' }],
+    ['has RAILWAY_SERVICE_ID', { REWIND_SANDBOX: 'sandbox_mock', RAILWAY_SERVICE_ID: 'x' }],
   ])('refuses a process that %s', async (_name, env: Record<string, string>) => {
     const sandbox = await start(env);
     let opened = false;
