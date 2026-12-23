@@ -66,6 +66,15 @@ describe('an attribute that contradicts the span name blocks the match', () => {
     expect(matched('http_egress', 'mailer', trace('mailer', [field('egress.provider', 'texter')]))).toBe(false);
   });
 
+  it('newer attribute names', () => {
+    const url = 'https://api.example/pay';
+    expect(matched('db_query', 'select', trace('select', [field('db.operation.name', 'DELETE')]))).toBe(false);
+    expect(matched('db_query', 'select', trace('select', [masked('db.operation.name')]))).toBe(false);
+    expect(matched('http_egress', url, trace(url, [field('url.full', 'https://api.example/refund')]))).toBe(false);
+    expect(matched('http_egress', url, trace(url, [field('url.full', url)]))).toBe(true);
+    expect(matched('throw', 'CardDeclined', trace('x', [field('exception.type', 'TimeoutError')], 'CardDeclined'))).toBe(false);
+  });
+
   it('thrown class', () => {
     const msg = 'CardDeclined';
     expect(matched('throw', 'CardDeclined', trace('x', [], msg))).toBe(true);
@@ -100,5 +109,7 @@ describe('an attribute that contradicts the span name blocks the match', () => {
     };
     expect(evaluateEntrySpanMatch(ep, trace('save')).matched).toBe(true);
     expect(evaluateEntrySpanMatch(ep, trace('save', [field('code.function', 'remove')])).matched).toBe(false);
+    expect(evaluateEntrySpanMatch(ep, trace('save', [field('code.function.name', 'orders.remove')])).matched).toBe(false);
+    expect(evaluateEntrySpanMatch(ep, trace('save', [field('code.function.name', 'orders.save')])).matched).toBe(true);
   });
 });

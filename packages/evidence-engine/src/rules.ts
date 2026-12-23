@@ -321,7 +321,7 @@ export function evaluateEntrySpanMatch(
       ep.kind === 'graphql_resolver' ||
       ep.kind === 'ui_trigger'
     ) {
-      if (hasUnreadable(span.attributes, ['action.name', 'code.function'])) {
+      if (hasUnreadable(span.attributes, ['action.name', 'code.function', 'code.function.name'])) {
         continue;
       }
       const actionField = getAllowedField(span.attributes, 'action.name');
@@ -339,7 +339,11 @@ export function evaluateEntrySpanMatch(
         (fnField.display === ep.symbol || fnField.display === ep.label);
       const nameMatches = span.name === ep.symbol || span.name === ep.label;
       // A function that names something else outweighs the span name.
-      if (fnField !== undefined && !fnMatches && !actionMatches) {
+      const qualified = getAllowedField(span.attributes, 'code.function.name');
+      const otherFunction =
+        (fnField !== undefined && !fnMatches) ||
+        (qualified !== undefined && qualified.display.split(/\.|::/).pop() !== ep.symbol);
+      if (otherFunction && !actionMatches) {
         continue;
       }
 
@@ -520,13 +524,18 @@ function evaluateHttpEgressSpan(
     }
     // A URL, route or provider that is recorded must agree before the name counts.
     const sameKind = expected.includes('://')
-      ? 'http.url'
+      ? ['http.url', 'url.full']
       : expected.startsWith('/')
-        ? 'http.route'
-        : 'egress.provider';
+        ? ['http.route']
+        : ['egress.provider'];
     const contradicted =
       matchedFields.length === 0 &&
-      span.attributes.some((a) => a.key === sameKind && a.state !== 'absent');
+      span.attributes.some(
+        (a) =>
+          sameKind.includes(a.key) &&
+          a.state !== 'absent' &&
+          (isUnreadable(a) || a.display !== expected),
+      );
     const nameMatches = span.name === expected && !contradicted;
 
     if (matchedFields.length > 0 || nameMatches) {
@@ -563,7 +572,7 @@ function operationContradicts(attributes: readonly MaskedField[], expected: stri
   const wanted = DB_VERB_RE.exec(expected)?.[1]?.toLowerCase();
   if (wanted === undefined) return false;
   return attributes.some((a) => {
-    if (a.key !== 'db.operation' || a.state === 'absent') return false;
+    if ((a.key !== 'db.operation' && a.key !== 'db.operation.name') || a.state === 'absent') return false;
     if (isUnreadable(a)) return true;
     const found = DB_VERB_RE.exec(a.display)?.[1]?.toLowerCase();
     return found !== undefined && found !== wanted;
@@ -828,7 +837,7 @@ const ERROR_CLASS_RE = /^(?:[\w$]+\.)*[A-Z]\w*(?:Error|Exception)$/;
 function errorTypeContradicts(attributes: readonly MaskedField[], expected: string): boolean {
   if (!CLASS_NAME_RE.test(expected)) return false;
   return attributes.some((a) => {
-    if (a.key !== 'error.type' || a.state === 'absent') return false;
+    if ((a.key !== 'error.type' && a.key !== 'exception.type') || a.state === 'absent') return false;
     if (isUnreadable(a)) return true;
     return ERROR_CLASS_RE.test(a.display) && a.display.split('.').pop() !== expected;
   });
