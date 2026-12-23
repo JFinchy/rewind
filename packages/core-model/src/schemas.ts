@@ -640,6 +640,58 @@ export const VISUAL_STAGE_SCHEMA: JsonSchemaDocument = {
   },
 };
 
+const ANCHORED_PATTERN_DEF = {
+  type: 'string',
+  pattern: '^\\^.*\\$$',
+} as const;
+
+const DOMAIN_PACK_MANIFEST_SCHEMA: JsonSchemaDocument = {
+  $schema: DRAFT_2020_12,
+  $id: 'https://rewind.dev/schemas/domain-pack-manifest.json',
+  title: 'DomainPackManifest',
+  type: 'object',
+  additionalProperties: false,
+  required: ['schemaVersion', 'packId', 'subjectType', 'identifierKinds'],
+  properties: {
+    schemaVersion: { type: 'string', const: SCHEMA_VERSION },
+    packId: { type: 'string', minLength: 1 },
+    subjectType: { type: 'string', minLength: 1 },
+    identifierKinds: {
+      type: 'array',
+      minItems: 1,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['kind', 'label', 'sensitive'],
+        anyOf: [
+          { required: ['exactPattern'] },
+          { required: ['likelyPattern'] },
+        ],
+        properties: {
+          kind: { type: 'string', minLength: 1 },
+          label: { type: 'string', minLength: 1 },
+          sensitive: { type: 'boolean' },
+          exactPattern: ANCHORED_PATTERN_DEF,
+          likelyPattern: ANCHORED_PATTERN_DEF,
+        },
+      },
+    },
+  },
+};
+
+const SUBJECT_REF_SCHEMA: JsonSchemaDocument = {
+  $schema: DRAFT_2020_12,
+  $id: 'https://rewind.dev/schemas/subject-ref.json',
+  title: 'SubjectRef',
+  type: 'object',
+  additionalProperties: false,
+  required: ['subjectType', 'ref'],
+  properties: {
+    subjectType: { type: 'string', minLength: 1 },
+    ref: { type: 'string', pattern: '^hmac-sha256:[0-9a-f]{64}$' },
+  },
+};
+
 /** Registry of all Draft 2020-12 JSON Schemas for core Rewind model artifacts. */
 export const JSON_SCHEMAS: Readonly<{
   EntryPoint: JsonSchemaDocument;
@@ -648,6 +700,8 @@ export const JSON_SCHEMAS: Readonly<{
   StepModel: JsonSchemaDocument;
   HistoryLedger: JsonSchemaDocument;
   VisualStage: JsonSchemaDocument;
+  DomainPackManifest: JsonSchemaDocument;
+  SubjectRef: JsonSchemaDocument;
 }> = {
   EntryPoint: ENTRY_POINT_SCHEMA,
   BoundaryEdge: BOUNDARY_EDGE_SCHEMA,
@@ -655,4 +709,6 @@ export const JSON_SCHEMAS: Readonly<{
   StepModel: STEP_MODEL_SCHEMA,
   HistoryLedger: HISTORY_LEDGER_SCHEMA,
   VisualStage: VISUAL_STAGE_SCHEMA,
+  DomainPackManifest: DOMAIN_PACK_MANIFEST_SCHEMA,
+  SubjectRef: SUBJECT_REF_SCHEMA,
 };

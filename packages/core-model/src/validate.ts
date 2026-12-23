@@ -7,6 +7,7 @@ import {
   HISTORY_TIERS,
   type HistoryLedger,
 } from './history-ledger.js';
+import type { DomainPackManifest, SubjectRef } from './investigate.js';
 import {
   MASK_STATES,
   REPLAY_SOURCES,
@@ -1461,4 +1462,105 @@ export function validateVisualStage(
   }
 
   return makeResult<VisualStage>(value, errors);
+}
+
+const DOMAIN_PACK_KEYS: ReadonlySet<string> = new Set([
+  'schemaVersion',
+  'packId',
+  'subjectType',
+  'identifierKinds',
+]);
+
+const IDENTIFIER_KIND_KEYS: ReadonlySet<string> = new Set([
+  'kind',
+  'label',
+  'sensitive',
+  'exactPattern',
+  'likelyPattern',
+]);
+
+const SUBJECT_REF_KEYS: ReadonlySet<string> = new Set(['subjectType', 'ref']);
+
+const SUBJECT_REF_RE = /^hmac-sha256:[0-9a-f]{64}$/;
+
+function checkAnchoredPattern(
+  obj: Record<string, unknown>,
+  key: string,
+  path: string,
+  errors: ValidationError[],
+): void {
+  const val = obj[key];
+  if (val === undefined) {
+    return;
+  }
+  if (typeof val !== 'string' || !val.startsWith('^') || !val.endsWith('$')) {
+    pushError(errors, `${path}.${key}`, 'Must be a pattern anchored with ^ and $');
+    return;
+  }
+  try {
+    new RegExp(val);
+  } catch {
+    pushError(errors, `${path}.${key}`, 'Must be a valid regular expression');
+  }
+}
+
+/** Validate a domain pack manifest before its patterns are compiled. */
+export function validateDomainPackManifest(
+  value: unknown,
+): ValidationResult<DomainPackManifest> {
+  const errors: ValidationError[] = [];
+  if (!isPlainRecord(value)) {
+    pushError(errors, '$', 'DomainPackManifest must be an object');
+    return makeResult(value, errors);
+  }
+  checkNoUnknownKeys(value, DOMAIN_PACK_KEYS, '$', errors);
+  checkSchemaVersion(value, '$', errors);
+  checkNonEmptyString(value, 'packId', '$', errors);
+  checkNonEmptyString(value, 'subjectType', '$', errors);
+  const kinds = value['identifierKinds'];
+  if (!Array.isArray(kinds) || kinds.length === 0) {
+    pushError(errors, '$.identifierKinds', 'Must be a non-empty array');
+    return makeResult(value, errors);
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < kinds.length; i += 1) {
+    const path = `$.identifierKinds[${String(i)}]`;
+    const item: unknown = kinds[i];
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      continue;
+    }
+    checkNoUnknownKeys(item, IDENTIFIER_KIND_KEYS, path, errors);
+    const kind = checkNonEmptyString(item, 'kind', path, errors);
+    if (kind !== undefined) {
+      if (seen.has(kind)) {
+        pushError(errors, `${path}.kind`, `Duplicate identifier kind "${kind}"`);
+      }
+      seen.add(kind);
+    }
+    checkNonEmptyString(item, 'label', path, errors);
+    checkBoolean(item, 'sensitive', path, errors);
+    checkAnchoredPattern(item, 'exactPattern', path, errors);
+    checkAnchoredPattern(item, 'likelyPattern', path, errors);
+    if (item['exactPattern'] === undefined && item['likelyPattern'] === undefined) {
+      pushError(errors, path, 'Needs exactPattern or likelyPattern');
+    }
+  }
+  return makeResult(value, errors);
+}
+
+/** Validate that a subject reference is opaque and carries no native id. */
+export function validateSubjectRef(value: unknown): ValidationResult<SubjectRef> {
+  const errors: ValidationError[] = [];
+  if (!isPlainRecord(value)) {
+    pushError(errors, '$', 'SubjectRef must be an object');
+    return makeResult(value, errors);
+  }
+  checkNoUnknownKeys(value, SUBJECT_REF_KEYS, '$', errors);
+  checkNonEmptyString(value, 'subjectType', '$', errors);
+  const ref = value['ref'];
+  if (typeof ref !== 'string' || !SUBJECT_REF_RE.test(ref)) {
+    pushError(errors, '$.ref', 'Must be a session HMAC');
+  }
+  return makeResult(value, errors);
 }

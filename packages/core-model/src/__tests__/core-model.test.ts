@@ -615,14 +615,16 @@ describe('core-model contracts and validators', () => {
     }
   });
 
-  it('exposes all 6 Draft 2020-12 JSON Schemas in JSON_SCHEMAS', () => {
+  it('exposes all 8 Draft 2020-12 JSON Schemas in JSON_SCHEMAS', () => {
     const schemaKeys = Object.keys(JSON_SCHEMAS).sort();
     expect(schemaKeys).toEqual([
       'BoundaryEdge',
       'CodeMap',
+      'DomainPackManifest',
       'EntryPoint',
       'HistoryLedger',
       'StepModel',
+      'SubjectRef',
       'VisualStage',
     ]);
 
