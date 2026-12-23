@@ -3,7 +3,7 @@ import { escapeHtml, formatDurationMs } from './dom.js';
 const IMPORT_HINT = 'To search a capture instead, restart the workbench with --otlp <file>.';
 
 const REPLAY_TEXT = {
-  read_only: 'no write recorded',
+  read_only: 'every recorded span reads',
   not_replayable: 'not replayable',
   cant_tell: "can't tell",
 };

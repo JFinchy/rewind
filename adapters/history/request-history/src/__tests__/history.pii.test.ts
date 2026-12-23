@@ -31,19 +31,49 @@ function trace(traceId: string, ...spans: Partial<RawTelemetrySpan>[]): Normaliz
 
 const get = { 'http.method': 'GET', 'shop.customer_id': 'CUS-0001' };
 
+const select = { 'db.system': 'sql', 'db.operation': 'SELECT' };
+
 describe('replayability', () => {
   const of = (...attributes: Record<string, unknown>[]) =>
     classifyReplayability(trace('t', ...attributes.map((a) => ({ attributes: a }))));
 
-  it('is read only for a recorded GET with read calls', () => {
-    expect(of(get, { 'db.system': 'sql', 'db.operation': 'SELECT' })).toBe('read_only');
+  it('is read only when every span shows a read', () => {
+    expect(of(get)).toBe('read_only');
+    expect(of(get, select, { 'http.request.method': 'OPTIONS' })).toBe('read_only');
   });
 
-  it('cannot tell when the deciding method is removed or corrupted', () => {
+  it('removal twins: cannot tell without the deciding datum on any span', () => {
     expect(of({ 'shop.customer_id': 'CUS-0001' })).toBe('cant_tell');
-    expect(of({ 'http.method': 'G?T' })).toBe('cant_tell');
     expect(of(get, { 'db.system': 'sql' })).toBe('cant_tell');
+    expect(of(get, {})).toBe('cant_tell');
+    expect(of(get, select, { 'service.name': 'worker' })).toBe('cant_tell');
+  });
+
+  it('corruption twins: cannot tell when the deciding datum is unreadable', () => {
+    expect(of({ 'http.method': 'G?T' })).toBe('cant_tell');
     expect(of(get, { 'db.operation': '???' })).toBe('cant_tell');
+    expect(of(get, { 'http.method': 'G?T' })).toBe('cant_tell');
+  });
+
+  it('never treats an unrecognized kind of call as a read', () => {
+    for (const child of [
+      { 'db.system.name': 'sql' },
+      { 'db.operation.name': 'SELECT' },
+      { 'db.statement': 'DELETE FROM t' },
+      { ...select, 'messaging.system': 'queue' },
+      { 'http.method': 'GET', 'rpc.method': 'Save' },
+      { 'http.method': 'GET', command: 'save' },
+      { 'email.sent': 'maybe' },
+    ]) {
+      expect(of(get, child), JSON.stringify(child)).not.toBe('read_only');
+    }
+    expect(of(get, { 'email.sent': 'true' })).toBe('not_replayable');
+  });
+
+  it('cannot tell when part of the trace is missing', () => {
+    expect(
+      classifyReplayability(trace('t', { attributes: get, parentSpanId: 'gone' })),
+    ).toBe('cant_tell');
   });
 
   it('refuses a recorded write anywhere in the trace', () => {
