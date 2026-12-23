@@ -10,3 +10,4 @@ export * from './schemas.js';
 export * from './step-model.js';
 export * from './validate.js';
 export * from './visual-stage.js';
+export * from './verdict.js';

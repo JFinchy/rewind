@@ -27,13 +27,17 @@ export interface ObserveRequestInput {
   readonly replay: Replayability;
 }
 
-function spanOutcome(span: TelemetrySpan): RequestOutcome {
-  const recorded = span.attributes.filter(
-    (a) => HTTP_STATUS_KEYS.includes(a.key) && a.state !== 'absent',
-  );
-  const codes = recorded.map((a) =>
-    a.state === 'allowed' && /^[1-5]\d\d$/.test(a.display) ? Number(a.display) : undefined,
-  );
+/** Each recorded HTTP status of a span; `undefined` for one that cannot be read. */
+export function spanStatusCodes(span: TelemetrySpan): (number | undefined)[] {
+  return span.attributes
+    .filter((a) => HTTP_STATUS_KEYS.includes(a.key) && a.state !== 'absent')
+    .map((a) =>
+      a.state === 'allowed' && /^[1-5]\d\d$/.test(a.display) ? Number(a.display) : undefined,
+    );
+}
+
+export function spanOutcome(span: TelemetrySpan): RequestOutcome {
+  const codes = spanStatusCodes(span);
   if (span.statusCode === 'error' || codes.some((c) => c !== undefined && c >= 400)) {
     return 'failed';
   }

@@ -27,3 +27,4 @@ export {
   type DeployWindowInput,
   type DeployWindowResult,
 } from './deploy-window.js';
+export { verdict, type VerdictInput } from './verdict.js';
