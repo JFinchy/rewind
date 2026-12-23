@@ -6,7 +6,8 @@ import type {
   NormalizedTrace,
   ReplayPayloadMeta,
 } from '@rewind/core-model';
-import type { RawTelemetrySpan, SessionMasker } from '@rewind/masker';
+import type { RawTelemetryLog,
+  RawTelemetrySpan, SessionMasker } from '@rewind/masker';
 
 const DEFAULT_TEMPO_BASE_URL = 'http://127.0.0.1:3200';
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -401,6 +402,36 @@ function mapOtlpStatusCode(rawStatus: unknown): 'unset' | 'ok' | 'error' {
   return 'unset';
 }
 
+/** Span events carry writes, flags and errors too, so they are kept as logs. */
+function eventLogs(
+  rawEvents: unknown,
+  traceId: string,
+  spanId: string,
+): RawTelemetryLog[] {
+  if (!Array.isArray(rawEvents)) return [];
+  return rawEvents.flatMap((event, index) => {
+    if (!isPlainRecord(event)) return [];
+    const attributes = decodeOtlpAttributes(event['attributes']);
+    // `exception.*` alone says nothing about a write, flag or log branch.
+    if (Object.keys(attributes).every((key) => key.startsWith('exception.'))) return [];
+    const errorType = asNonEmptyString(attributes['exception.type']);
+    if (attributes['error.type'] === undefined && errorType !== undefined) {
+      attributes['error.type'] = errorType;
+    }
+    return [
+      {
+        logId: `event-${spanId}-${String(index)}`,
+        traceId,
+        spanId,
+        timestampUnixNano: normalizeNanoString(event['timeUnixNano']),
+        severity: event['name'] === 'exception' || errorType !== undefined ? 'error' : 'info',
+        body: typeof event['name'] === 'string' ? event['name'] : '',
+        attributes,
+      } satisfies RawTelemetryLog,
+    ];
+  });
+}
+
 /**
  * Parse a Tempo OTLP JSON trace response (`batches[]` or `resourceSpans[]`)
  * into a masked, deterministically ordered `NormalizedTrace`.
@@ -421,6 +452,7 @@ export function parseOtlpTrace(
   masker.assertSafePayloadMeta(payloadMeta);
 
   const rawSpans: RawTelemetrySpan[] = [];
+  const rawLogs: RawTelemetryLog[] = [];
   const discoveredCommitShas = new Set<string>();
 
   const batches: unknown[] = [];
@@ -521,6 +553,7 @@ export function parseOtlpTrace(
           statusCode,
           ...(statusMessage !== undefined ? { statusMessage } : {}),
         });
+        rawLogs.push(...eventLogs(rawSpan['events'], traceId, spanId));
       }
     }
   }
@@ -550,7 +583,7 @@ export function parseOtlpTrace(
       ? { commitSha: resolvedCommitSha }
       : {}),
     spans: rawSpans,
-    logs: [],
+    logs: rawLogs,
     payloadMeta,
   });
 }

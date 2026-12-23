@@ -311,7 +311,10 @@ function decodeJaegerTags(rawTags: unknown): Record<string, unknown> {
     }
     const val = item['value'];
     if (val !== undefined && val !== null) {
-      result[key] = val;
+      // Copies that disagree leave the value unknown; the last one does not win.
+      const earlier = result[key];
+      result[key] =
+        earlier === undefined || String(earlier) === String(val) ? val : '[masked]';
     }
   }
   return result;
