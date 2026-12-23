@@ -1,4 +1,5 @@
 import type { JourneyDefinition } from './journeys.js';
+import type { IncidentServiceDeclaration } from './incident.js';
 import type { MaskedField } from './masking.js';
 import type { SchemaVersion } from './primitives.js';
 
@@ -129,6 +130,7 @@ export interface DomainPackManifest {
   readonly cardFacts?: readonly CardFactDefinition[];
   readonly history?: HistoryDeclaration;
   readonly journeys?: readonly JourneyDefinition[];
+  readonly incidentServices?: readonly IncidentServiceDeclaration[];
 }
 
 /** Port: recognizes one identifier kind. Implementations must be pure. */

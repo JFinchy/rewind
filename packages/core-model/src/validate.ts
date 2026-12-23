@@ -1477,6 +1477,7 @@ const DOMAIN_PACK_KEYS: ReadonlySet<string> = new Set([
   'cardFacts',
   'history',
   'journeys',
+  'incidentServices',
 ]);
 
 const JOURNEY_KEYS: ReadonlySet<string> = new Set([
@@ -1499,6 +1500,42 @@ const HISTORY_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const ATTRIBUTE_NAME_RE = /^[A-Za-z0-9_.-]+$/;
+
+/** These values go into backend URLs, so only plain names are accepted. */
+const INCIDENT_SERVICE_FIELDS: readonly (readonly [string, RegExp, boolean])[] = [
+  ['incidentServiceId', ATTRIBUTE_NAME_RE, true],
+  ['service', ATTRIBUTE_NAME_RE, true],
+  ['repository', /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/, false],
+  ['environment', ATTRIBUTE_NAME_RE, false],
+];
+
+function checkIncidentServices(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    pushError(errors, '$.incidentServices', 'Must be an array');
+    return;
+  }
+  const seen = new Set<unknown>();
+  value.forEach((item: unknown, i) => {
+    const path = `$.incidentServices[${String(i)}]`;
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      return;
+    }
+    checkNoUnknownKeys(item, new Set(INCIDENT_SERVICE_FIELDS.map(([k]) => k)), path, errors);
+    for (const [key, pattern, required] of INCIDENT_SERVICE_FIELDS) {
+      const field = item[key];
+      if (field === undefined && !required) continue;
+      if (typeof field !== 'string' || !pattern.test(field)) {
+        pushError(errors, `${path}.${key}`, 'Must be a plain name');
+      }
+    }
+    if (seen.has(item['incidentServiceId'])) {
+      pushError(errors, `${path}.incidentServiceId`, 'Duplicate service');
+    }
+    seen.add(item['incidentServiceId']);
+  });
+}
 
 const IDENTIFIER_KIND_KEYS: ReadonlySet<string> = new Set([
   'kind',
@@ -1578,6 +1615,7 @@ export function validateDomainPackManifest(
   checkCardFacts(value['cardFacts'], errors);
   checkHistory(value['history'], kinds, errors);
   checkJourneys(value['journeys'], errors);
+  checkIncidentServices(value['incidentServices'], errors);
   return makeResult(value, errors);
 }
 

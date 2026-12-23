@@ -59,6 +59,7 @@ const state = {
   lookupQuery: '',
   lookupResult: null,
   subjectViews: {},
+  incident: null,
 };
 
 let lookupSeq = 0;
@@ -293,6 +294,7 @@ function clearLookup() {
   state.lookupQuery = '';
   state.lookupResult = null;
   state.subjectViews = {};
+  state.incident = null;
 }
 
 /**
@@ -474,6 +476,7 @@ function renderActiveLens() {
         lookupQuery: state.lookupQuery,
         lookupResult: state.lookupResult,
         subjectViews: state.subjectViews,
+        incident: state.incident,
       });
     }
   } else if (state.lens === 'step') {
@@ -705,6 +708,8 @@ function showCase(foundCase) {
 async function handleTraceLookup(query, kind) {
   clearLookup();
   const seq = lookupSeq;
+  // A pasted link is an incident URL, never an identifier; the server decides if it is allowed.
+  if (/^https?:\/\//i.test(query)) return handleIncident(query, seq);
   // Render now, so the previous answer is not shown while this one is pending.
   renderActiveLens();
   const suffix = kind ? `?kind=${encodeURIComponent(kind)}` : '';
@@ -726,6 +731,46 @@ async function handleTraceLookup(query, kind) {
     showToast(`Lookup failed: ${msg}`, 'err');
     renderActiveLens();
   }
+}
+
+/**
+ * Opens an incident by its URL, sent in a header.
+ * @param {string} url
+ * @param {number} seq
+ */
+async function handleIncident(url, seq) {
+  state.incident = { loading: true };
+  renderActiveLens();
+  try {
+    const data = await fetchJson('/api/incident', {
+      headers: { 'x-rewind-incident': encodeURIComponent(url) },
+    });
+    if (seq !== lookupSeq) return;
+    state.incident = { data: data.incident };
+  } catch (err) {
+    if (seq !== lookupSeq) return;
+    state.incident = { error: err instanceof Error ? err.message : 'Request failed' };
+  }
+  renderActiveLens();
+}
+
+/** @param {string} incidentId */
+async function handleBlastRadius(incidentId) {
+  const incident = state.incident;
+  if (!incident) return;
+  const request = { loading: true };
+  incident.blast = request;
+  renderActiveLens();
+  const stale = () => state.incident !== incident || incident.blast !== request;
+  try {
+    const data = await fetchJson(`/api/incidents/${encodeURIComponent(incidentId)}/blast-radius`);
+    if (stale()) return;
+    incident.blast = { data: data.blastRadius };
+  } catch (err) {
+    if (stale()) return;
+    incident.blast = { error: err instanceof Error ? err.message : 'Request failed' };
+  }
+  renderActiveLens();
 }
 
 /**
@@ -1007,6 +1052,7 @@ function bindEvents() {
       onTraceLookup: (query, kind) => void handleTraceLookup(query, kind),
       getLookupQuery: () => state.lookupResult?.query ?? '',
       onSubject: (ref, part) => void handleSubject(ref, part),
+      onBlastRadius: (incidentId) => void handleBlastRadius(incidentId),
       onOpenRow: (traceId, mode) => void handleOpenRow(traceId, mode),
       onCompare: (ref, traceId) => void handleCompare(ref, traceId),
       onJourneyReplay: (ref, journey, run) => void handleJourneyReplay(ref, journey, run),

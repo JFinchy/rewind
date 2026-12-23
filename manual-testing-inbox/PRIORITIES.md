@@ -5,6 +5,7 @@
 ## Important
 
 - [ ] P8 Journeys (Investigate lens) - see `p8-journeys.md`
+- [ ] P9 Incidents, releases and blast radius - see `p9-incidents.md`
 - [ ] P7 Subject card and request history - see `p7-subject-history.md`
 - [ ] P6 Identifier Lookup (Investigate lens) - see `p6-identifier-lookup.md`
 - [ ] P3 Local Workbench UI (`127.0.0.1`) - see `p3-ui-workbench.md`

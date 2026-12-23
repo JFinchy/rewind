@@ -1,5 +1,6 @@
 import { escapeHtml, formatDurationMs, qs, qsa, shortSha } from '../lib/dom.js';
 import { renderJourneys } from '../lib/journey-view.js';
+import { renderIncident } from '../lib/incident-view.js';
 import { renderCard, renderComparison, renderHistory } from '../lib/subject-view.js';
 import { UNMAPPED_MESSAGE } from '../lib/unmapped.js';
 
@@ -224,7 +225,10 @@ export function initTraceView(container, callbacks) {
     const entryId = btn.getAttribute('data-entry-id') ?? undefined;
     const traceId = btn.getAttribute('data-trace-id');
     const ref = btn.getAttribute('data-ref');
-    if (action === 'subject-card' && ref) {
+    const incidentId = btn.getAttribute('data-incident-id');
+    if (action === 'blast-radius' && incidentId) {
+      callbacks.onBlastRadius(incidentId);
+    } else if (action === 'subject-card' && ref) {
       callbacks.onSubject(ref, 'card');
     } else if (action === 'subject-history' && ref) {
       callbacks.onSubject(ref, 'history');
@@ -348,7 +352,7 @@ export function renderLookupResult(result, views = {}) {
  */
 export function renderTraceView(
   container,
-  { activeCase, lookupQuery = '', lookupResult = null, subjectViews = {} }
+  { activeCase, lookupQuery = '', lookupResult = null, subjectViews = {}, incident = null }
 ) {
   if (!activeCase) {
     container.innerHTML = '<div class="empty-state">Select a case to inspect its trace hops and correlated logs.</div>';
@@ -461,7 +465,7 @@ export function renderTraceView(
           id="trace-lookup-input"
           type="search"
           class="lookup-input mono"
-          placeholder="Paste an identifier or trace ID…"
+          placeholder="Paste an identifier, trace ID or incident URL…"
           autocomplete="off"
           value="${escapeHtml(lookupQuery)}"
         />
@@ -470,6 +474,7 @@ export function renderTraceView(
     </div>
 
     ${renderLookupResult(lookupResult, subjectViews)}
+    ${renderIncident(incident)}
 
     <div class="split-2col">
       <div class="pane-left">

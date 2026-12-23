@@ -972,7 +972,10 @@ export function createJaegerAdapter(config: JaegerAdapterConfig): JaegerAdapter 
     }
     const params = new URLSearchParams({
       service: query.service,
-      tags: JSON.stringify({ [query.attribute]: query.value }),
+      // The service is its own parameter; it is not a tag on spans here.
+      ...(query.attribute === 'service.name' && query.value === query.service
+        ? {}
+        : { tags: JSON.stringify({ [query.attribute]: query.value }) }),
       limit: String(query.limit),
       start: String(Math.floor(query.startEpochMs) * 1000),
       end: String(Math.ceil(query.endEpochMs) * 1000),

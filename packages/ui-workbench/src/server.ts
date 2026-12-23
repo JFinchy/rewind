@@ -45,6 +45,12 @@ import {
 } from './explain.js';
 import { buildJourneyReport, createOlderMapLoader, type LoadedRequest } from './journeys.js';
 import {
+  createIncidentService,
+  INCIDENT_HEADER,
+  type TraceSearch,
+  type TraceSearchQuery,
+} from './incident.js';
+import {
   createIdentifierLookup,
   IDENTIFIER_HEADER,
   isLoopbackHostHeader,
@@ -92,6 +98,7 @@ const MAX_TRACE_LOG_LINES = 1000;
 const LOG_WINDOW_SLACK_NANO = 300_000_000_000n;
 const SUBJECT_ROUTE_RE = /^\/api\/subjects\/([0-9a-f]{64})\/(card|history|journeys)$/;
 const TRACE_ROUTE_RE = /^\/api\/traces\/([0-9a-f]{16}|[0-9a-f]{32})\/(case|replay)$/;
+const BLAST_ROUTE_RE = /^\/api\/incidents\/([A-Za-z0-9_-]{1,64})\/blast-radius$/;
 const BACKEND_TRACE_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
 const MIN_TRACE_PREFIX_LENGTH = 8;
 const REVEALED_QUERY_RE = /(?:^|[?&])(?:revealed|unmasked)=true(?:&|$)/i;
@@ -426,6 +433,28 @@ function toCaseSummary(item: WorkbenchCase): WorkbenchCaseSummary {
   };
 }
 
+const ENVIRONMENT_ATTRIBUTES = ['deployment.environment', 'deployment.environment.name'];
+
+function traceStartAndEnvironments(trace: NormalizedTrace): {
+  startEpochMs?: number;
+  environments: readonly string[];
+} {
+  const starts = trace.spans
+    .map((s) => parseNanoBigInt(s.startTimeUnixNano))
+    .filter((t) => t !== undefined);
+  const environments = trace.spans.flatMap((s) =>
+    s.attributes
+      .filter((a) => ENVIRONMENT_ATTRIBUTES.includes(a.key) && a.state === 'allowed')
+      .map((a) => a.display),
+  );
+  return {
+    ...(starts.length > 0
+      ? { startEpochMs: Number(starts.reduce((a, b) => (b < a ? b : a)) / 1_000_000n) }
+      : {}),
+    environments: [...new Set(environments)],
+  };
+}
+
 /** A query that names several cases is never resolved by picking one. */
 type LocalMatch =
   | { readonly status: 'one'; readonly case: WorkbenchCase }
@@ -539,14 +568,26 @@ export function createWorkbenchServer(
   const buildCard = createCardBuilder(options?.domainPack);
   const sensitivePatterns = sensitivePatternsOf(options?.domainPack);
   // Every masker that ingests telemetry knows the pack's sensitive formats.
-  const newMasker = () => createSessionMasker({ sensitivePatterns });
+  // Environment names are needed to compare traces with releases.
+  const newMasker = () =>
+    createSessionMasker({ sensitivePatterns, extraAllowlist: ENVIRONMENT_ATTRIBUTES });
   // One masker for imports and fetched traces: history and journeys match on
   // its fingerprints.
   const importMasker = createSessionMasker({
     sensitivePatterns: sensitivePatternsOf(options?.domainPack),
+    extraAllowlist: ENVIRONMENT_ATTRIBUTES,
   });
   const imported = new Map<string, NormalizedTrace>();
-  const replayability = new Map<string, { verdict: Replayability; method?: string }>();
+  const replayability = new Map<
+    string,
+    {
+      verdict: Replayability;
+      errored: boolean;
+      startEpochMs?: number;
+      environments: readonly string[];
+      method?: string;
+    }
+  >();
   /** Listed trace id to the subjects whose history listed it. Memory only. */
   const historyTraceIds = new Map<string, Set<string>>();
 
@@ -665,6 +706,8 @@ export function createWorkbenchServer(
     const verdict = classifyReplayability({ ...trace, logs: [...trace.logs, ...logs] });
     replayability.set(trace.traceId, {
       verdict: logsIncomplete && verdict === 'read_only' ? 'cant_tell' : verdict,
+      errored: trace.spans.some((span) => span.statusCode === 'error'),
+      ...traceStartAndEnvironments(trace),
       ...(method !== undefined ? { method } : {}),
     });
     return { status: 'found', case: built, trace };
@@ -828,6 +871,16 @@ export function createWorkbenchServer(
     return local.status === 'one' ? { status: 'found', case: local.case } : lookupTrace(traceId);
   }
 
+  /** Make a listed trace openable. Without a subject, it is compared with none. */
+  function rememberTraceId(traceId: string, subject?: string): void {
+    const owners = historyTraceIds.get(traceId) ?? new Set<string>();
+    if (subject !== undefined) owners.add(subject);
+    historyTraceIds.set(traceId, owners);
+    if (historyTraceIds.size > MAX_REMEMBERED_TRACE_IDS) {
+      historyTraceIds.delete(historyTraceIds.keys().next().value!);
+    }
+  }
+
   async function subjectHistory(
     remembered: RememberedSubject,
   ): Promise<RequestHistoryResult> {
@@ -871,13 +924,7 @@ export function createWorkbenchServer(
     const result = combineHistory(
       await Promise.all(sources.map((source) => source.listRequests(query))),
     );
-    for (const row of result.rows) {
-      const owners = historyTraceIds.get(row.traceId) ?? new Set<string>();
-      historyTraceIds.set(row.traceId, owners.add(remembered.nativeId));
-      if (historyTraceIds.size > MAX_REMEMBERED_TRACE_IDS) {
-        historyTraceIds.delete(historyTraceIds.keys().next().value!);
-      }
-    }
+    for (const row of result.rows) rememberTraceId(row.traceId, remembered.nativeId);
     return result;
   }
 
@@ -934,6 +981,92 @@ export function createWorkbenchServer(
       throw err;
     }
   }
+
+  /** Traces of one service in a time window, from imports and backends. */
+  async function findServiceTraces(query: TraceSearchQuery): Promise<TraceSearch> {
+    const ids = new Set<string>();
+    const warnings: string[] = [];
+    let truncated = false;
+    for (const trace of imported.values()) {
+      const inService = trace.spans.some((s) =>
+        s.attributes.some(
+          (a) => a.key === 'service.name' && a.state === 'allowed' && a.display === query.service,
+        ),
+      );
+      const inWindow = trace.spans.some((s) => {
+        const ms = Number((parseNanoBigInt(s.startTimeUnixNano) ?? 0n) / 1_000_000n);
+        return ms >= query.startEpochMs && ms <= query.endEpochMs;
+      });
+      if (inService && inWindow) ids.add(trace.traceId);
+    }
+    if (imported.size > 0) {
+      warnings.push('An imported capture covers only what was exported into it.');
+    }
+    const searchMasker = newMasker();
+    const backends = [
+      ...(options?.tempoUrl !== undefined
+        ? [createTempoAdapter({ baseUrl: options.tempoUrl, masker: searchMasker })]
+        : []),
+      ...(options?.jaegerUrl !== undefined
+        ? [createJaegerAdapter({ baseUrl: options.jaegerUrl, masker: searchMasker })]
+        : []),
+    ];
+    let answered = imported.size > 0;
+    let failed = false;
+    if (options?.tempoUrl !== undefined) {
+      warnings.push('Tempo search may return only part of the matching traces.');
+    }
+    for (const backend of backends) {
+      try {
+        const answer = await backend.search({
+          ...query,
+          attribute: 'service.name',
+          value: query.service,
+        });
+        if (answer.status !== 'ok') {
+          truncated = true;
+          warnings.push(answer.reason);
+          continue;
+        }
+        answered = true;
+        if (answer.traces.length >= query.limit) truncated = true;
+        for (const trace of answer.traces) ids.add(trace.traceId);
+      } catch {
+        failed = true;
+        truncated = true;
+        warnings.push('A telemetry backend did not answer; traces may be missing.');
+      }
+    }
+    if (failed && ids.size === 0) {
+      return { status: 'error', reason: 'A telemetry backend did not answer.' };
+    }
+    if (!answered) {
+      return { status: 'unsupported', reason: 'No telemetry backend or capture can be searched.' };
+    }
+    const traceIds = [...ids];
+    for (const id of traceIds) rememberTraceId(id);
+    return { status: 'ok', traceIds, truncated, warnings };
+  }
+
+  const incidents = createIncidentService({
+    ...(options?.incidentAdapter !== undefined ? { adapter: options.incidentAdapter } : {}),
+    ...(options?.deploysAdapter !== undefined ? { deploys: options.deploysAdapter } : {}),
+    ...(options?.domainPack !== undefined ? { pack: options.domainPack } : {}),
+    sensitivePatterns,
+    findTraces: findServiceTraces,
+    openTrace: async (traceId) => {
+      const answer = await openHistoryTrace(traceId);
+      if (answer.status !== 'found') return undefined;
+      const known = replayability.get(answer.case.traceId);
+      if (known === undefined) return { case: answer.case };
+      return {
+        case: answer.case,
+        failed: known.errored,
+        environments: known.environments,
+        ...(known.startEpochMs !== undefined ? { startEpochMs: known.startEpochMs } : {}),
+      };
+    },
+  });
 
   /** Card, history, per-trace and comparison routes. Returns false if unmatched. */
   async function handleInvestigateRoute(
@@ -1250,6 +1383,28 @@ export function createWorkbenchServer(
     }
 
     if (await handleInvestigateRoute(parsedUrl, res, headOnly)) return;
+
+    if (pathname === '/api/incident') {
+      // The URL is pasted text, so it travels in a header like an identifier.
+      const raw = readIdentifierHeader(req.headers[INCIDENT_HEADER]);
+      if (parsedUrl.search !== '' || raw === undefined) {
+        sendJson(res, 400, { error: `Send the incident URL in the ${INCIDENT_HEADER} header` }, headOnly);
+        return;
+      }
+      sendJson(res, 200, { incident: await incidents.open(raw) }, headOnly);
+      return;
+    }
+
+    const blastRoute = BLAST_ROUTE_RE.exec(pathname);
+    if (blastRoute !== null) {
+      const answer = await incidents.blastRadius(blastRoute[1]!);
+      if (answer === undefined) {
+        sendJson(res, 404, { error: 'Unknown incident. Open its URL again.' }, headOnly);
+      } else {
+        sendJson(res, 200, { blastRadius: answer }, headOnly);
+      }
+      return;
+    }
 
     if (pathname === '/api/trace/lookup') {
       const idQuery = parsedUrl.searchParams.get('id')?.trim() ?? '';

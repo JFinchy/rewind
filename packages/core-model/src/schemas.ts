@@ -730,6 +730,23 @@ const DOMAIN_PACK_MANIFEST_SCHEMA: JsonSchemaDocument = {
         },
       },
     },
+    incidentServices: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['incidentServiceId', 'service'],
+        properties: {
+          incidentServiceId: { type: 'string', pattern: '^[A-Za-z0-9_.-]+$' },
+          service: { type: 'string', pattern: '^[A-Za-z0-9_.-]+$' },
+          repository: {
+            type: 'string',
+            pattern: '^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$',
+          },
+          environment: { type: 'string', pattern: '^[A-Za-z0-9_.-]+$' },
+        },
+      },
+    },
   },
 };
 

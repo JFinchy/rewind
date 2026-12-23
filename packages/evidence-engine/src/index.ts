@@ -20,3 +20,9 @@ export {
   type ObserveRequestInput,
   type RunJourneyInput,
 } from './journey.js';
+export {
+  DEPLOY_WINDOW_RULE_ID,
+  evaluateDeployWindow,
+  type DeployWindowInput,
+  type DeployWindowResult,
+} from './deploy-window.js';

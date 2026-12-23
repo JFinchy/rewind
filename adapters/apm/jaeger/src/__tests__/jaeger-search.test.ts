@@ -54,3 +54,14 @@ describe('Jaeger search', () => {
     expect(urls).toEqual([]);
   });
 });
+
+it('searches a whole service without a service.name tag', async () => {
+  const urls: string[] = [];
+  await adapter({ data: [] }, 200, urls).search({
+    ...query,
+    attribute: 'service.name',
+    value: 'shop',
+  });
+  expect(urls[0]).toContain('service=shop');
+  expect(urls[0]).not.toContain('tags=');
+});

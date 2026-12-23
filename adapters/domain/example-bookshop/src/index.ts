@@ -66,6 +66,14 @@ export const BOOKSHOP_MANIFEST: DomainPackManifest = {
       ],
     },
   ],
+  incidentServices: [
+    {
+      incidentServiceId: 'PBOOKWEB',
+      service: 'bookshop-web',
+      repository: 'example-org/bookshop-web',
+      environment: 'production',
+    },
+  ],
 };
 
 /** Synthetic card rows. `loyalty_points` is deliberately missing for one. */
