@@ -73,10 +73,9 @@ export async function buildJourneyReport(input: JourneyReportInput): Promise<Jou
     });
   }
 
-  const steps = journeys.flatMap((j) => j.steps);
-  const missing = steps.length > 0 && detectStaleSteps(steps, input.headMaps, []).some(
-    (s) => s.status !== 'current',
-  );
+  const stalenessOf = (journey: JourneyDefinition, older: readonly CodeMap[]) =>
+    detectStaleSteps(journey.steps, input.headMaps, older, journey.appId);
+  const missing = journeys.some((j) => stalenessOf(j, []).some((s) => s.status !== 'current'));
   const older = missing ? await input.olderMaps() : [];
   const historyComplete = isHistoryComplete(history);
   const unexamined = requests.filter((r) => r.entry === undefined).length;
@@ -84,7 +83,7 @@ export async function buildJourneyReport(input: JourneyReportInput): Promise<Jou
   return {
     status: history.status,
     journeys: journeys.map((journey) => {
-      const staleness: StepStaleness[] = detectStaleSteps(journey.steps, input.headMaps, older);
+      const staleness: StepStaleness[] = stalenessOf(journey, older);
       return {
         journeyId: journey.id,
         label: journey.label,

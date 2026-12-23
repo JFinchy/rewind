@@ -40,6 +40,24 @@ export function nextReplayStep(steps, from = 0) {
   return { index: steps.length, step: null, passed };
 }
 
+/**
+ * Plays the next read-only step of a run and remembers where it got to. The
+ * position lives on the loaded journeys, so reloading them drops it, and a
+ * replay that was discarded or refused starts the run over.
+ * @param {{ journeys?: any }} view
+ * @param {string} key Which run.
+ * @param {{ steps: any[] }} run
+ * @param {(traceId: string) => Promise<boolean>} open Resolves true once shown.
+ */
+export async function playNextStep(view, key, run, open) {
+  const cursors = (view.journeys.cursors ??= {});
+  const next = nextReplayStep(run.steps, cursors[key] ?? 0);
+  delete cursors[key];
+  // After the last step there is nothing to remember: the next click restarts.
+  if (next.step && (await open(next.step.traceId))) cursors[key] = next.index + 1;
+  return next;
+}
+
 function stepRow(step) {
   const id = step.traceId ? escapeHtml(step.traceId) : '';
   const actions = !step.traceId

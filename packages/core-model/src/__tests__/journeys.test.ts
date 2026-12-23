@@ -14,6 +14,8 @@ const manifest = (journeys: unknown) => ({
 describe('journey declarations', () => {
   it('accepts a well formed journey', () => {
     expect(validateDomainPackManifest(manifest([journey])).ok).toBe(true);
+    expect(validateDomainPackManifest(manifest([{ ...journey, appId: 'shop' }])).ok).toBe(true);
+    expect(validateDomainPackManifest(manifest([{ ...journey, appId: '' }])).ok).toBe(false);
   });
 
   for (const [name, bad] of [

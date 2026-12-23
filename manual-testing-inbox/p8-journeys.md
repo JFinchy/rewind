@@ -38,7 +38,7 @@ require("fs").writeFileSync(file, JSON.stringify({ resourceSpans: [{
   scopeSpans: [{ spans: [span(1, "GET", "/api/books"), span(2, "POST", "/api/cart")] }],
 }] }));
 ' "$(git -C "$SHOP" rev-parse HEAD)" "$SHOP/capture.json"
-npm run ui -- --repo "$SHOP" --app shop --otlp "$SHOP/capture.json" \
+npm run ui -- --repo "$SHOP" --app bookshop --otlp "$SHOP/capture.json" \
   --pack adapters/domain/example-bookshop/dist/index.js
 ```
 

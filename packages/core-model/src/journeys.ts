@@ -42,6 +42,11 @@ export interface JourneyStepDefinition {
 export interface JourneyDefinition {
   readonly id: string;
   readonly label: string;
+  /**
+   * The app whose code serves the steps. Without it, staleness can be told only
+   * when a single app is loaded.
+   */
+  readonly appId?: string;
   readonly steps: readonly JourneyStepDefinition[];
   /** Longest pause between two requests of one run when no key joins them. */
   readonly maxGapMs: number;
@@ -57,6 +62,8 @@ export interface JourneyRequest {
   readonly keys?: Readonly<Record<string, string>>;
   /** Absent: what this request served can't be told. */
   readonly entry?: {
+    /** The app of the code map that named the entry. */
+    readonly appId?: string;
     readonly kind: EntryPointKind;
     readonly label: string;
     readonly symbol: string;

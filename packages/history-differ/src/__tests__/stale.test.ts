@@ -50,4 +50,26 @@ describe('stale journey steps', () => {
     const otherApp = { ...before, manifest: { appId: 'other' } } as CodeMap;
     expect(status(map(), [otherApp])!.status).toBe('cant_tell');
   });
+
+  const at = (appId: string, commitSha: string, ...eps: EntryPoint[]) =>
+    ({ ...map(...eps), manifest: { appId, commitSha } }) as unknown as CodeMap;
+  const statusOf = (heads: CodeMap[], appId?: string, older: CodeMap[] = []) =>
+    detectStaleSteps([step], heads, older, appId)[0]!.status;
+
+  it("looks only at the journey's app", () => {
+    const other = at('other', 'a', ep('POST /pay', 'pay'));
+    const shop = at('shop', 'b');
+    expect(statusOf([other, shop], 'shop')).toBe('cant_tell');
+    expect(statusOf([other, shop], 'shop', [at('other', 'z', ep('POST /pay', 'pay'))])).toBe('cant_tell');
+    expect(statusOf([other, shop], 'shop', [before])).toBe('removed');
+    expect(statusOf([other], 'shop')).toBe('cant_tell');
+    // Without a named app, two loaded apps cannot be told apart.
+    expect(statusOf([other, shop])).toBe('cant_tell');
+  });
+
+  it("is can't tell when several commits of the app are loaded", () => {
+    const has = at('shop', 'a', ep('POST /pay', 'pay'));
+    expect(statusOf([has], 'shop')).toBe('current');
+    expect(statusOf([has, at('shop', 'b')], 'shop', [before])).toBe('cant_tell');
+  });
 });

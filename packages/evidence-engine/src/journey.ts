@@ -100,7 +100,12 @@ export function observeRequest(input: ObserveRequestInput): JourneyRequest {
     .map(spanOutcome);
   return {
     ...base,
-    entry: { kind: entry.kind, label: entry.label, symbol: entry.symbol },
+    entry: {
+      appId: map.manifest.appId,
+      kind: entry.kind,
+      label: entry.label,
+      symbol: entry.symbol,
+    },
     outcome: outcomes.includes('failed')
       ? 'failed'
       : outcomes.every((o) => o === 'succeeded')
@@ -142,10 +147,15 @@ function splitByGap(items: readonly Placed[], maxGapMs: number): Placed[][] {
   return groups;
 }
 
-function serves(request: JourneyRequest, step: JourneyStepDefinition): boolean {
+function serves(
+  request: JourneyRequest,
+  step: JourneyStepDefinition,
+  appId: string | undefined,
+): boolean {
   const entry = request.entry;
   return (
     entry !== undefined &&
+    (appId === undefined || entry.appId === appId) &&
     entry.kind === step.entryKind &&
     (entry.label === step.entry || entry.symbol === step.entry)
   );
@@ -181,7 +191,7 @@ export function runJourney(
   const keyed = (r: JourneyRequest) =>
     attribute === undefined ? undefined : r.keys?.[attribute];
   const keyOf = (p: Placed) => keyed(p.request);
-  const relevant = placed.filter((p) => definition.steps.some((s) => serves(p.request, s)));
+  const relevant = placed.filter((p) => definition.steps.some((s) => serves(p.request, s, definition.appId)));
   const unexamined = placed.filter((p) => p.request.entry === undefined);
 
   const byKey = new Map<string, Placed[]>();
@@ -217,9 +227,9 @@ export function runJourney(
         (r) =>
           !members.has(r) &&
           (keyed(r) === undefined || keyed(r) === runKey) &&
-          (r.entry === undefined || serves(r, step)),
+          (r.entry === undefined || serves(r, step, definition.appId)),
       );
-    const matches = definition.steps.map((step) => items.filter((p) => serves(p.request, step)));
+    const matches = definition.steps.map((step) => items.filter((p) => serves(p.request, step, definition.appId)));
 
     const steps = definition.steps.map((step, index): JourneyStepResult => {
       const common = { stepId: step.id, label: step.label, attempts: matches[index]!.length };
@@ -296,7 +306,7 @@ export function suggestJourneys(
       (p, i) => i === 0 || p.request.entry!.label !== group[i - 1]!.request.entry!.label,
     );
     const known = declared.some(
-      (j) => j.steps.length === run.length && j.steps.every((s, i) => serves(run[i]!.request, s)),
+      (j) => j.steps.length === run.length && j.steps.every((s, i) => serves(run[i]!.request, s, j.appId)),
     );
     if (run.length < 2 || known) continue;
     const entries = run.map((p) => p.request.entry!.label);

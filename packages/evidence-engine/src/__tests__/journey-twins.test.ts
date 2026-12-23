@@ -288,6 +288,31 @@ describe('skipped', () => {
   });
 });
 
+describe("a journey of one app", () => {
+  const shop: JourneyDefinition = { ...journey, appId: 'shop' };
+  const from = (appId?: string) =>
+    run([{ ...books, entry: { ...books.entry!, ...(appId ? { appId } : {}) } }], {
+      definition: shop,
+    }).length;
+
+  it("counts only that app's requests", () => {
+    expect(from('shop')).toBe(1);
+    expect(from('admin')).toBe(0);
+    expect(from()).toBe(0);
+  });
+
+  it('records the app of the map that named the entry', () => {
+    const named = { ...map, manifest: { commitSha: SHA, appId: 'shop' } } as CodeMap;
+    const observed = observeRequest({
+      trace: trace([span('GET /books')]),
+      map: named,
+      correlationAttributes: [],
+      replay: 'read_only',
+    });
+    expect(observed.entry?.appId).toBe('shop');
+  });
+});
+
 describe('suggested journeys', () => {
   const twice = [books, cart, request('4', 9000, 'GET /books'), request('5', 9100, 'POST /cart')];
 

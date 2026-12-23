@@ -1482,6 +1482,7 @@ const DOMAIN_PACK_KEYS: ReadonlySet<string> = new Set([
 const JOURNEY_KEYS: ReadonlySet<string> = new Set([
   'id',
   'label',
+  'appId',
   'steps',
   'maxGapMs',
   'correlationAttribute',
@@ -1665,6 +1666,7 @@ function checkJourneys(value: unknown, errors: ValidationError[]): void {
       journeyIds.add(id);
     }
     checkNonEmptyString(item, 'label', path, errors);
+    if (item['appId'] !== undefined) checkNonEmptyString(item, 'appId', path, errors);
     const gap = item['maxGapMs'];
     if (typeof gap !== 'number' || !Number.isSafeInteger(gap) || gap <= 0) {
       pushError(errors, `${path}.maxGapMs`, 'Must be a positive integer');

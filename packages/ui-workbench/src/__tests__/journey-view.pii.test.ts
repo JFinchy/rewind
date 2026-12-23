@@ -55,3 +55,34 @@ describe('journey replay', () => {
     expect(html).not.toContain('<b>');
   });
 });
+
+describe('the replay cursor', () => {
+  const part = () => ({ data: {} });
+  const played: string[] = [];
+  const open = (ok: boolean) => async (id: string) => {
+    played.push(id);
+    return ok;
+  };
+  const run = { steps: [step('One', { traceId: '1' }), step('Two', { traceId: '2' })] };
+
+  it('advances only when a replay was shown', async () => {
+    const { playNextStep } = await load();
+    const view = { journeys: part() };
+    played.length = 0;
+    await playNextStep(view, '0:0', run, open(true));
+    await playNextStep(view, '0:0', run, open(false));
+    await playNextStep(view, '0:0', run, open(true));
+    // The discarded second replay starts the run over.
+    expect(played).toEqual(['1', '2', '1']);
+  });
+
+  it('starts over after the journeys are loaded again', async () => {
+    const { playNextStep } = await load();
+    const view = { journeys: part() };
+    played.length = 0;
+    await playNextStep(view, '0:0', run, open(true));
+    view.journeys = part();
+    await playNextStep(view, '0:0', run, open(true));
+    expect(played).toEqual(['1', '1']);
+  });
+});

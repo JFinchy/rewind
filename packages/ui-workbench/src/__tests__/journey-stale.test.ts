@@ -85,7 +85,7 @@ describe('journeys over a real repository', () => {
       host: '127.0.0.1',
       port: 0,
       domainPack,
-      repoConfigs: [{ repoPath: repo, appId: 'shop' }],
+      repoConfigs: [{ repoPath: repo, appId: 'bookshop' }],
       otlpFiles: [capture(head)],
     });
     await server.start();

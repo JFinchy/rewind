@@ -709,6 +709,7 @@ const DOMAIN_PACK_MANIFEST_SCHEMA: JsonSchemaDocument = {
         properties: {
           id: { type: 'string', minLength: 1 },
           label: { type: 'string', minLength: 1 },
+          appId: { type: 'string', minLength: 1 },
           maxGapMs: { type: 'integer', minimum: 1 },
           correlationAttribute: { type: 'string', pattern: '^[A-Za-z0-9_.-]+$' },
           steps: {

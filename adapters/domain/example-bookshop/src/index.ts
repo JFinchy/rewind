@@ -56,6 +56,7 @@ export const BOOKSHOP_MANIFEST: DomainPackManifest = {
     {
       id: 'buy-a-book',
       label: 'Buy a book',
+      appId: 'bookshop',
       maxGapMs: 30 * 60 * 1000,
       correlationAttribute: 'bookshop.checkout_id',
       steps: [

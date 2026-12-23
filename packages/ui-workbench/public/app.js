@@ -7,7 +7,7 @@ import {
   showToast,
   writeHashState,
 } from './lib/dom.js';
-import { nextReplayStep } from './lib/journey-view.js';
+import { playNextStep } from './lib/journey-view.js';
 import { lookupState, toggleCompare } from './lib/lookup-state.js';
 import { initHistoryView, renderHistoryView } from './lenses/history.js';
 import { initPrView, renderPrView } from './lenses/pr.js';
@@ -758,6 +758,7 @@ let rowSeq = 0;
  * Opens a history row in Step-Through, or plays it back in the Visual Stage.
  * @param {string} traceId
  * @param {'case' | 'replay'} mode
+ * @returns {Promise<boolean>} True once the request is on screen.
  */
 async function handleOpenRow(traceId, mode) {
   const generation = lookupSeq;
@@ -765,14 +766,16 @@ async function handleOpenRow(traceId, mode) {
   const stale = () => generation !== lookupSeq || seq !== rowSeq;
   try {
     const data = await fetchJson(`/api/traces/${encodeURIComponent(traceId)}/${mode}`);
-    if (stale()) return;
+    if (stale()) return false;
     showCase(data.case);
     if (mode === 'replay') showToast('Playing back the captured trace. Nothing is re-sent.', 'info');
     switchLens(mode === 'replay' ? 'stage' : 'step');
+    return true;
   } catch (err) {
-    if (stale()) return;
+    if (stale()) return false;
     showToast(err instanceof Error ? err.message : 'Unable to open the request', 'err');
     renderActiveLens();
+    return false;
   }
 }
 
@@ -787,17 +790,11 @@ async function handleJourneyReplay(ref, journeyIndex, runIndex) {
   const view = state.subjectViews[ref];
   const run = view?.journeys?.data?.journeys[journeyIndex]?.runs[runIndex];
   if (!run) return;
-  const cursors = (view.replayCursors ??= {});
-  const key = `${journeyIndex}:${runIndex}`;
-  const next = nextReplayStep(run.steps, cursors[key] ?? 0);
-  // After the last step the next click starts again.
-  cursors[key] = next.step ? next.index + 1 : 0;
+  const next = await playNextStep(view, `${journeyIndex}:${runIndex}`, run, (traceId) =>
+    handleOpenRow(traceId, 'replay')
+  );
   if (next.passed.length > 0) showToast(next.passed.join('; '), 'info');
-  if (!next.step) {
-    showToast('No further read-only step in this run.', 'info');
-    return;
-  }
-  await handleOpenRow(next.step.traceId, 'replay');
+  if (!next.step) showToast('No further read-only step in this run.', 'info');
 }
 
 /**
