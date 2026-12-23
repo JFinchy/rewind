@@ -17,6 +17,7 @@ export interface UnmappedCaseInput {
   readonly statusLabel: string;
   readonly totalDurationMs: number;
   readonly hops: readonly WorkbenchTraceHop[];
+  readonly loadedCommits: readonly string[];
 }
 
 /**
@@ -25,8 +26,14 @@ export interface UnmappedCaseInput {
  */
 export function buildUnmappedCase(input: UnmappedCaseInput): WorkbenchCase {
   const { trace } = input;
-  // The recorded commit is free text from telemetry; show it only if it is one.
-  const commitSha = /^[0-9a-f]{7,64}$/i.test(trace.commitSha ?? '') ? trace.commitSha! : 'unknown';
+  // The recorded commit is free text from telemetry. Digits alone could be any
+  // number, so it is shown only with a hex letter or if it is a loaded commit.
+  const recorded = trace.commitSha ?? '';
+  const commitSha =
+    /^[0-9a-f]{7,64}$/i.test(recorded) &&
+    (/[a-f]/i.test(recorded) || input.loadedCommits.includes(recorded))
+      ? recorded
+      : 'unknown';
   const appId = 'unknown';
   const entryPointId = 'unmapped';
   return {

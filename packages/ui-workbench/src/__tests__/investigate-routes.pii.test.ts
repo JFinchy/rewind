@@ -186,6 +186,139 @@ describe('request history from a backend', () => {
   });
 });
 
+/** A stand-in Loki. `answer` is the status and body of every query. */
+async function lokiBackend(status: number, answer: unknown) {
+  const urls: string[] = [];
+  const mock = http.createServer((req, res) => {
+    urls.push(decodeURIComponent(req.url ?? ''));
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer));
+  });
+  await new Promise<void>((r) => mock.listen(0, '127.0.0.1', r));
+  cleanups.push(() => mock.close());
+  const address = mock.address();
+  const port = typeof address === 'object' && address !== null ? address.port : 0;
+  return { url: `http://127.0.0.1:${port}`, urls };
+}
+
+function lokiLines(...lines: object[]) {
+  return {
+    status: 'success',
+    data: {
+      resultType: 'streams',
+      result: [
+        {
+          stream: { service_name: 'bookshop-web' },
+          values: lines.map((line, i) => [
+            String(1_700_000_000_000_000_000n + BigInt(i)),
+            JSON.stringify({ trace_id: READ_ID, message: 'step', ...line }),
+          ]),
+        },
+      ],
+    },
+  };
+}
+
+describe('playback is judged over logs as well as spans', () => {
+  async function replayWith(status: number, answer: unknown) {
+    const jaeger = await backend();
+    const loki = await lokiBackend(status, answer);
+    await boot({ jaegerUrl: jaeger.url, lokiUrl: loki.url });
+    await get(`/api/subjects/${await hexRef(EMAIL)}/history`);
+    const replay = await get(`/api/traces/${READ_ID}/replay`);
+    return { replay, urls: loki.urls };
+  }
+
+  it('plays back a GET whose logs were all read and show no write', async () => {
+    const { replay, urls } = await replayWith(200, lokiLines({}));
+    expect(replay.status).toBe(200);
+    expect(urls[0]).toContain('limit=1000');
+    expect(urls[0]).toContain('start=1699999700000000000');
+  });
+
+  it.each([{ 'db.operation': 'DELETE' }, { 'email.sent': 'true' }])(
+    'refuses a GET with a log recording %o',
+    async (attributes) => {
+      const { replay } = await replayWith(200, lokiLines({ attributes }));
+      expect(replay.status).toBe(403);
+      expect(replay.body.error).toMatch(/Not replayable/);
+    },
+  );
+
+  it.each([
+    ['the log backend fails', 500, {}],
+    ['the answer has no result list', 200, { status: 'success' }],
+    ['the line limit is reached', 200, lokiLines(...Array.from({ length: 1000 }, () => ({})))],
+  ])("can't tell when %s", async (_name, status, answer) => {
+    const { replay } = await replayWith(status, answer);
+    expect(replay.status).toBe(403);
+    expect(replay.body.error).toMatch(/Can't tell/);
+  });
+});
+
+describe('a mapped trace describes only itself', () => {
+  async function open(method: string, route?: string) {
+    const trace = jaegerTrace(READ_ID, method);
+    if (route !== undefined) trace.spans[0]!.tags.push({ key: 'http.route', value: route });
+    const mock = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [trace] }));
+    });
+    await new Promise<void>((r) => mock.listen(0, '127.0.0.1', r));
+    cleanups.push(() => mock.close());
+    const address = mock.address();
+    const port = typeof address === 'object' && address !== null ? address.port : 0;
+    await boot({ jaegerUrl: `http://127.0.0.1:${port}` });
+    return (await get('/api/lookup', READ_ID)).body.case;
+  }
+
+  it('inherits no operation, subtitle or branch from the case it borrows code from', async () => {
+    const found = await open('GET');
+    const { body } = await get('/api/workbench');
+    const sample = (
+      await get(`/api/cases/${body.cases.find((c: { source: string }) => c.source !== 'live_otel').id}`)
+    ).body.case;
+    expect(found.unmapped).toBeUndefined();
+    expect(found.commitSha).toBe(sample.commitSha);
+    for (const key of ['subtitle', 'operationText', 'branchLabel', 'title', 'statusLabel']) {
+      expect(found[key]).not.toBe(sample[key]);
+    }
+    expect(found.operationFields).toEqual([]);
+    expect(found.operationKind).toBe('Unknown');
+    expect(found.operationText).toBe("Can't tell which entry point this trace ran");
+    expect(found.branchLabel).toBe('unknown');
+    expect(found.sandboxFlags).toBeUndefined();
+  });
+});
+
+describe('comparing requests', () => {
+  it('refuses two requests of different subjects', async () => {
+    const byCustomer: DomainPack = withAdapter({
+      resolveSubject: async (id) => ({
+        status: 'found',
+        nativeIds: [id.value.startsWith('ada') ? 'CUS-0001' : 'CUS-0002'],
+      }),
+    });
+    const other = http.createServer((req, res) => {
+      const url = decodeURIComponent(req.url ?? '');
+      const id = url.includes('CUS-0002') || url.includes(WRITE_ID) ? WRITE_ID : READ_ID;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [jaegerTrace(id, 'GET')] }));
+    });
+    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+    cleanups.push(() => other.close());
+    const address = other.address();
+    const port = typeof address === 'object' && address !== null ? address.port : 0;
+    await boot({ jaegerUrl: `http://127.0.0.1:${port}`, domainPack: byCustomer });
+    await get(`/api/subjects/${await hexRef(EMAIL)}/history`);
+    await get(`/api/subjects/${await hexRef('bob.reader@example.com')}/history`);
+    const res = await get(`/api/compare?left=${READ_ID}&right=${WRITE_ID}`);
+    expect(res.status).toBe(409);
+    expect(res.body.comparison).toBeUndefined();
+    expect((await get(`/api/compare?left=${READ_ID}&right=${READ_ID}`)).status).toBe(200);
+  });
+});
+
 describe('request history from an imported capture', () => {
   function capture(): string {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-otlp-'));
@@ -242,6 +375,15 @@ describe('request history from an imported capture', () => {
 });
 
 describe('a trace no loaded code can explain', () => {
+  it('does not display a commit made only of digits', async () => {
+    const digits = '4111111111111111';
+    const mock = await backend(200, digits);
+    await boot({ jaegerUrl: mock.url });
+    const res = await get('/api/lookup', READ_ID);
+    expect(res.body.case.commitSha).toBe('unknown');
+    expect(res.text).not.toContain(digits);
+  });
+
   for (const [label, sha] of [
     ['records no commit', null],
     ['records a commit no case has', 'f'.repeat(40)],

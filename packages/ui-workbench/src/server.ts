@@ -32,7 +32,7 @@ import {
   type TelemetryLog,
   type TelemetrySpan,
 } from '@rewind/core-model';
-import { stepThrough } from '@rewind/evidence-engine';
+import { stepThrough, evaluateEntrySpanMatch } from '@rewind/evidence-engine';
 import { createSessionMasker } from '@rewind/masker';
 import {
   buildCaseFromGitRepo,
@@ -86,6 +86,9 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 4310;
 const MAX_CACHED_LIVE_CASES = 20;
 const MAX_REMEMBERED_TRACE_IDS = 2000;
+const MAX_TRACE_LOG_LINES = 1000;
+/** Logs are read this far either side of a trace's spans. */
+const LOG_WINDOW_SLACK_NANO = 300_000_000_000n;
 const SUBJECT_ROUTE_RE = /^\/api\/subjects\/([0-9a-f]{64})\/(card|history)$/;
 const TRACE_ROUTE_RE = /^\/api\/traces\/([0-9a-f]{16}|[0-9a-f]{32})\/(case|replay)$/;
 const BACKEND_TRACE_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
@@ -129,6 +132,19 @@ function parseNanoBigInt(raw: string): bigint | undefined {
   } catch {
     return undefined;
   }
+}
+
+function logWindow(trace: NormalizedTrace): { startUnixNano?: string; endUnixNano?: string } {
+  const starts = trace.spans.flatMap((s) => parseNanoBigInt(s.startTimeUnixNano) ?? []);
+  const ends = trace.spans.flatMap((s) => parseNanoBigInt(s.endTimeUnixNano) ?? []);
+  if (starts.length === 0 || ends.length === 0) return {};
+  const first = starts.reduce((a, b) => (b < a ? b : a));
+  const last = ends.reduce((a, b) => (b > a ? b : a));
+  const start = first > LOG_WINDOW_SLACK_NANO ? first - LOG_WINDOW_SLACK_NANO : 0n;
+  return {
+    startUnixNano: start.toString(),
+    endUnixNano: (last + LOG_WINDOW_SLACK_NANO).toString(),
+  };
 }
 
 function computeSpanDurationMs(span: TelemetrySpan): number {
@@ -529,7 +545,8 @@ export function createWorkbenchServer(
   });
   const imported = new Map<string, NormalizedTrace>();
   const replayability = new Map<string, { verdict: Replayability; method?: string }>();
-  const historyTraceIds = new Set<string>();
+  /** Listed trace id to the subjects whose history listed it. Memory only. */
+  const historyTraceIds = new Map<string, Set<string>>();
 
   function knownEntryNames(): ReadonlySet<string> {
     return new Set(
@@ -630,12 +647,22 @@ export function createWorkbenchServer(
     return buildTraceCase(trace, query, masker);
   }
 
-  /** Check a case built from a trace and remember what playback may rely on. */
-  function registered(trace: NormalizedTrace, built: WorkbenchCase): LiveLookup {
+  /**
+   * Check a case built from a trace and remember what playback may rely on.
+   * Playback is judged over the spans and every log gathered for the trace; if
+   * those logs could not all be read, a read-only verdict is not known.
+   */
+  function registered(
+    trace: NormalizedTrace,
+    logs: readonly TelemetryLog[],
+    logsIncomplete: boolean,
+    built: WorkbenchCase,
+  ): LiveLookup {
     validateRegisteredCase(built);
     const method = rootRequestMethod(trace);
+    const verdict = classifyReplayability({ ...trace, logs: [...trace.logs, ...logs] });
     replayability.set(trace.traceId, {
-      verdict: classifyReplayability(trace),
+      verdict: logsIncomplete && verdict === 'read_only' ? 'cant_tell' : verdict,
       ...(method !== undefined ? { method } : {}),
     });
     return { status: 'found', case: built };
@@ -650,16 +677,26 @@ export function createWorkbenchServer(
     try {
       let lokiLogs: readonly TelemetryLog[] = [];
       let logsUnavailable = false;
+      let logsTruncated = false;
       if (options?.lokiUrl !== undefined && source === 'live_otel') {
         const loki = createLokiAdapter({
           baseUrl: options.lokiUrl,
           masker,
         });
-        lokiLogs = await loki.queryLogsByTraceId(query).catch(() => {
-          logsUnavailable = true;
-          return [];
-        });
+        lokiLogs = await loki
+          .queryLogsByTraceId(query, {
+            ...logWindow(trace),
+            limit: MAX_TRACE_LOG_LINES,
+            onIncomplete: () => {
+              logsTruncated = true;
+            },
+          })
+          .catch(() => {
+            logsUnavailable = true;
+            return [];
+          });
       }
+      const logsIncomplete = logsUnavailable || logsTruncated;
 
       const isLive = source === 'live_otel';
       const id = `${isLive ? 'live' : 'imported'}-${trace.traceId.slice(0, 12)}`;
@@ -668,6 +705,7 @@ export function createWorkbenchServer(
         ...(trace.spans.some((s) => s.statusCode === 'error') ? ['Error'] : []),
         'Masked',
         ...(logsUnavailable ? ['Logs unavailable'] : []),
+        ...(logsTruncated ? ['Logs incomplete'] : []),
       ].join(' · ');
       const correlatedLogs = lokiLogs.length > 0 ? lokiLogs : trace.logs;
       const { totalDurationMs, hops } = deriveLiveTraceDurationAndHops(trace);
@@ -692,8 +730,9 @@ export function createWorkbenchServer(
           statusLabel,
           totalDurationMs,
           hops,
+          loadedCommits: [...cases.values()].filter((c) => !isTraceCase(c)).map((c) => c.commitSha),
         });
-        return registered(trace, unmapped);
+        return registered(trace, lokiLogs, logsIncomplete, unmapped);
       }
 
       const stepModel = stepThrough({
@@ -726,17 +765,30 @@ export function createWorkbenchServer(
         historyLedger,
       });
 
-      const { sandboxFlags: _omittedSandboxFlags, ...templateWithoutSandbox } =
-        templateCase;
+      // Built field by field: what the loaded case says about its own trace
+      // (operation, subtitle, branch) is never carried over to this one.
+      const { appId } = templateCase.codeMap.manifest;
+      const matchedEntries = templateCase.codeMap.entryPoints.filter(
+        (ep) => evaluateEntrySpanMatch(ep, trace).matched,
+      );
+      const entry = matchedEntries.length === 1 ? matchedEntries[0] : undefined;
+      const operationText = entry?.label ?? "Can't tell which entry point this trace ran";
       const liveCase: WorkbenchCase = {
-        ...templateWithoutSandbox,
         id,
-        title: `${templateCase.appId} — ${isLive ? 'Live' : 'Imported'} Trace ${trace.traceId.slice(0, 8)}`,
+        title: `${appId} — ${isLive ? 'Live' : 'Imported'} Trace ${trace.traceId.slice(0, 8)}`,
+        appId,
+        commitSha: templateCase.commitSha,
+        branchLabel: 'unknown',
         source,
         traceId: trace.traceId,
         statusLabel,
         totalDurationMs,
+        subtitle: `Recorded trace of ${appId} at ${templateCase.commitSha.slice(0, 7)}`,
+        operationKind: entry?.kind ?? 'Unknown',
+        operationText,
+        operationFields: [],
         hops,
+        codeMap: templateCase.codeMap,
         stepModel,
         historyLedger,
         correlatedLogs,
@@ -744,7 +796,7 @@ export function createWorkbenchServer(
         stepFrameBindings: {},
         prReview,
       };
-      return registered(trace, liveCase);
+      return registered(trace, lokiLogs, logsIncomplete, liveCase);
     } catch {
       return { status: 'error' };
     }
@@ -812,9 +864,10 @@ export function createWorkbenchServer(
       await Promise.all(sources.map((source) => source.listRequests(query))),
     );
     for (const row of result.rows) {
-      historyTraceIds.add(row.traceId);
+      const owners = historyTraceIds.get(row.traceId) ?? new Set<string>();
+      historyTraceIds.set(row.traceId, owners.add(remembered.nativeId));
       if (historyTraceIds.size > MAX_REMEMBERED_TRACE_IDS) {
-        historyTraceIds.delete(historyTraceIds.values().next().value!);
+        historyTraceIds.delete(historyTraceIds.keys().next().value!);
       }
     }
     return result;
@@ -871,6 +924,18 @@ export function createWorkbenchServer(
     if (!ids.every((id) => historyTraceIds.has(id))) {
       sendJson(res, 404, { error: 'Unknown request. Load the history again.' }, headOnly);
       return true;
+    }
+    if (comparing) {
+      const [left, right] = ids.map((id) => historyTraceIds.get(id)!);
+      if (![...left!].some((subject) => right!.has(subject))) {
+        sendJson(
+          res,
+          409,
+          { error: 'These requests belong to different subjects, so they are not compared.' },
+          headOnly,
+        );
+        return true;
+      }
     }
     const found: WorkbenchCase[] = [];
     for (const id of ids) {
