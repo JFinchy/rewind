@@ -590,7 +590,7 @@ describe('a trace no loaded code can explain', () => {
       await boot({ jaegerUrl: mock.url });
       for (const res of [
         await get('/api/lookup', READ_ID),
-        await get(`/api/trace/lookup?id=${WRITE_ID}`),
+        await get('/api/lookup', WRITE_ID),
       ]) {
         const found = res.body.case;
         expect(found.unmapped).toBe(true);
@@ -628,6 +628,5 @@ describe('a query that names several cases', () => {
     const res = await get('/api/lookup', name);
     expect(res.body.case).toBeUndefined();
     expect(res.body.caseMatch).toMatchObject({ status: 'ambiguous' });
-    expect((await get(`/api/trace/lookup?id=${encodeURIComponent(name)}`)).status).toBe(409);
   });
 });

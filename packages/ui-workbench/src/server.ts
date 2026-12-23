@@ -1559,52 +1559,6 @@ export function createWorkbenchServer(
       return;
     }
 
-    if (pathname === '/api/trace/lookup') {
-      const idQuery = parsedUrl.searchParams.get('id')?.trim() ?? '';
-      if (idQuery.length === 0) {
-        sendJson(
-          res,
-          400,
-          { error: 'Missing required query parameter: id' },
-          headOnly,
-        );
-        return;
-      }
-
-      const localMatch = findMatchingLocalCase(cases, idQuery);
-      if (localMatch.status === 'one') {
-        sendJson(res, 200, { case: localMatch.case, matchedBy: 'local_index' }, headOnly);
-        return;
-      }
-      if (localMatch.status === 'ambiguous') {
-        sendJson(
-          res,
-          409,
-          { error: `Can't tell: ${String(localMatch.count)} cases match` },
-          headOnly,
-        );
-        return;
-      }
-
-      const live = await lookupTrace(idQuery);
-      if (live.status === 'found') {
-        sendJson(res, 200, { case: live.case, matchedBy: live.case.source }, headOnly);
-        return;
-      }
-      if (live.status === 'error') {
-        sendJson(
-          res,
-          502,
-          { error: "Can't tell: the telemetry backend did not answer" },
-          headOnly,
-        );
-        return;
-      }
-
-      sendJson(res, 404, { error: 'Trace not found' }, headOnly);
-      return;
-    }
-
     if (pathname === '/api/lookup') {
       // The identifier may be personal data, so it travels in a header and
       // never in the URL.

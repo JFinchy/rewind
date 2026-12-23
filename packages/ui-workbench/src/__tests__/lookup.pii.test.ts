@@ -130,7 +130,7 @@ describe('identifier lookup privacy and ambiguity', () => {
 
   it('checks the Host header on every route', async () => {
     await boot();
-    const routes = ['/', '/app.js', '/api/health', '/api/workbench', '/api/trace/lookup?id=x'];
+    const routes = ['/', '/app.js', '/api/health', '/api/workbench', '/api/lookup'];
     for (const route of routes) {
       expect((await get(route, undefined, { host: 'evil.example' })).status).toBe(403);
     }
@@ -151,18 +151,24 @@ describe('identifier lookup privacy and ambiguity', () => {
       await boot({ jaegerUrl: `http://127.0.0.1:${port}` });
       const id = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
       expect(JSON.parse((await get('/api/lookup', id)).body).telemetry).toEqual({ status: 'error' });
-      expect((await get(`/api/trace/lookup?id=${id}`)).status).toBe(502);
       status = 404;
       expect(JSON.parse((await get('/api/lookup', id)).body).telemetry).toBeUndefined();
-      expect((await get(`/api/trace/lookup?id=${id}`)).status).toBe(404);
-      // All digits never reach a backend, on either route.
+      expect(JSON.parse((await get('/api/lookup', id)).body).case).toBeUndefined();
+      // All digits never reach a backend.
       hits = 0;
       await get('/api/lookup', '4111111111111111');
-      await get('/api/trace/lookup?id=4111111111111111');
       expect(hits).toBe(0);
     } finally {
       backend.close();
     }
+  });
+
+  it('has no route that takes an identifier in the URL', async () => {
+    await boot();
+    for (const route of ['/api/trace/lookup?id=x', '/api/lookup?id=x']) {
+      expect([400, 404]).toContain((await get(route)).status);
+    }
+    expect((await get('/api/trace/lookup?id=x')).status).toBe(404);
   });
 
   it('still finds cases by trace id without a pack', async () => {

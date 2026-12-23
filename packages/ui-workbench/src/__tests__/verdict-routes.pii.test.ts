@@ -69,7 +69,7 @@ async function openCaptured(): Promise<string> {
   const sample = (await createBuiltinCases())[0]!;
   const action = sample.codeMap.entryPoints[0]!.symbol;
   await boot({ initialCases: [sample], otlpFiles: [capture(action)] });
-  const found = await get(`/api/trace/lookup?id=${TRACE}`);
+  const found = await get('/api/lookup', { headers: { 'x-rewind-identifier': TRACE } });
   return found.body.case.id as string;
 }
 

@@ -126,7 +126,7 @@ export interface PrReviewModel {
   readonly ghostDiff: PrGhostDiffSummary;
 }
 
-/** Complete case payload served by `/api/cases/:id` and `/api/trace/lookup`. */
+/** Complete case payload served by `/api/cases/:id` and `/api/lookup`. */
 export interface WorkbenchCase {
   readonly id: string;
   readonly title: string;
