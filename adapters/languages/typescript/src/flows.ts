@@ -24,6 +24,72 @@ function union(values: readonly FlowValue[]): FlowValue {
 
 const unknown = (reason: string): FlowValue => ({ ...EMPTY, unresolved: [reason] });
 
+/**
+ * The constructs whose effect on values the walk below accounts for. A body
+ * holding any other is never `complete`, so a construct nobody thought of
+ * cannot pass for one that moves nothing. Tokens, types and literals apart.
+ */
+const MODELLED: ReadonlySet<ts.SyntaxKind> = new Set([
+  // Statements and declarations.
+  ts.SyntaxKind.Block,
+  ts.SyntaxKind.EmptyStatement,
+  ts.SyntaxKind.ExpressionStatement,
+  ts.SyntaxKind.VariableStatement,
+  ts.SyntaxKind.VariableDeclarationList,
+  ts.SyntaxKind.VariableDeclaration,
+  ts.SyntaxKind.ObjectBindingPattern,
+  ts.SyntaxKind.ArrayBindingPattern,
+  ts.SyntaxKind.BindingElement,
+  ts.SyntaxKind.OmittedExpression,
+  ts.SyntaxKind.ReturnStatement,
+  ts.SyntaxKind.IfStatement,
+  ts.SyntaxKind.SwitchStatement,
+  ts.SyntaxKind.CaseBlock,
+  ts.SyntaxKind.CaseClause,
+  ts.SyntaxKind.DefaultClause,
+  ts.SyntaxKind.ForStatement,
+  ts.SyntaxKind.WhileStatement,
+  ts.SyntaxKind.DoStatement,
+  ts.SyntaxKind.BreakStatement,
+  ts.SyntaxKind.ContinueStatement,
+  ts.SyntaxKind.LabeledStatement,
+  ts.SyntaxKind.TryStatement,
+  ts.SyntaxKind.CatchClause,
+  ts.SyntaxKind.DebuggerStatement,
+  // Expressions.
+  ts.SyntaxKind.CallExpression,
+  ts.SyntaxKind.PropertyAccessExpression,
+  ts.SyntaxKind.ElementAccessExpression,
+  ts.SyntaxKind.ParenthesizedExpression,
+  ts.SyntaxKind.AsExpression,
+  ts.SyntaxKind.SatisfiesExpression,
+  ts.SyntaxKind.NonNullExpression,
+  ts.SyntaxKind.TypeAssertionExpression,
+  ts.SyntaxKind.AwaitExpression,
+  ts.SyntaxKind.TypeOfExpression,
+  ts.SyntaxKind.VoidExpression,
+  ts.SyntaxKind.PrefixUnaryExpression,
+  ts.SyntaxKind.PostfixUnaryExpression,
+  ts.SyntaxKind.BinaryExpression,
+  ts.SyntaxKind.ConditionalExpression,
+  ts.SyntaxKind.TemplateExpression,
+  ts.SyntaxKind.TemplateSpan,
+  ts.SyntaxKind.ArrayLiteralExpression,
+  ts.SyntaxKind.ObjectLiteralExpression,
+  ts.SyntaxKind.PropertyAssignment,
+  ts.SyntaxKind.ShorthandPropertyAssignment,
+  ts.SyntaxKind.SpreadAssignment,
+  ts.SyntaxKind.SpreadElement,
+]);
+
+/** Parentheses and casts, none of which changes what is run. */
+function unwrap(node: ts.Expression): ts.Expression {
+  return ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)
+    ? unwrap(node.expression)
+    : node;
+}
+
 function createProgram(ctx: AdapterExtractContext, files: readonly string[]): ts.Program {
   const root = '/repo/';
   const resolver = createImportResolver(ctx.files, ctx.readFile);
@@ -221,16 +287,26 @@ export function extractFlows(
     const callValue = (node: ts.CallExpression): FlowValue => {
       let index = callIndex.get(node);
       if (index === undefined) {
-        const target = node.expression;
-        const callee = calleeOf(target);
-        const receiver =
-          callee === null && (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))
-            ? valueOf(target.expression)
-            : undefined;
+        const target = unwrap(node.expression);
+        // After a spread no argument's position is known, so none is followed.
+        const spread = node.arguments.some(ts.isSpreadElement);
+        const callee = spread ? null : calleeOf(target);
+        let receiver: FlowValue | undefined;
+        if (callee === null) {
+          // What is called on or, when it is no plain method, what is called.
+          if (ts.isPropertyAccessExpression(target)) receiver = valueOf(target.expression);
+          else receiver = valueOf(target);
+          if (!ts.isIdentifier(target) && !ts.isPropertyAccessExpression(target) &&
+              !ts.isElementAccessExpression(target)) {
+            flag(node, 'this callee is not followed');
+          }
+        }
         const args = node.arguments.map((a) =>
-          ts.isSpreadElement(a) ? unknown('a spread argument is not followed') : valueOf(a),
+          ts.isSpreadElement(a)
+            ? union([valueOf(a.expression), unknown('a spread argument is not followed')])
+            : valueOf(a),
         );
-        if (node.arguments.some(ts.isSpreadElement)) flag(node, 'a spread argument is not followed');
+        if (spread) flag(node, 'a spread argument is not followed');
         index = calls.length;
         callIndex.set(node, index);
         calls.push({
@@ -252,7 +328,7 @@ export function extractFlows(
       }
       if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) ||
           ts.isSatisfiesExpression(node) || ts.isAwaitExpression(node) || ts.isTypeOfExpression(node) ||
-          ts.isPrefixUnaryExpression(node)) {
+          ts.isPrefixUnaryExpression(node) || ts.isTypeAssertionExpression(node)) {
         return valueOf('operand' in node ? node.operand : node.expression);
       }
       if (ts.isPropertyAccessExpression(node)) return valueOf(node.expression);
@@ -292,7 +368,11 @@ export function extractFlows(
         flag(node, 'a nested function or class is not followed');
         return;
       }
-      if (ts.isTypeNode(node)) return;
+      // Declarations of types alone run nothing.
+      if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return;
+      if (node.kind > ts.SyntaxKind.LastToken && !MODELLED.has(node.kind)) {
+        flag(node, 'a construct is not followed');
+      }
       if (ts.isBindingElement(node) && node.initializer !== undefined) {
         flag(node, 'a default value is not followed');
       }
@@ -313,7 +393,8 @@ export function extractFlows(
       if (ts.isEnumDeclaration(node) || ts.isModuleDeclaration(node) || ts.isWithStatement(node)) {
         flag(node, 'a nested scope is not followed');
       }
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && /^(eval|Function)$/.test(node.expression.text)) {
+      // However it is reached or wrapped, naming it is enough.
+      if (ts.isIdentifier(node) && (node.text === 'eval' || node.text === 'Function')) {
         flag(node, 'evaluated text is not followed');
       }
       if (ts.isIdentifier(node) && node.text === 'arguments') flag(node, '`arguments` is not followed');

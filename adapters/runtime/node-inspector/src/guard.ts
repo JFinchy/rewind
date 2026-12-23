@@ -102,17 +102,38 @@ export async function discoverInspector(
   return `ws://${bracketed(address)}:${url.port}${socket.pathname}`;
 }
 
-/** Variables that hosting platforms set in what they run. */
-const HOSTED_MARKER =
-  /^(KUBERNETES_|AWS_LAMBDA_|LAMBDA_|ECS_|AWS_ECS_|AWS_EXECUTION_ENV$|FLY_(APP_NAME|MACHINE_ID|ALLOC_ID|REGION)$|VERCEL($|_)|NOW_REGION$|K_(SERVICE|REVISION|CONFIGURATION)$|FUNCTION_(TARGET|NAME)$|GAE_|WEBSITE_|CONTAINER_APP_|DYNO$|HEROKU_(APP_NAME|DYNO_ID)$|RENDER($|_)|RAILWAY_|NETLIFY($|_)|CF_PAGES|NOMAD_)/i;
+/**
+ * Variables a hosting platform sets in what it runs. Exact names, so that a
+ * developer's own credentials and settings for a platform are not taken for it.
+ */
+const HOSTED_MARKERS = `
+  KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT
+  AWS_LAMBDA_FUNCTION_NAME AWS_LAMBDA_RUNTIME_API LAMBDA_TASK_ROOT AWS_EXECUTION_ENV
+  ECS_CONTAINER_METADATA_URI ECS_CONTAINER_METADATA_URI_V4
+  FLY_APP_NAME FLY_MACHINE_ID FLY_ALLOC_ID FLY_REGION
+  VERCEL VERCEL_ENV VERCEL_REGION VERCEL_URL VERCEL_DEPLOYMENT_ID NOW_REGION
+  K_SERVICE K_REVISION K_CONFIGURATION FUNCTION_TARGET FUNCTION_NAME FUNCTION_SIGNATURE_TYPE
+  GAE_ENV GAE_SERVICE GAE_VERSION GAE_INSTANCE
+  WEBSITE_SITE_NAME WEBSITE_INSTANCE_ID WEBSITE_HOSTNAME
+  CONTAINER_APP_NAME CONTAINER_APP_REVISION
+  DYNO HEROKU_APP_NAME HEROKU_DYNO_ID
+  RENDER RENDER_SERVICE_ID RENDER_INSTANCE_ID RENDER_EXTERNAL_HOSTNAME
+  RAILWAY_ENVIRONMENT RAILWAY_ENVIRONMENT_NAME RAILWAY_SERVICE_ID RAILWAY_REPLICA_ID
+  NETLIFY CF_PAGES NOMAD_ALLOC_ID NOMAD_JOB_NAME
+`.trim().split(/\s+/);
+
+const HOSTED_MARKER = new RegExp(`^(${HOSTED_MARKERS.join('|')})$`, 'i');
 
 const ENVIRONMENT_NAME = /(^|_)(ENV|ENVIRONMENT|STAGE)$/i;
 
-/** Reads only the sandbox marker and the variables that name an environment or a host. */
+/**
+ * Lists the sandbox marker, hosted markers and variables naming an environment.
+ * A hosted marker is decided by its name, so its value is not read.
+ */
 const ENVIRONMENT_EXPRESSION =
   'JSON.stringify(Object.keys(process.env)' +
   `.filter((k) => ${String(ENVIRONMENT_NAME)}.test(k) || ${String(HOSTED_MARKER)}.test(k) || /^REWIND_SANDBOX$/.test(k))` +
-  '.map((k) => [k, process.env[k]]))';
+  `.map((k) => [k, ${String(HOSTED_MARKER)}.test(k) ? '' : process.env[k]]))`;
 
 const SAFE_ENVIRONMENTS = new Set(['', 'development', 'dev', 'test', 'testing', 'local', 'sandbox', 'sandbox_mock']);
 

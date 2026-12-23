@@ -112,6 +112,8 @@ export async function makeRepo(): Promise<Repo> {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-runtime-')));
   fs.writeFileSync(path.join(dir, 'app.ts'), APP);
   fs.writeFileSync(path.join(dir, 'main.ts'), MAIN);
+  // In the code map, but no process loads it.
+  fs.writeFileSync(path.join(dir, 'other.ts'), "'use server';\nexport async function other() {\n  return 1;\n}\n");
   fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n');
   const git = (...args: string[]) =>
     execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {

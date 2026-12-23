@@ -95,7 +95,7 @@ describe('exact runs', () => {
       expect(recording.warnings.join(' ')).toContain('app.ts: the running source differs');
       await expect(
         capture(sandbox, { commitDir: copy, breakpoints: [{ file: 'app.ts', line: 2 }] }),
-      ).rejects.toThrow('not loaded from this commit');
+      ).rejects.toThrow('app.ts differs from the commit');
     } finally {
       fs.writeFileSync(file, committed);
       fs.rmSync(copy, { recursive: true, force: true });
@@ -146,6 +146,13 @@ describe('breakpoints and watches', () => {
     }
   });
 
+  it('says why a file takes no breakpoint', async () => {
+    const sandbox = await start();
+    const at = (file: string) => capture(sandbox, { breakpoints: [{ file, line: 3 }] });
+    await expect(at('main.ts')).rejects.toThrow('main.ts is not in the code map');
+    await expect(at('other.ts')).rejects.toThrow('other.ts is not loaded by the process');
+  });
+
   it('refuses a line the runtime cannot stop on', async () => {
     await expect(
       capture(await start(), { breakpoints: [{ file: 'app.ts', line: repo.line('default:') + 3 }] }),
@@ -165,6 +172,15 @@ describe('breakpoints and watches', () => {
     expect(validateRuntimeRecording(edited).ok).toBe(false);
     expect(validateRuntimeRecording({ ...recording, source: 'live_trace' }).ok).toBe(false);
     expect(validateRuntimeRecording({ ...recording, extra: 1 }).ok).toBe(false);
+  });
+
+  it('never writes anywhere in the repository a subdirectory belongs to', () => {
+    const sub = path.join(repo.dir, 'sub');
+    fs.mkdirSync(sub, { recursive: true });
+    for (const out of [path.join(repo.dir, 'run.json'), path.join(repo.dir, '.git', 'run.json')]) {
+      expect(() => outputPath(out, [sub])).toThrow('read-only');
+    }
+    fs.rmdirSync(sub);
   });
 
   it('never writes inside the target repository', () => {
@@ -193,7 +209,7 @@ describe('a pause the tool did not set', () => {
       capture(sandbox, {
         window: async () => void (await (answered = sandbox.ask('halt', 'done'))),
       }),
-    ).rejects.toThrow('did not set');
+    ).rejects.toThrow(/did not set.*another debugger is attached; otherwise detaching releases it/);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(events).toContain('Debugger.paused');
     expect(events).not.toContain('Debugger.resumed');

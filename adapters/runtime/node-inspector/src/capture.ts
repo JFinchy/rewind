@@ -248,21 +248,23 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
   const foreignError = () =>
     new RuntimeRefusalError(
       'FOREIGN_PAUSE',
-      "Can't tell: the sandbox paused somewhere this tool did not set, so the capture stopped and left it",
+      "Can't tell: the sandbox paused somewhere this tool did not set, so the capture stopped without resuming it. " +
+        'It stays paused if another debugger is attached; otherwise detaching releases it',
     );
 
-  /** The one loaded script for `file`, if it is the commit's source. */
-  const verify = async (file: string): Promise<Verified | undefined> => {
+  /** The one loaded script for `file` if it is the commit's source, or why not. */
+  const verify = async (file: string): Promise<Verified | string> => {
     const loaded = scripts.get(file) ?? [];
     const [script] = loaded;
-    if (script === undefined) return undefined;
-    if (loaded.length > 1) {
-      warnings.add(`${file}: loaded more than once, so nothing is claimed about it`);
-      return undefined;
-    }
+    if (script === undefined) return `${file} is not loaded by the process`;
+    const unclaimed = (reason: string) => {
+      warnings.add(`${file}: ${reason}, so nothing is claimed about it`);
+      return `${file}: ${reason}`;
+    };
+    if (loaded.length > 1) return unclaimed('loaded more than once');
     const inCommit = path.resolve(commitRoot, file);
     if (!fs.existsSync(inCommit) || !fs.realpathSync(inCommit).startsWith(`${commitRoot}${path.sep}`)) {
-      return undefined;
+      return `${file} is not a file of the commit`;
     }
     let source = sources.get(script.scriptId);
     if (source === undefined) {
@@ -275,7 +277,7 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
     const content = fs.readFileSync(inCommit, 'utf8');
     if (!isSameSource(source, content, script.url)) {
       warnings.add(`${file}: the running source differs from the commit, so nothing is claimed about it`);
-      return undefined;
+      return `the running ${file} differs from the commit`;
     }
     return { ...script, source, content };
   };
@@ -345,12 +347,15 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
     // Counts from before the window are dropped.
     await session.send('Profiler.takePreciseCoverage');
     for (const { file, line } of options.breakpoints ?? []) {
-      const script = await verify(file);
-      if (script === undefined) {
+      if (!mapFiles.has(file)) {
         throw new RuntimeRefusalError(
           'BAD_REQUEST',
-          `No breakpoint: ${file} is not loaded from this commit's source`,
+          `No breakpoint: ${file} is not in the code map (no recognised entry point reaches it)`,
         );
+      }
+      const script = await verify(file);
+      if (typeof script === 'string') {
+        throw new RuntimeRefusalError('BAD_REQUEST', `No breakpoint: ${script}`);
       }
       const set = (await session.send('Debugger.setBreakpointByUrl', {
         url: script.url,
@@ -384,7 +389,7 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
     const entered: string[] = [];
     for (const file of [...scripts.keys()].sort()) {
       const script = await verify(file);
-      if (script === undefined) continue;
+      if (typeof script === 'string') continue;
       const reported = executedIn(coverage, script.scriptId);
       const sites = analyzeSource(file, script.content);
       if (reported.some((f) => !f.blockCounts && f.ranges.some((r) => r.count > 0))) {

@@ -1,7 +1,9 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
+import vm from 'node:vm';
 import { discoverInspector, loopbackAddress } from '../index.js';
+import { assertSandboxProcess } from '../guard.js';
 
 const servers: http.Server[] = [];
 afterEach(() => servers.splice(0).forEach((s) => s.close()));
@@ -60,4 +62,43 @@ describe('only a loopback inspector is attached to', () => {
     await expect(discoverInspector(`http://127.0.0.1:${String(otherPort)}`)).rejects.toMatchObject({ code: 'NOT_LOOPBACK' });
     await expect(discoverInspector(`http://127.0.0.1:${String(two)}`)).rejects.toMatchObject({ code: 'NOT_AN_INSPECTOR' });
   });
+});
+
+describe('which variables mark a deployed process', () => {
+  /** Run the check's own expression over `env`, noting which values it reads. */
+  async function judge(env: Record<string, string>) {
+    const read: string[] = [];
+    const proxy = new Proxy({ REWIND_SANDBOX: 'sandbox_mock', ...env } as Record<string, string>, {
+      get: (target, key) => (read.push(String(key)), target[String(key)]),
+    });
+    const verdict = assertSandboxProcess({
+      send: async (_method, params) => ({
+        result: { value: vm.runInNewContext(String(params?.['expression']), { process: { env: proxy } }) },
+      }),
+      on: () => undefined,
+      close: () => undefined,
+    });
+    await verdict.catch(() => undefined);
+    return { verdict, read };
+  }
+
+  it('accepts a developer shell holding platform credentials and settings', async () => {
+    const shell = Object.fromEntries(
+      ['VERCEL_TOKEN', 'VERCEL_ORG_ID', 'VERCEL_PROJECT_ID', 'HEROKU_API_KEY', 'RAILWAY_TOKEN', 'NETLIFY_AUTH_TOKEN',
+        'FLY_API_TOKEN', 'RENDER_API_KEY', 'WEBSITE_URL', 'KUBERNETES_NAMESPACE', 'ECS_CLUSTER', 'LAMBDA_ROLE',
+        'NOMAD_ADDR', 'GAE_PROJECT', 'CONTAINER_APP_IMAGE'].map((k) => [k, 'http://localhost']),
+    );
+    const { verdict, read } = await judge(shell);
+    await expect(verdict).resolves.toBeUndefined();
+    expect(read.filter((k) => k in shell)).toEqual([]);
+  });
+
+  it.each(['VERCEL', 'VERCEL_ENV', 'VERCEL_REGION', 'FLY_APP_NAME', 'KUBERNETES_SERVICE_HOST', 'WEBSITE_SITE_NAME', 'NETLIFY'])(
+    'refuses %s by its name, without reading it',
+    async (name) => {
+      const { verdict, read } = await judge({ [name]: 'development' });
+      await expect(verdict).rejects.toMatchObject({ code: 'PRODUCTION_LIKE' });
+      expect(read).not.toContain(name);
+    },
+  );
 });

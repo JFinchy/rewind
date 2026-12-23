@@ -194,4 +194,57 @@ function last(v: string) { return v; }
     expect(reached(got).sort()).toEqual(['last.v', 'sink.value']);
     expect(got.complete).toBe(true);
   });
+
+  const send = async (body: string) =>
+    (
+      await flows({
+        'actions.ts': `'use server';
+export async function send(p: any, q: any) { ${body} }
+function sink(value: unknown) { return value; }
+function two(a: unknown, b: unknown) { return [a, b]; }
+const handlers: any = {};
+`,
+      })
+    ).report.sources;
+
+  it.each([
+    ['a non-null method', 'p.save!();'],
+    ['a parenthesised method', '(p.save)();'],
+    ['a cast method', '(p.save as any)();'],
+    ['a satisfies method', '(p.save satisfies unknown)();'],
+    ['an angle-cast method', '(<any>p.save)();'],
+    ['a comma callee', '(0, p.save)();'],
+    ['a conditional callee', '(q ? sink : p.save)();'],
+    ['the parameter called', 'p();'],
+    ['an alias of it called', 'const f = p; f();'],
+    ['a method picked by it', 'handlers[p]();'],
+    ['an instantiation callee', '(p.save<string>)();'],
+    ['parenthesised eval', "(eval)('sink(p)');"],
+    ['non-null eval', "eval!('sink(p)');"],
+    ['a cast comma eval', "(<any>(0, eval))('sink(p)');"],
+    ['eval on the global object', "globalThis.eval('sink(p)');"],
+    ['a meta property', 'sink(import.meta); import.meta.hot(p);'],
+  ])('is never complete with %s', async (_name, body) => {
+    expect(source(await send(body), 'send', 'p').complete).toBe(false);
+  });
+
+  it('lists what a wrapped method is called on', async () => {
+    const got = source(await send('(p.save!)();'), 'send', 'p');
+    expect(got.passedTo).toEqual([expect.objectContaining({ name: 'p.save', arg: -1 })]);
+  });
+
+  it('still follows a function called through a cast or parentheses', async () => {
+    for (const body of ['(sink)(p);', '(sink as any)(p);', 'sink!(p);']) {
+      const got = source(await send(body), 'send', 'p');
+      expect(reached(got)).toEqual(['sink.value']);
+      expect(got.complete).toBe(true);
+    }
+  });
+
+  it('invents no parameter for an argument after a spread', async () => {
+    const got = source(await send('two(...[], p);'), 'send', 'p');
+    expect(reached(got)).toEqual([]);
+    expect(got.passedTo).toEqual([expect.objectContaining({ name: 'two' })]);
+    expect(got.complete).toBe(false);
+  });
 });

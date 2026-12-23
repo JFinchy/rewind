@@ -4,6 +4,7 @@
  * The user drives the sandbox; this only watches.
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -35,10 +36,26 @@ function parseBreakpoint(text: string): BreakpointRequest {
   return { file: match?.[1] ?? '', line: Number(match?.[2] ?? 0) };
 }
 
+/** The whole repository holding `dir`, if git says it is in one. */
+function gitTopLevel(dir: string): string | undefined {
+  // Inherited variables would answer for some other repository.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  try {
+    return execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Where the recording goes: never inside the code being read. */
 export function outputPath(out: string, forbidden: readonly string[]): string {
   const target = path.join(canonical(path.dirname(path.resolve(out))), path.basename(out));
-  if (forbidden.some((dir) => isInside(dir, target))) {
+  const roots = forbidden.flatMap((dir) => [dir, gitTopLevel(dir) ?? dir]);
+  if (roots.some((dir) => isInside(dir, target))) {
     throw new Error('--out is inside the target repository, which is read-only');
   }
   return target;
