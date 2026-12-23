@@ -13,3 +13,10 @@ export {
   type RuleNoMatchResult,
 } from './rules.js';
 export { stepThrough } from './step-through.js';
+export {
+  observeRequest,
+  runJourney,
+  suggestJourneys,
+  type ObserveRequestInput,
+  type RunJourneyInput,
+} from './journey.js';

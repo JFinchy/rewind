@@ -52,6 +52,20 @@ export const BOOKSHOP_MANIFEST: DomainPackManifest = {
     identifierKind: 'customer_id',
     service: 'bookshop-web',
   },
+  journeys: [
+    {
+      id: 'buy-a-book',
+      label: 'Buy a book',
+      appId: 'bookshop',
+      maxGapMs: 30 * 60 * 1000,
+      correlationAttribute: 'bookshop.checkout_id',
+      steps: [
+        { id: 'browse', label: 'Browse books', entryKind: 'http_route', entry: 'GET /api/books' },
+        { id: 'cart', label: 'Add to cart', entryKind: 'http_route', entry: 'POST /api/cart' },
+        { id: 'pay', label: 'Check out', entryKind: 'http_route', entry: 'POST /api/checkout' },
+      ],
+    },
+  ],
 };
 
 /** Synthetic card rows. `loyalty_points` is deliberately missing for one. */

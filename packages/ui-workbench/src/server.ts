@@ -43,6 +43,7 @@ import {
   buildCodeOnlyExplanation,
   createExplainCache,
 } from './explain.js';
+import { buildJourneyReport, createOlderMapLoader, type LoadedRequest } from './journeys.js';
 import {
   createIdentifierLookup,
   IDENTIFIER_HEADER,
@@ -89,7 +90,7 @@ const MAX_REMEMBERED_TRACE_IDS = 2000;
 const MAX_TRACE_LOG_LINES = 1000;
 /** Logs are read this far either side of a trace's spans. */
 const LOG_WINDOW_SLACK_NANO = 300_000_000_000n;
-const SUBJECT_ROUTE_RE = /^\/api\/subjects\/([0-9a-f]{64})\/(card|history)$/;
+const SUBJECT_ROUTE_RE = /^\/api\/subjects\/([0-9a-f]{64})\/(card|history|journeys)$/;
 const TRACE_ROUTE_RE = /^\/api\/traces\/([0-9a-f]{16}|[0-9a-f]{32})\/(case|replay)$/;
 const BACKEND_TRACE_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
 const MIN_TRACE_PREFIX_LENGTH = 8;
@@ -481,7 +482,7 @@ function isTraceCase(item: WorkbenchCase): boolean {
 
 /** What asking the telemetry backends for one trace id established. */
 type LiveLookup =
-  | { readonly status: 'found'; readonly case: WorkbenchCase }
+  | { readonly status: 'found'; readonly case: WorkbenchCase; readonly trace?: NormalizedTrace }
   /** Every configured backend answered that it has no such trace. */
   | { readonly status: 'not_found' }
   /** A backend failed, or its trace could not be turned into a case. */
@@ -539,7 +540,8 @@ export function createWorkbenchServer(
   const sensitivePatterns = sensitivePatternsOf(options?.domainPack);
   // Every masker that ingests telemetry knows the pack's sensitive formats.
   const newMasker = () => createSessionMasker({ sensitivePatterns });
-  // One masker for imports, so history can match on its fingerprints.
+  // One masker for imports and fetched traces: history and journeys match on
+  // its fingerprints.
   const importMasker = createSessionMasker({
     sensitivePatterns: sensitivePatternsOf(options?.domainPack),
   });
@@ -613,7 +615,7 @@ export function createWorkbenchServer(
       return { status: 'not_queried' };
     }
 
-    const masker = newMasker();
+    const masker = importMasker;
     const fetchers: (() => Promise<NormalizedTrace>)[] = [];
     if (options.tempoUrl !== undefined) {
       const baseUrl = options.tempoUrl;
@@ -665,7 +667,7 @@ export function createWorkbenchServer(
       verdict: logsIncomplete && verdict === 'read_only' ? 'cant_tell' : verdict,
       ...(method !== undefined ? { method } : {}),
     });
-    return { status: 'found', case: built };
+    return { status: 'found', case: built, trace };
   }
 
   async function buildTraceCase(
@@ -879,6 +881,38 @@ export function createWorkbenchServer(
     return result;
   }
 
+  const olderMaps = createOlderMapLoader(options?.repoConfigs ?? [], () => [...cases.values()]);
+
+  /** A trace and its own commit's map, without adding to the case list. */
+  async function loadRequest(traceId: string): Promise<LoadedRequest | undefined> {
+    const capture = imported.get(traceId.toLowerCase());
+    const answer =
+      capture !== undefined
+        ? await buildTraceCase(capture, traceId, importMasker, 'imported_capture')
+        : await tryLiveTraceLookup(traceId);
+    if (answer.status !== 'found' || answer.trace === undefined) return undefined;
+    return {
+      trace: answer.trace,
+      ...(answer.case.unmapped === true ? {} : { map: answer.case.codeMap }),
+    };
+  }
+
+  async function subjectJourneys(remembered: RememberedSubject) {
+    return buildJourneyReport({
+      journeys: options?.domainPack?.manifest.journeys ?? [],
+      history: await subjectHistory(remembered),
+      load: loadRequest,
+      replayOf: (traceId) => {
+        if (replayRefusal(traceId) === undefined) return 'read_only';
+        return replayability.get(traceId)?.verdict === 'not_replayable'
+          ? 'not_replayable'
+          : 'cant_tell';
+      },
+      headMaps: [...cases.values()].filter((c) => !isTraceCase(c)).map((c) => c.codeMap),
+      olderMaps,
+    });
+  }
+
   /** Why playback is refused, or `undefined` when it is allowed. */
   function replayRefusal(traceId: string): string | undefined {
     const known = replayability.get(traceId);
@@ -914,6 +948,8 @@ export function createWorkbenchServer(
         sendJson(res, 404, { error: 'Unknown subject. Look it up again.' }, headOnly);
       } else if (subjectRoute[2] === 'card') {
         sendJson(res, 200, { card: await buildCard(remembered) }, headOnly);
+      } else if (subjectRoute[2] === 'journeys') {
+        sendJson(res, 200, { journeys: await subjectJourneys(remembered) }, headOnly);
       } else {
         sendJson(res, 200, { history: await subjectHistory(remembered) }, headOnly);
       }

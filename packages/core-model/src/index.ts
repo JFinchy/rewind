@@ -2,6 +2,7 @@ export * from './canonical.js';
 export * from './code-map.js';
 export * from './history-ledger.js';
 export * from './investigate.js';
+export * from './journeys.js';
 export * from './masking.js';
 export * from './primitives.js';
 export * from './schemas.js';

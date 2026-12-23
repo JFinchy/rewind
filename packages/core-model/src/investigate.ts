@@ -1,3 +1,4 @@
+import type { JourneyDefinition } from './journeys.js';
 import type { MaskedField } from './masking.js';
 import type { SchemaVersion } from './primitives.js';
 
@@ -127,6 +128,7 @@ export interface DomainPackManifest {
   readonly identifierKinds: readonly IdentifierKindDefinition[];
   readonly cardFacts?: readonly CardFactDefinition[];
   readonly history?: HistoryDeclaration;
+  readonly journeys?: readonly JourneyDefinition[];
 }
 
 /** Port: recognizes one identifier kind. Implementations must be pure. */
@@ -256,6 +258,12 @@ export interface RequestHistoryResult {
   readonly rows: readonly RequestHistoryRow[];
   /** Limits on what the answer covers, and sources that did not answer. */
   readonly warnings: readonly string[];
+  /**
+   * True only when the source covers every request of the subject, in every
+   * service, for the period asked. A search of one service, or for requests
+   * that carry one attribute, does not. Absent means false.
+   */
+  readonly complete?: boolean;
 }
 
 /** Query for a subject's past requests. */

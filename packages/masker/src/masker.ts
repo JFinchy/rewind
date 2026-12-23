@@ -32,6 +32,24 @@ const PRE_REDACTED_LITERALS = new Set<string>([
   '[absent]',
 ]);
 
+/** Words systems write where a value was withheld or never set. */
+const PLACEHOLDER_WORDS = new Set<string>([
+  'absent', 'anonymized', 'censored', 'filtered', 'hidden', 'masked', 'n/a', 'na', 'nil',
+  'none', 'null', 'pre-redacted', 'redacted', 'redacted_refused', 'removed', 'sanitized',
+  'scrubbed', 'undefined', 'unknown', 'unset',
+]);
+
+/**
+ * True for a stand-in such as `****`, `<redacted>`, `null` or an all-zero id.
+ * Unrelated records share it, so it must never have a fingerprint of its own.
+ */
+function isPlaceholder(str: string): boolean {
+  const trimmed = str.trim();
+  if (/^(?:[*xX•·#?._]+|-+|[0-]{4,})$/.test(trimmed)) return true;
+  const word = trimmed.replace(/^[[<({"']+|[\]>)}"']+$/g, '').trim().toLowerCase();
+  return trimmed === '' || PLACEHOLDER_WORDS.has(word);
+}
+
 const PRE_REDACTED_CHARS_RE = /^<\d+\s+chars?>$/i;
 const VALID_FINGERPRINT_RE = /^hmac-sha256:[0-9a-f]{64}$/;
 const MASK_STATE_SET = new Set<string>(MASK_STATES);
@@ -346,14 +364,14 @@ export function createSessionMasker(
           ? value.fingerprint.trim()
           : undefined;
       }
-      if (value.display === '') {
+      if (isPlaceholder(value.display)) {
         return undefined;
       }
       return computeHmac(key, value.display);
     }
 
     const normalized = normalizeForHmac(value);
-    if (normalized === undefined) {
+    if (normalized === undefined || isPlaceholder(normalized)) {
       return undefined;
     }
     return computeHmac(key, normalized);
