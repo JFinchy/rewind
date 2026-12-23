@@ -1,3 +1,4 @@
+import type { IncidentServiceDeclaration } from './incident.js';
 import type { MaskedField } from './masking.js';
 import type { SchemaVersion } from './primitives.js';
 
@@ -101,6 +102,7 @@ export interface DomainPackManifest {
   readonly identifierKinds: readonly IdentifierKindDefinition[];
   readonly cardFacts?: readonly CardFactDefinition[];
   readonly history?: HistoryDeclaration;
+  readonly incidentServices?: readonly IncidentServiceDeclaration[];
 }
 
 /** Port: recognizes one identifier kind. Implementations must be pure. */

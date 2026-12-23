@@ -13,3 +13,9 @@ export {
   type RuleNoMatchResult,
 } from './rules.js';
 export { stepThrough } from './step-through.js';
+export {
+  DEPLOY_WINDOW_RULE_ID,
+  evaluateDeployWindow,
+  type DeployWindowInput,
+  type DeployWindowResult,
+} from './deploy-window.js';

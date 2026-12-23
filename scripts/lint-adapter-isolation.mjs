@@ -50,6 +50,8 @@ const FORBIDDEN_TOKENS = [
   'angular',
   'svelte',
   'apollo',
+  'pagerduty',
+  'github',
 ];
 
 const FORBIDDEN_TOKEN_SET = new Set(FORBIDDEN_TOKENS);
