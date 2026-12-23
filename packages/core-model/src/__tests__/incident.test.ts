@@ -124,21 +124,20 @@ describe('journeys affected by failed traces', () => {
       steps: [{ id: 'pay', label: 'Pay', entryKind: 'http_route' as const, entry: 'POST /pay' }],
     },
   ];
-  const trace = (certainty: string, appId = 'shop', label = 'POST /pay') => ({
+  const trace = (label = 'POST /pay', appId = 'shop') => ({
     traceId: 't1',
     appId,
-    codeMap: { entryPoints: [{ id: 'e', kind: 'http_route', label, symbol: 'pay' }] } as never,
-    stepModel: { entryPointId: 'e', steps: [{ certainty }] } as never,
+    entry: { id: 'e', kind: 'http_route' as const, label, symbol: 'pay' } as never,
   });
 
-  it('names the step an evidenced entry serves', () => {
-    expect(findAffectedJourneys(journeys, [trace('Evidenced')])).toEqual([
+  it('names the step an entry serves', () => {
+    expect(findAffectedJourneys(journeys, [trace()])).toEqual([
       { journeyId: 'buy', label: 'Buy', steps: [{ stepId: 'pay', label: 'Pay', traceIds: ['t1'] }] },
     ]);
   });
 
-  it('names nothing for an unevidenced entry, another app or another route', () => {
-    for (const other of [trace("Can't tell"), trace('Inferred'), trace('Evidenced', 'x'), trace('Evidenced', 'shop', 'GET /')]) {
+  it('names nothing for another app or another route', () => {
+    for (const other of [trace('POST /pay', 'x'), trace('GET /')]) {
       expect(findAffectedJourneys(journeys, [other])).toEqual([]);
     }
   });

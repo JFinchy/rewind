@@ -14,6 +14,7 @@ export {
 } from './rules.js';
 export { stepThrough } from './step-through.js';
 export {
+  matchEntryPoint,
   observeRequest,
   runJourney,
   suggestJourneys,

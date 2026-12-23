@@ -9,6 +9,7 @@ import {
   type DeploymentRecord,
   type DeploysAdapter,
   type DomainPack,
+  type EntryPoint,
   type IncidentAdapter,
   type IncidentRecord,
   type IncidentServiceDeclaration,
@@ -103,6 +104,8 @@ export interface OpenedTrace {
   readonly startEpochMs?: number;
   /** Absent when the spans are not known. */
   readonly environment?: TraceEnvironment;
+  /** The entry point the trace is shown to have run; a fallback is not one. */
+  readonly entry?: EntryPoint;
 }
 
 export interface IncidentServiceOptions {
@@ -382,13 +385,18 @@ export function createIncidentService(options: IncidentServiceOptions) {
     });
     if (search.status !== 'ok') return search;
 
-    const failed: WorkbenchCase[] = [];
+    const failed: { case: WorkbenchCase; entry?: EntryPoint }[] = [];
     let unloaded = 0;
     let healthy = 0;
     for (const traceId of search.traceIds.slice(0, MAX_BLAST_TRACES)) {
       const found = await options.openTrace(traceId, service.environment ?? '');
       if (found?.failed === undefined) unloaded += 1;
-      else if (found.failed) failed.push(found.case);
+      else if (found.failed) {
+        // The model may sit on a fallback entry; only the proven one counts.
+        const entry =
+          found.entry?.id === found.case.stepModel.entryPointId ? found.entry : undefined;
+        failed.push({ case: found.case, ...(entry !== undefined ? { entry } : {}) });
+      }
       else healthy += 1;
     }
     const truncated = capped || search.truncated || search.traceIds.length > MAX_BLAST_TRACES;
@@ -403,7 +411,7 @@ export function createIncidentService(options: IncidentServiceOptions) {
     if (unloaded > 0) warnings.push(`${String(unloaded)} trace(s) could not be loaded; can't tell whether they failed.`);
     if (release.status === 'ok' && release.candidate.status === 'candidate' && failed.length > 0) {
       const sha = release.candidate.commitSha;
-      const same = failed.filter((c) => sameCommit(sha, c.commitSha)).length;
+      const same = failed.filter((f) => sameCommit(sha, f.case.commitSha)).length;
       warnings.push(`${String(same)} of ${String(failed.length)} failed trace(s) record the candidate release's commit.`);
     }
     return {
@@ -412,12 +420,14 @@ export function createIncidentService(options: IncidentServiceOptions) {
       warnings,
       journeys: findAffectedJourneys(
         options.pack?.manifest.journeys ?? [],
-        failed.filter((c) => c.unmapped !== true),
+        failed.flatMap(({ case: c, entry }) =>
+          entry === undefined ? [] : [{ traceId: c.traceId, appId: c.appId, entry }],
+        ),
       ),
       ...groupBlastRadius(
-        failed.map((c) => ({
+        failed.map(({ case: c, entry }) => ({
           traceId: c.traceId,
-          ...(c.unmapped === true ? {} : { stepModel: c.stepModel }),
+          ...(c.unmapped === true || entry === undefined ? {} : { stepModel: c.stepModel }),
         })),
       ),
     };

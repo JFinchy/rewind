@@ -43,8 +43,9 @@ const PLACEHOLDER_WORDS = new Set<string>([
  * True for a stand-in such as `****`, `<redacted>`, `null` or an all-zero id.
  * Unrelated records share it, so it must never have a fingerprint of its own.
  */
-function isPlaceholder(str: string): boolean {
+function isPlaceholder(str: string, identifier = false): boolean {
   const trimmed = str.trim();
+  if (identifier && (trimmed === '0' || trimmed === '-1')) return false;
   // `0` and `-1` are what systems send for "no id".
   if (/^(?:[*xX•·#?._]+|-+|[0-]{4,}|0|-1)$/.test(trimmed)) return true;
   const word = trimmed.replace(/^[[<({"']+|[\]>)}"']+$/g, '').trim().toLowerCase();
@@ -325,6 +326,7 @@ export function createSessionMasker(
     policy.allowlist.map((entry) => entry.toLowerCase()),
   );
   const caseless = new Set<string>(options?.caseInsensitiveKeys ?? []);
+  const identifiers = new Set<string>(options?.identifierKeys ?? []);
   const sessionKey = randomBytes(32);
   const scrub = createTextScrubber(options?.sensitivePatterns, options?.textScrub);
   // Keys are names, not values: only personal shapes are removed from them.
@@ -367,14 +369,14 @@ export function createSessionMasker(
           ? value.fingerprint.trim()
           : undefined;
       }
-      if (isPlaceholder(value.display)) {
+      if (isPlaceholder(value.display, identifiers.has(key))) {
         return undefined;
       }
       return computeHmac(key, value.display);
     }
 
     const normalized = normalizeForHmac(value);
-    if (normalized === undefined || isPlaceholder(normalized)) {
+    if (normalized === undefined || isPlaceholder(normalized, identifiers.has(key))) {
       return undefined;
     }
     return computeHmac(key, normalized);

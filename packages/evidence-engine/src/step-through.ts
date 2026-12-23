@@ -666,12 +666,10 @@ export function stepThrough(input: StepThroughInput): StepModel {
         }
       }
 
-      let matchedEdgeCount = 0;
       const matchedSummaries: string[] = [];
       for (const edge of nodeEdges) {
         const res = edgeResultById.get(edge.id);
         if (res?.matched === true) {
-          matchedEdgeCount += 1;
           directEvidence.push(...res.evidence);
           matchedSummaries.push(res.summary);
           if (firstDurationMs === undefined && res.durationMs !== undefined) {
@@ -1033,10 +1031,9 @@ export function stepThrough(input: StepThroughInput): StepModel {
         if (r1Result.matched) {
           certainty = 'Evidenced';
           certaintyReason = r1Result.summary;
-        } else if (matchedEdgeCount > 0) {
-          certainty = 'Evidenced';
-          certaintyReason = matchedSummaries.join('; ');
         } else {
+          // A boundary edge shows that call happened, not that this entry ran
+          // it: the root may be a fallback.
           certainty = "Can't tell";
           certaintyReason = commitMismatch
             ? 'Commit SHA mismatch invalidates entry evidence'

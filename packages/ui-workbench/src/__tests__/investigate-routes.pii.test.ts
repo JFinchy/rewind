@@ -436,6 +436,87 @@ describe('request history from an imported capture', () => {
   });
 });
 
+describe('a history row and the replay route agree', () => {
+  function captureFile(customerId: string, sha = KNOWN_SHA): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-otlp-'));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const attr = (key: string, value: string) => ({ key, value: { stringValue: value } });
+    const file = path.join(dir, 'capture.json');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        resourceSpans: [
+          {
+            resource: { attributes: [attr('commit.sha', sha)] },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: READ_ID,
+                    spanId: 'd4'.repeat(8),
+                    name: 'request',
+                    startTimeUnixNano: '1000',
+                    endTimeUnixNano: '2000',
+                    attributes: [attr('http.method', 'GET'), attr('bookshop.customer_id', customerId)],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    return file;
+  }
+
+  const rows = async () =>
+    (await get(`/api/subjects/${await hexRef(EMAIL)}/history`)).body.history.rows;
+
+  it('judges an imported row over the Loki logs, as playback does', async () => {
+    const loki = await lokiBackend(200, lokiLines({ attributes: { 'db.operation': 'DELETE' } }));
+    await boot({ otlpFiles: [captureFile('CUS-0001')], lokiUrl: loki.url });
+    expect(await rows()).toMatchObject([{ replay: 'not_replayable' }]);
+  });
+
+  it("can't tell for an imported row of code that is not loaded", async () => {
+    await boot({ otlpFiles: [captureFile('CUS-0001', 'f'.repeat(40))] });
+    expect(await rows()).toMatchObject([{ replay: 'cant_tell' }]);
+  });
+
+  it('never turns a recorded write back into a read', async () => {
+    let lines = lokiLines({ attributes: { 'db.operation': 'DELETE' } });
+    const jaeger = await backend();
+    const loki = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(lines));
+    });
+    await new Promise<void>((r) => loki.listen(0, '127.0.0.1', r));
+    cleanups.push(() => loki.close());
+    const { port } = loki.address() as { port: number };
+    await boot({ jaegerUrl: jaeger.url, lokiUrl: `http://127.0.0.1:${port}` });
+    const ref = await hexRef(EMAIL);
+    await get(`/api/subjects/${ref}/history`);
+    expect((await get(`/api/traces/${READ_ID}/replay`)).body.error).toMatch(/Not replayable/);
+    lines = lokiLines({});
+    await get(`/api/subjects/${ref}/journeys`);
+    const again = await get(`/api/traces/${READ_ID}/replay`);
+    expect(again.status).toBe(403);
+    expect(again.body.error).toMatch(/Not replayable/);
+  });
+
+  it.each(['0', '-1'])('can name and follow the subject whose id is %s', async (nativeId) => {
+    await boot({
+      otlpFiles: [captureFile(nativeId)],
+      domainPack: withAdapter({
+        resolveSubject: async () => ({ status: 'found', nativeIds: [nativeId] }),
+      }),
+    });
+    const lookup = await get('/api/lookup', EMAIL);
+    expect(lookup.body.resolution.status).toBe('found');
+    expect(await rows()).toMatchObject([{ traceId: READ_ID }]);
+  });
+});
+
 describe('a trace no loaded code can explain', () => {
   it('does not display a commit made only of digits', async () => {
     const digits = '4111111111111111';

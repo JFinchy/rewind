@@ -25,6 +25,8 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_HTTP_BODY_BYTES = 1024 * 1024;
+const MAX_DRAINED_BODY_BYTES = 8 * MAX_HTTP_BODY_BYTES;
+const BODY_DRAIN_TIMEOUT_MS = 5_000;
 
 /** Authentication context passed to JSON-RPC or stdio handlers. */
 export interface McpAuthContext {
@@ -39,6 +41,8 @@ export interface McpServerOptions {
   readonly sandboxConfigs?: ReadonlyMap<string, SandboxCaseConfig>;
   readonly auditLogPath?: string;
   readonly allowedRepoRoots?: readonly string[];
+  /** How long an oversized request may keep sending before it is dropped. */
+  readonly bodyDrainTimeoutMs?: number;
 }
 
 /** Options for starting the loopback-only HTTP MCP transport. */
@@ -184,48 +188,52 @@ function extractAuditTargets(rawArgs: unknown): Readonly<Record<string, string>>
   return sanitizeAuditTargets(candidate);
 }
 
-function readRequestBody(req: http.IncomingMessage): Promise<string> {
+/**
+ * Read a request body of at most `MAX_HTTP_BODY_BYTES`. Past that nothing is
+ * kept, but the rest is drained so the client can read the 413. A sender that
+ * goes past `MAX_DRAINED_BODY_BYTES` or takes too long loses its socket.
+ */
+function readRequestBody(req: http.IncomingMessage, drainTimeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
+    let drain: NodeJS.Timeout | undefined;
     let settled = false;
 
-    const onData = (chunk: Buffer): void => {
-      if (settled) {
-        return;
-      }
-      totalBytes += chunk.length;
-      if (totalBytes > MAX_HTTP_BODY_BYTES) {
-        settled = true;
-        req.pause();
-        req.off('data', onData);
-        reject(new Error('PAYLOAD_TOO_LARGE'));
-        return;
-      }
-      chunks.push(chunk);
+    const settle = (done: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(drain);
+      done();
+    };
+    const abandon = (): void => {
+      settle(() => reject(new Error('REQUEST_ABORTED')));
+      req.socket.destroy();
     };
 
-    req.on('data', onData);
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes <= MAX_HTTP_BODY_BYTES) {
+        chunks.push(chunk);
+        return;
+      }
+      chunks.length = 0;
+      drain ??= setTimeout(abandon, drainTimeoutMs);
+      if (totalBytes > MAX_DRAINED_BODY_BYTES) abandon();
+    });
 
     req.on('end', () => {
-      if (!settled) {
-        settled = true;
-        resolve(Buffer.concat(chunks).toString('utf8'));
-      }
+      settle(() => {
+        if (totalBytes > MAX_HTTP_BODY_BYTES) reject(new Error('PAYLOAD_TOO_LARGE'));
+        else resolve(Buffer.concat(chunks).toString('utf8'));
+      });
     });
 
-    req.on('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
+    req.on('error', (err) => settle(() => reject(err)));
 
     req.on('close', () => {
-      if (!settled && !req.complete) {
-        settled = true;
-        reject(new Error('REQUEST_ABORTED'));
-      }
+      if (!req.complete) settle(() => reject(new Error('REQUEST_ABORTED')));
     });
   });
 }
@@ -604,21 +612,15 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
           let rawBody: string;
           try {
-            rawBody = await readRequestBody(req);
+            rawBody = await readRequestBody(req, options.bodyDrainTimeoutMs ?? BODY_DRAIN_TIMEOUT_MS);
           } catch (err: unknown) {
             if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
-              sendHttpJson(
-                res,
-                413,
-                { error: 'Request payload too large' },
-                { Connection: 'close' },
-                () => {
-                  req.socket.destroy();
-                },
-              );
+              sendHttpJson(res, 413, { error: 'Request payload too large' }, { Connection: 'close' });
               return;
             }
-            sendHttpJson(res, 400, { error: 'Failed to read request body' });
+            if (!req.socket.destroyed) {
+              sendHttpJson(res, 400, { error: 'Failed to read request body' });
+            }
             return;
           }
           let parsedJson: unknown;

@@ -96,7 +96,9 @@ export function createIdentifierLookup(
       const { subjectType } = pack.manifest;
       const subjects: SubjectRef[] = [];
       for (const nativeId of new Set(raw.nativeIds)) {
-        const ref = masker.fingerprintValue(`subject.${subjectType}`, nativeId);
+        // Prefixed: an id of `0` or `-1` is a subject, not a placeholder.
+        const ref =
+          nativeId === '' ? undefined : masker.fingerprintValue(`subject.${subjectType}`, `id:${nativeId}`);
         if (ref === undefined) return failed;
         subjects.push({ subjectType, ref });
         onSubject?.({ subjectType, ref }, nativeId);

@@ -95,6 +95,8 @@ export interface SessionMaskerOptions {
    * matched against a declared name while staying masked.
    */
   readonly caseInsensitiveKeys?: readonly string[];
+  /** Keys that hold a subject's id, where `0` and `-1` are ids, not stand-ins. */
+  readonly identifierKeys?: readonly string[];
   readonly extraAllowlist?: readonly string[];
   /** Regular expression sources of identifiers that must never appear in cleartext. */
   readonly sensitivePatterns?: readonly string[];

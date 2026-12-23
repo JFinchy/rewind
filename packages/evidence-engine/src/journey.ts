@@ -69,9 +69,23 @@ function keysOf(trace: NormalizedTrace, attributes: readonly string[]): Record<s
 }
 
 /**
- * Observe what one request served. An entry point is named only when the map is
- * of the trace's own commit and `R1_ENTRY_SPAN_MATCH` matches exactly one.
+ * The entry point a trace ran, only when the map is of the trace's own commit
+ * and `R1_ENTRY_SPAN_MATCH` matches exactly one. A step model's fallback entry
+ * point is not this.
  */
+export function matchEntryPoint(trace: NormalizedTrace, map: CodeMap): EntryPoint | undefined {
+  if (
+    trace.commitSha === undefined ||
+    trace.commitSha !== map.manifest.commitSha ||
+    trace.payloadMeta.revealed !== false
+  ) {
+    return undefined;
+  }
+  const matched = map.entryPoints.filter((ep) => evaluateEntrySpanMatch(ep, trace).matched);
+  return matched.length === 1 ? matched[0] : undefined;
+}
+
+/** Observe what one request served, by the entry point it is shown to have run. */
 export function observeRequest(input: ObserveRequestInput): JourneyRequest {
   const { trace, map } = input;
   const start = startOf(trace);
@@ -82,19 +96,8 @@ export function observeRequest(input: ObserveRequestInput): JourneyRequest {
     replay: input.replay,
   };
   const unknown: JourneyRequest = { ...base, outcome: 'unrecorded' };
-  if (
-    map === undefined ||
-    trace.commitSha === undefined ||
-    trace.commitSha !== map.manifest.commitSha ||
-    trace.payloadMeta.revealed !== false
-  ) {
-    return unknown;
-  }
-  const matched: EntryPoint[] = map.entryPoints.filter(
-    (ep) => evaluateEntrySpanMatch(ep, trace).matched,
-  );
-  if (matched.length !== 1) return unknown;
-  const entry = matched[0]!;
+  const entry = map === undefined ? undefined : matchEntryPoint(trace, map);
+  if (map === undefined || entry === undefined) return unknown;
   const outcomes = trace.spans
     .filter((span) => evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }).matched)
     .map(spanOutcome);

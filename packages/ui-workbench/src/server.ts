@@ -24,9 +24,11 @@ import {
   validateStepModel,
   validateVisualStage,
   type MaskedField,
+  type EntryPoint,
   type NormalizedTrace,
   type Replayability,
   type RequestHistoryResult,
+  type RequestHistoryRow,
   type SafetyProperty,
   type StepModel,
   type TelemetryLog,
@@ -35,6 +37,7 @@ import {
 import {
   stepThrough,
   evaluateEntrySpanMatch,
+  matchEntryPoint,
   mergeAndDeduplicateLogs,
 } from '@rewind/evidence-engine';
 import { createSessionMasker } from '@rewind/masker';
@@ -98,6 +101,8 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 4310;
 const MAX_CACHED_LIVE_CASES = 20;
 const MAX_REMEMBERED_TRACE_IDS = 2000;
+/** Imported history rows loaded to judge playback; the rest stay unknown. */
+const MAX_JUDGED_ROWS = 100;
 const MAX_TRACE_LOG_LINES = 1000;
 /** Logs are read this far either side of a trace's spans. */
 const LOG_WINDOW_SLACK_NANO = 300_000_000_000n;
@@ -582,6 +587,11 @@ export function createWorkbenchServer(
     sensitivePatterns: sensitivePatternsOf(options?.domainPack),
     // Environments are compared with releases by fingerprint, never shown.
     caseInsensitiveKeys: ENVIRONMENT_ATTRIBUTES,
+    // A subject whose id is 0 or -1 must still match its own requests.
+    identifierKeys:
+      options?.domainPack?.manifest.history === undefined
+        ? []
+        : [options.domainPack.manifest.history.attribute],
   });
   const imported = new Map<string, NormalizedTrace>();
   const replayability = new Map<
@@ -592,6 +602,8 @@ export function createWorkbenchServer(
       startEpochMs?: number;
       environments: readonly string[];
       environmentUnreadable: boolean;
+      unmapped: boolean;
+      entry?: EntryPoint;
       method?: string;
     }
   >();
@@ -710,9 +722,15 @@ export function createWorkbenchServer(
   ): LiveLookup {
     validateRegisteredCase(built);
     const method = rootRequestMethod(trace);
-    const verdict = classifyReplayability({ ...trace, logs: [...trace.logs, ...logs] });
+    const read = classifyReplayability({ ...trace, logs: [...trace.logs, ...logs] });
+    const verdict = logsIncomplete && read === 'read_only' ? 'cant_tell' : read;
+    const entry = built.unmapped === true ? undefined : matchEntryPoint(trace, built.codeMap);
     replayability.set(trace.traceId, {
-      verdict: logsIncomplete && verdict === 'read_only' ? 'cant_tell' : verdict,
+      // A write once recorded stays recorded, whatever a later read misses.
+      verdict:
+        replayability.get(trace.traceId)?.verdict === 'not_replayable' ? 'not_replayable' : verdict,
+      unmapped: built.unmapped === true,
+      ...(entry !== undefined ? { entry } : {}),
       errored: trace.spans.some((span) => span.statusCode === 'error'),
       ...traceStartAndEnvironments(trace),
       ...(method !== undefined ? { method } : {}),
@@ -887,6 +905,36 @@ export function createWorkbenchServer(
     if (historyTraceIds.size > MAX_REMEMBERED_TRACE_IDS) {
       historyTraceIds.delete(historyTraceIds.keys().next().value!);
     }
+  }
+
+  /**
+   * History with each row judged as the replay route would judge it. A backend
+   * summary is never `read_only`; an imported one is loaded, logs and code map
+   * included, before it may be.
+   */
+  async function judgedHistory(remembered: RememberedSubject): Promise<RequestHistoryResult> {
+    const history = await subjectHistory(remembered);
+    const rows: RequestHistoryRow[] = [];
+    let loads = 0;
+    for (const row of history.rows) {
+      if (row.replay === 'read_only' && !replayability.has(row.traceId) && loads < MAX_JUDGED_ROWS) {
+        loads += 1;
+        await loadRequest(row.traceId);
+      }
+      const known = replayability.get(row.traceId);
+      const replay =
+        known === undefined
+          ? row.replay === 'read_only'
+            ? 'cant_tell'
+            : row.replay
+          : known.verdict === 'not_replayable'
+            ? 'not_replayable'
+            : replayRefusal(row.traceId) === undefined && !known.unmapped
+              ? 'read_only'
+              : 'cant_tell';
+      rows.push({ ...row, replay });
+    }
+    return { ...history, rows };
   }
 
   async function subjectHistory(
@@ -1083,6 +1131,7 @@ export function createWorkbenchServer(
         failed: known.errored,
         environment: compareEnvironment(known, environment),
         ...(known.startEpochMs !== undefined ? { startEpochMs: known.startEpochMs } : {}),
+        ...(known.entry !== undefined ? { entry: known.entry } : {}),
       };
     },
   });
@@ -1103,7 +1152,7 @@ export function createWorkbenchServer(
       } else if (subjectRoute[2] === 'journeys') {
         sendJson(res, 200, { journeys: await subjectJourneys(remembered) }, headOnly);
       } else {
-        sendJson(res, 200, { history: await subjectHistory(remembered) }, headOnly);
+        sendJson(res, 200, { history: await judgedHistory(remembered) }, headOnly);
       }
       return true;
     }
@@ -1122,12 +1171,11 @@ export function createWorkbenchServer(
     if (comparing) {
       const [left, right] = ids.map((id) => historyTraceIds.get(id)!);
       if (![...left!].some((subject) => right!.has(subject))) {
-        sendJson(
-          res,
-          409,
-          { error: 'These requests belong to different subjects, so they are not compared.' },
-          headOnly,
-        );
+        const error =
+          left!.size === 0 || right!.size === 0
+            ? "Can't tell whose requests these are: no subject's history listed them, so they are not compared."
+            : 'These requests belong to different subjects, so they are not compared.';
+        sendJson(res, 409, { error }, headOnly);
         return true;
       }
     }

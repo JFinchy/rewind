@@ -1,7 +1,7 @@
 import type { JourneyDefinition } from './journeys.js';
 import type { MaskedField } from './masking.js';
 import type { StepModel } from './step-model.js';
-import type { CodeMap } from './code-map.js';
+import type { EntryPoint } from './primitives.js';
 
 /** Whether one part of an incident answer is all of it. */
 export const SECTION_COMPLETENESS = ['complete', 'truncated', 'unavailable'] as const;
@@ -292,8 +292,8 @@ export interface AffectedJourney {
 }
 
 /**
- * Journeys that declare an entry point these traces ran. Only an `Evidenced`
- * entry step counts: a fallback or ambiguous entry names no journey. It says
+ * Journeys that declare an entry point these traces ran. `entry` must be one
+ * the caller has proven the trace ran, never a step model's fallback. It says
  * where the traces entered, not that any subject's journey failed.
  */
 export function findAffectedJourneys(
@@ -301,18 +301,12 @@ export function findAffectedJourneys(
   traces: readonly {
     readonly traceId: string;
     readonly appId: string;
-    readonly codeMap: CodeMap;
-    readonly stepModel: StepModel;
+    readonly entry: EntryPoint;
   }[],
 ): readonly AffectedJourney[] {
-  const entered = traces.flatMap((t) => {
-    const step = t.stepModel.steps[0];
-    const entry = t.codeMap.entryPoints.find((ep) => ep.id === t.stepModel.entryPointId);
-    return step?.certainty === 'Evidenced' && entry !== undefined ? [{ ...t, entry }] : [];
-  });
   return journeys.flatMap((journey) => {
     const steps = journey.steps.flatMap((step) => {
-      const traceIds = entered
+      const traceIds = traces
         .filter(
           (t) =>
             (journey.appId === undefined || t.appId === journey.appId) &&

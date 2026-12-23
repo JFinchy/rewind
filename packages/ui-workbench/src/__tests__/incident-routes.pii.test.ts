@@ -208,6 +208,15 @@ describe('incident routes', () => {
     expect(incident.seen).toEqual([]);
   });
 
+  it("doesn't claim different subjects for traces no subject listed", async () => {
+    await boot();
+    await get('/api/incident', URL_OK);
+    await get(`/api/incidents/${ID}/blast-radius`);
+    const { status, body } = await get(`/api/compare?left=${FAILED}&right=${HEALTHY}`);
+    expect(status).toBe(409);
+    expect(body.error).toMatch(/Can't tell whose/);
+  });
+
   it('says unsupported when no incident source is configured', async () => {
     server = createWorkbenchServer({ host: '127.0.0.1', port: 0 });
     await server.start();
