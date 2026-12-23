@@ -4,8 +4,9 @@ import {
   type NormalizedTrace,
   type SubjectCard,
   type SubjectRef,
+  mayShowFactValue,
 } from '@rewind/core-model';
-import { createSessionMasker } from '@rewind/masker';
+import { createSessionMasker, createTextScrubber } from '@rewind/masker';
 import type { TraceComparison, TraceComparisonSide, WorkbenchCase } from './types.js';
 
 const MAX_REMEMBERED_SUBJECTS = 200;
@@ -64,12 +65,18 @@ export function createCardBuilder(
     textScrub: 'patterns',
     sensitivePatterns: sensitivePatternsOf(pack),
   });
-  /** A value the scrubber had to touch, or with an `@`, is not shown at all. */
-  function guard(field: MaskedField): MaskedField {
-    const looksSensitive =
-      field.state === 'allowed' &&
-      (field.display.includes('@') || field.display.includes('[masked]'));
-    return looksSensitive ? { key: field.key, state: 'masked', display: '[masked]' } : field;
+  const structural = createTextScrubber(sensitivePatternsOf(pack));
+  /**
+   * Cleartext is denied by default. A value the scrubber had to touch, with an
+   * `@`, or not of a showable shape for its key is not shown at all.
+   */
+  function guard(field: MaskedField, value: unknown): MaskedField {
+    if (field.state !== 'allowed') return field;
+    const shown =
+      !field.display.includes('@') &&
+      !field.display.includes('[masked]') &&
+      mayShowFactValue(field.key, value, structural(String(value)) === String(value));
+    return shown ? field : { key: field.key, state: 'masked', display: '[masked]' };
   }
 
   return async ({ subject, nativeId }) => {
@@ -87,12 +94,10 @@ export function createCardBuilder(
     try {
       const raw = await adapter.fetchCard(nativeId);
       if (raw.status !== 'found') return empty(raw.status);
-      const facts = declared.map(({ key, label }) => ({
-        label,
-        field: guard(
-          masker.maskField(key, Object.hasOwn(raw.facts, key) ? raw.facts[key] : undefined),
-        ),
-      }));
+      const facts = declared.map(({ key, label }) => {
+        const value = Object.hasOwn(raw.facts, key) ? raw.facts[key] : undefined;
+        return { label, field: guard(masker.maskField(key, value), value) };
+      });
       const asOf =
         raw.asOf !== undefined && ISO_TIME_RE.test(raw.asOf) && !Number.isNaN(Date.parse(raw.asOf))
           ? raw.asOf

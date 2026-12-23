@@ -58,14 +58,17 @@ const PERSONAL_KEY_PARTS = [
   'birth',
   'cardnumber',
   'clientip',
+  'contact',
   'cookie',
   'cvv',
   'gender',
   'geolocation',
+  'handle',
   'homecity',
   'ipv4',
   'ipv6',
   'latitude',
+  'login',
   'longitude',
   'mail',
   'mobile',
@@ -108,6 +111,52 @@ export function isNeverAllowedFactKey(key: string): boolean {
       words.some((word) => word.startsWith(affix) || word.endsWith(affix)),
     )
   );
+}
+
+/** Last words of a key that name a category, a count or a start, not a person. */
+const SAFE_KEY_ENDINGS = [
+  'active',
+  'category',
+  'count',
+  'enabled',
+  'level',
+  'plan',
+  'points',
+  'since',
+  'status',
+  'tier',
+  'total',
+  'type',
+];
+
+const ISO_DATE_RE =
+  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+
+/**
+ * Whether an allowed fact's value may be shown in cleartext. Words are shown
+ * only under a key of a clearly non-personal form, and only when `structural`
+ * (the value passes the structural scrubber), because a person's name passes
+ * that too. Under any other key only booleans, dates and short numbers are.
+ */
+export function mayShowFactValue(key: string, value: unknown, structural: boolean): boolean {
+  if (typeof value === 'boolean') return true;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && (structural || isSafeFactKey(key));
+  }
+  if (typeof value !== 'string') return false;
+  if (ISO_DATE_RE.test(value)) return true;
+  if (/^\d+(?:\.\d+)?$/.test(value)) return structural || isSafeFactKey(key);
+  return structural && isSafeFactKey(key);
+}
+
+function isSafeFactKey(key: string): boolean {
+  const last = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== '')
+    .at(-1);
+  return !isNeverAllowedFactKey(key) && last !== undefined && SAFE_KEY_ENDINGS.includes(last);
 }
 
 /** One fact a pack may put on a subject card. Undeclared facts are dropped. */

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   SCHEMA_VERSION,
   declaredServices,
+  mayShowFactValue,
   searchableSubjectValue,
   validateDomainPackManifest,
   type DomainPackManifest,
@@ -136,5 +137,40 @@ describe('declared app services', () => {
     ['an unknown key', [{ ...app, extra: true }]],
   ])('rejects %s', (_name, appServices) => {
     expect(ok({ appServices })).toBe(false);
+  });
+});
+
+describe('cleartext card values', () => {
+  it.each([
+    ['membership_tier', 'gold', true],
+    ['member_since', '2024-03-01', true],
+    ['loyalty_points', 1500, true],
+    ['newsletter', true, true],
+    ['joined', '2024-03-01', true],
+    ['rating', 4, true],
+  ])('shows %s = %s', (key, value, structural) => {
+    expect(mayShowFactValue(key, value, structural)).toBe(true);
+  });
+
+  it.each([
+    ['contact', 'Ada Lovelace'],
+    ['handle', 'ada'],
+    ['login', 'alovelace'],
+    ['login_type', 'alovelace'],
+    ['favourite', 'Ada Lovelace'],
+    ['membership_tier_owner', 'Ada'],
+    ['membership_tier', { name: 'Ada' }],
+  ])('does not show %s = %s', (key, value) => {
+    expect(mayShowFactValue(key, value, true)).toBe(false);
+  });
+
+  it('does not show a safe key’s value that is not structural', () => {
+    expect(mayShowFactValue('membership_tier', 'CUS-0001-x9911', false)).toBe(false);
+  });
+
+  it('can never allow contact, handle or login', () => {
+    for (const key of ['contact', 'primaryContact', 'handle', 'user_login', 'login']) {
+      expect(ok({ cardFacts: [{ key, label: 'x', disclosure: 'allowed' }] })).toBe(false);
+    }
   });
 });
