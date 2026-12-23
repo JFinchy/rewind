@@ -330,7 +330,7 @@ describe('packages/mcp-server', () => {
   it.skipIf(!fs.existsSync(REPO_A))(
     'computes read-only history_digest on repo-a @ 03954ff',
     async () => {
-      const srv = createMcpServer({ authToken: VALID_TOKEN });
+      const srv = createMcpServer({ authToken: VALID_TOKEN, allowedRepoRoots: [REPO_A] });
       activeServers.push(srv);
 
       const rpcRes = await srv.handleJsonRpc(

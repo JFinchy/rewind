@@ -5,6 +5,7 @@
 import type { ReviewedVerdict, TicketExport } from '@rewind/core-model';
 import type { IncidentAnswer, BlastRadiusAnswer } from './incident.js';
 import type { IdentifierLookupResult } from './lookup.js';
+import type { WorkbenchCase } from './types.js';
 
 export type VerdictAnswer =
   | { readonly status: 'ok'; readonly review: ReviewedVerdict; readonly export: TicketExport }
@@ -13,6 +14,12 @@ export type VerdictAnswer =
 export interface Investigator {
   /** Load captures, repositories and built-in cases. */
   load(): Promise<void>;
+  /**
+   * Every case `verdictFor` can name: loaded ones, `--repo` ones and one per
+   * imported trace, leaving out any whose trace id looks like a sensitive
+   * identifier. `omitted` counts imported traces that are not listed.
+   */
+  listCases(): Promise<{ readonly cases: readonly WorkbenchCase[]; readonly omitted: number }>;
   /** `undefined` when `kind` is not one of the detected candidates. */
   lookupSubject(identifier: string, kind?: string): Promise<IdentifierLookupResult | undefined>;
   triageIncident(url: string): Promise<IncidentTriage>;

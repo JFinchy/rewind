@@ -46,6 +46,8 @@ export interface McpServerOptions {
   readonly sandboxConfigs?: ReadonlyMap<string, SandboxCaseConfig>;
   readonly auditLogPath?: string;
   readonly allowedRepoRoots?: readonly string[];
+  /** Lets `history_digest.repoPath` name any directory. Off by default. */
+  readonly unrestrictedRepoPaths?: boolean;
   /** Answers lookup_subject, incident_triage and verdict; absent means unsupported. */
   readonly investigator?: Investigator;
   /** How long an oversized request may keep sending before it is dropped. */
@@ -304,7 +306,25 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     initialized = true;
   }
 
+  const repoScope = {
+    ...(options.allowedRepoRoots !== undefined
+      ? { allowedRepoRoots: options.allowedRepoRoots }
+      : {}),
+    ...(options.unrestrictedRepoPaths === true ? { unrestrictedRepoPaths: true } : {}),
+  };
+
   async function ensureCasesInitialized(): Promise<McpToolContext> {
+    // The investigator holds the cases `verdict` can see, `--repo` and imports
+    // included, so the other tools read the same ones.
+    if (options.cases === undefined && options.investigator !== undefined) {
+      const listed = await options.investigator.listCases();
+      return {
+        cases: new Map(listed.cases.map((c) => [c.id, c])),
+        ...(sandboxConfigsMap !== undefined ? { sandboxConfigs: sandboxConfigsMap } : {}),
+        ...(listed.omitted > 0 ? { omittedCases: listed.omitted } : {}),
+        ...repoScope,
+      };
+    }
     if (!initialized) {
       if (initPromise === undefined) {
         initPromise = createBuiltinCases()
@@ -330,9 +350,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       ...(sandboxConfigsMap !== undefined
         ? { sandboxConfigs: sandboxConfigsMap }
         : {}),
-      ...(options.allowedRepoRoots !== undefined
-        ? { allowedRepoRoots: options.allowedRepoRoots }
-        : {}),
+      ...repoScope,
     };
   }
 
@@ -469,7 +487,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       }
 
       try {
-        const ctx = await ensureCasesInitialized();
+        // The investigate tools ask the investigator themselves.
+        const ctx = INVESTIGATE_TOOL_NAMES.has(toolName)
+          ? { cases: casesMap }
+          : await ensureCasesInitialized();
         let toolOutput: unknown;
 
         if (toolName === 'lookup') {

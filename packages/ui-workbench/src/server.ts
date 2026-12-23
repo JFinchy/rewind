@@ -110,6 +110,8 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 4310;
+/** Imported traces listed as cases for `Investigator.listCases`. */
+const MAX_LISTED_IMPORTS = 100;
 const MAX_CACHED_LIVE_CASES = 20;
 const MAX_REMEMBERED_TRACE_IDS = 2000;
 /** Imported history rows loaded to judge playback; the rest stay unknown. */
@@ -1833,8 +1835,41 @@ export function createWorkbenchServer(
     }
   }
 
+  /** Cases of imported traces, built once: a capture does not change. */
+  const importedCases = new Map<string, WorkbenchCase>();
+
+  async function listCases() {
+    await load();
+    const byId = new Map<string, WorkbenchCase>(cases);
+    const captures = [...imported.values()].slice(0, MAX_LISTED_IMPORTS);
+    let omitted = imported.size - captures.length;
+    const shared = new Set<string>();
+    for (const trace of captures) {
+      let built = importedCases.get(trace.traceId);
+      if (built === undefined) {
+        const answer = await buildTraceCase(trace, trace.traceId, importMasker, 'imported_capture');
+        if (answer.status !== 'found') {
+          omitted += 1;
+          continue;
+        }
+        built = answer.case;
+        importedCases.set(trace.traceId, built);
+      }
+      // Two traces under one case id could not be told apart by it.
+      const holder = byId.get(built.id);
+      if (holder !== undefined && holder.traceId !== built.traceId) shared.add(built.id);
+      byId.set(built.id, built);
+    }
+    for (const id of shared) byId.delete(id);
+    return {
+      cases: [...byId.values()].filter((c) => !investigator.isSensitive(c.traceId)),
+      omitted: omitted + shared.size * 2,
+    };
+  }
+
   const investigator: Investigator = {
     load,
+    listCases,
     lookupSubject: (identifier, kind) => identifierLookup(identifier, kind),
     async triageIncident(incidentUrl) {
       const answer = await incidents.open(incidentUrl);
@@ -1847,7 +1882,9 @@ export function createWorkbenchServer(
     async verdictFor(target) {
       let found: WorkbenchCase;
       if ('caseId' in target) {
-        const local = cases.get(target.caseId);
+        const local =
+          cases.get(target.caseId) ??
+          (await listCases()).cases.find((c) => c.id === target.caseId);
         if (local === undefined) return { status: 'not_found', reason: 'No such case is loaded.' };
         found = local;
       } else {

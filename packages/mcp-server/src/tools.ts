@@ -62,6 +62,10 @@ export interface McpToolContext {
   readonly cases: ReadonlyMap<string, WorkbenchCase>;
   readonly sandboxConfigs?: ReadonlyMap<string, SandboxCaseConfig>;
   readonly allowedRepoRoots?: readonly string[];
+  /** Lets `repoPath` name any directory. Off unless explicitly asked for. */
+  readonly unrestrictedRepoPaths?: boolean;
+  /** Imported traces that are not among `cases`. */
+  readonly omittedCases?: number;
 }
 
 /** Structural error thrown by MCP tool handlers with JSON-RPC & audit metadata. */
@@ -260,6 +264,7 @@ export interface LookupMatch {
 
 /** Output returned by `executeLookup`. */
 export interface LookupResult {
+  readonly warnings?: readonly string[];
   readonly matches: readonly LookupMatch[];
   readonly total: number;
 }
@@ -537,6 +542,9 @@ export function executeLookup(
   return {
     matches: sliced.map(toLookupMatch),
     total,
+    ...((ctx.omittedCases ?? 0) > 0
+      ? { warnings: [`${String(ctx.omittedCases)} imported trace(s) are not listed.`] }
+      : {}),
   };
 }
 
@@ -1196,8 +1204,9 @@ export async function executeHistoryDigest(
 
   if (repoPathInput !== undefined) {
     const repoPath = path.resolve(repoPathInput);
-    if (ctx.allowedRepoRoots !== undefined) {
-      assertPathWithinAllowedRoots(repoPath, ctx.allowedRepoRoots);
+    if (ctx.unrestrictedRepoPaths !== true) {
+      // With no configured root, every path is outside.
+      assertPathWithinAllowedRoots(repoPath, ctx.allowedRepoRoots ?? []);
     }
 
     const appId = explicitAppId ?? (path.basename(repoPath) || 'app');

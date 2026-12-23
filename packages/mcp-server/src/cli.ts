@@ -14,6 +14,7 @@ export interface ParsedMcpCliArgs {
   readonly port?: number;
   readonly auditLogPath?: string;
   readonly allowedRepoRoots?: readonly string[];
+  readonly unrestrictedRepoPaths?: boolean;
   /** Sources for the investigation tools; absent when no such flag was given. */
   readonly investigate?: InvestigateFlags;
   readonly help: boolean;
@@ -27,6 +28,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
   let auditLogPath: string | undefined;
   const allowedRepoRoots: string[] = [];
   let help = false;
+  let unrestrictedRepoPaths = false;
   const sources: Record<string, string> = {};
   const otlp: string[] = [];
 
@@ -37,6 +39,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
     }
     if (arg === '--help' || arg === '-h') {
       help = true;
+      continue;
+    }
+    if (arg === '--unrestricted-repo-paths') {
+      unrestrictedRepoPaths = true;
       continue;
     }
     if (arg === '--http') {
@@ -115,8 +121,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
     throw new Error('--ref, --app and --entry need --repo');
   }
 
+  if (unrestrictedRepoPaths && allowedRepoRoots.length > 0) {
+    throw new Error('--unrestricted-repo-paths and --allowed-repo-root contradict each other');
+  }
+
   return {
     http,
+    ...(unrestrictedRepoPaths ? { unrestrictedRepoPaths } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(auditLogPath !== undefined ? { auditLogPath } : {}),
@@ -144,7 +155,8 @@ function printHelp(): void {
       '  --host <loopback>              Loopback host for HTTP mode (default: 127.0.0.1)',
       '  --port <number>                Port for HTTP mode (default: 0)',
       '  --audit-log <path>             Append sanitized AuditRecord JSONL lines to file',
-      '  --allowed-repo-root <dir>      Restrict repoPath lookups to dir (repeatable)',
+      '  --allowed-repo-root <dir>      Let repoPath read dir (repeatable); --repo is included',
+      '  --unrestricted-repo-paths      Let repoPath read any directory (off by default)',
       '  --repo <path>                  Git repository whose code explains traces (read-only)',
       '  --ref, --app, --entry <value>  Commit, application id and entry point for --repo',
       '  --pack <module>                Domain pack for lookup_subject (runs its code; trust it first)',
@@ -155,6 +167,19 @@ function printHelp(): void {
       '  --help, -h                     Show this help message',
     ].join('\n'),
   );
+}
+
+/**
+ * The directories `history_digest.repoPath` may read: the configured roots and
+ * the `--repo` repository. None at all refuses every path.
+ */
+export function repoRootsFor(args: ParsedMcpCliArgs, env: NodeJS.ProcessEnv): readonly string[] {
+  const fromEnv = (env['REWIND_MCP_ALLOWED_REPO_ROOTS'] ?? '')
+    .split(path.delimiter)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const repo = args.investigate?.repo;
+  return [...(args.allowedRepoRoots ?? fromEnv), ...(repo !== undefined ? [repo] : [])];
 }
 
 /** CLI entrypoint launching either stdio or loopback HTTP MCP transport. */
@@ -168,20 +193,7 @@ export async function runMcpCli(
     return;
   }
 
-  const envAllowedRootsRaw = env['REWIND_MCP_ALLOWED_REPO_ROOTS'];
-  const envAllowedRoots =
-    envAllowedRootsRaw !== undefined
-      ? envAllowedRootsRaw
-          .split(path.delimiter)
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0)
-      : [];
-  const allowedRepoRoots =
-    args.allowedRepoRoots !== undefined
-      ? args.allowedRepoRoots
-      : envAllowedRoots.length > 0
-        ? envAllowedRoots
-        : undefined;
+  const allowedRepoRoots = repoRootsFor(args, env);
 
   const authToken = env['REWIND_MCP_TOKEN'] ?? '';
   // Dropped before a pack module is loaded, so its code cannot read it from there.
@@ -197,7 +209,8 @@ export async function runMcpCli(
     ...(args.auditLogPath !== undefined
       ? { auditLogPath: args.auditLogPath }
       : {}),
-    ...(allowedRepoRoots !== undefined ? { allowedRepoRoots } : {}),
+    allowedRepoRoots,
+    ...(args.unrestrictedRepoPaths === true ? { unrestrictedRepoPaths: true } : {}),
   });
 
   const shutdown = (): void => {
