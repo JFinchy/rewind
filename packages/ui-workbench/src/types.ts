@@ -1,5 +1,6 @@
 import type { DeploysAdapter, IncidentAdapter } from '@rewind/core-model';
 import type { DomainPack } from '@rewind/core-model';
+import type { Investigator } from './investigator.js';
 import type http from 'node:http';
 import type {
   SandboxFlagArmTelemetry,
@@ -263,6 +264,8 @@ export interface WorkbenchServer {
   stop(): Promise<void>;
   url(): string;
   registerCase(workbenchCase: WorkbenchCase): void;
+  /** The same answers without HTTP, for the MCP server. */
+  readonly investigator: Investigator;
 }
 
 /** One side of a comparison. */

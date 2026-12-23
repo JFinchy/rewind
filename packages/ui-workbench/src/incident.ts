@@ -194,6 +194,8 @@ export function createIncidentService(options: IncidentServiceOptions) {
   const mask = createIncidentMasker(options.sensitivePatterns);
   const now = options.now ?? Date.now;
   const known = new Map<string, Remembered>();
+  /** Incident id to the traces its last blast radius listed. */
+  const linked = new Map<string, ReadonlySet<string>>();
 
   function mapService(raw: RawIncident): IncidentService {
     const declared = options.pack?.manifest.incidentServices?.find(
@@ -399,6 +401,12 @@ export function createIncidentService(options: IncidentServiceOptions) {
       }
       else healthy += 1;
     }
+    linked.delete(incidentId);
+    linked.set(incidentId, new Set(failed.map((f) => f.case.traceId)));
+    for (const key of linked.keys()) {
+      if (linked.size <= MAX_REMEMBERED_INCIDENTS) break;
+      linked.delete(key);
+    }
     const truncated = capped || search.truncated || search.traceIds.length > MAX_BLAST_TRACES;
     const warnings = [
       `Traces of ${service.service} from ${new Date(startEpochMs).toISOString()} to ${new Date(endEpochMs).toISOString()}.`,
@@ -433,5 +441,10 @@ export function createIncidentService(options: IncidentServiceOptions) {
     };
   }
 
-  return { open, blastRadius };
+  /** Incidents whose blast radius listed this failed trace. */
+  function incidentsFor(traceId: string): string[] {
+    return [...linked].filter(([, ids]) => ids.has(traceId)).map(([id]) => id).sort();
+  }
+
+  return { open, blastRadius, incidentsFor };
 }

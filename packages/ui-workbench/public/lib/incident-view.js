@@ -57,7 +57,7 @@ function blastRadius(part) {
   const rows = data.groups
     .map(
       (g) =>
-        `<tr><td class="tabular">${g.traceIds.length}</td><td class="mono">${escapeHtml(g.path.join(' → '))}</td><td>${g.traceIds.map(open).join(' ')}</td></tr>`
+        `<tr><td class="tabular">${g.traceIds.length}</td><td class="mono">${escapeHtml(g.path.join(' → '))}</td><td>${g.traceIds.map(open).join(' ')} <button type="button" class="btn btn-sm" data-action="row-pr" data-trace-id="${escapeHtml(g.traceIds[0])}" title="PR review of the code the first of these traces ran">PR review</button></td></tr>`
     )
     .join('');
   const unexplained = data.unexplainedTraceIds.length

@@ -1,4 +1,5 @@
 import { renderStepWarnings } from '../lib/step-warnings.js';
+import { renderVerdict } from '../lib/verdict-view.js';
 import { renderUnmapped } from '../lib/unmapped.js';
 import {
   escapeHtml,
@@ -529,7 +530,11 @@ export function initStepView(container, callbacks) {
     }
 
     const action = el.getAttribute('data-action');
-    if (action === 'select-step') {
+    if (action === 'load-verdict') {
+      callbacks.onVerdict?.();
+    } else if (action === 'override-verdict') {
+      callbacks.onVerdict?.(el.getAttribute('data-category') ?? '');
+    } else if (action === 'select-step') {
       const stepId = el.getAttribute('data-step-id');
       if (stepId) callbacks.onSelectStep(stepId);
     } else if (action === 'set-step-filter') {
@@ -771,6 +776,7 @@ export function renderStepView(container, state) {
   container.innerHTML = `
     ${sandboxBannerHtml}
     ${renderStepWarnings(stepModel.warnings)}
+    ${renderVerdict(state.verdict, state.override)}
     <div class="subbar">
       <div>
         <div class="subbar-title">

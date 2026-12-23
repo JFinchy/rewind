@@ -1,4 +1,5 @@
 import { renderUnmapped } from '../lib/unmapped.js';
+import { renderImpact } from '../lib/verdict-view.js';
 import { escapeHtml, shortSha } from '../lib/dom.js';
 
 const boundContainers = new WeakSet();
@@ -461,6 +462,7 @@ export function renderPrView(container, activeCase, uiState) {
 
       <aside class="pane-right" aria-label="Decision log and safety verification">
         <div class="insp-panel-body">
+          ${renderImpact(uiState.journeyImpact)}
           <div>
             <div class="info-title">
               <span>AGENT DECISION LOG</span>

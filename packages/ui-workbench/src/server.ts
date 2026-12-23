@@ -33,11 +33,18 @@ import {
   type StepModel,
   type TelemetryLog,
   type TelemetrySpan,
+  buildTicketExport,
+  findAffectedJourneys,
+  isVerdictCategory,
+  withHumanOverride,
+  type Verdict,
+  type VerdictCategory,
 } from '@rewind/core-model';
 import {
   stepThrough,
   matchEntryPoint,
   mergeAndDeduplicateLogs,
+  verdict,
 } from '@rewind/evidence-engine';
 import { createSessionMasker } from '@rewind/masker';
 import {
@@ -64,6 +71,8 @@ import {
   readIdentifierHeader,
 } from './lookup.js';
 import { buildPrReviewModel } from './pr-review.js';
+import { journeyImpact } from './journey-impact.js';
+import { toIncidentTriage, type Investigator } from './investigator.js';
 import { buildUnmappedCase, UNMAPPED_MESSAGE } from './unmapped.js';
 import {
   compareCases,
@@ -630,6 +639,31 @@ export function createWorkbenchServer(
     }
   }
 
+  /** Computed while the trace is at hand; the case itself keeps no spans. */
+  const verdicts = new WeakMap<WorkbenchCase, Verdict>();
+
+  function reviewCase(found: WorkbenchCase, override?: VerdictCategory) {
+    const computed = verdicts.get(found) ?? verdict({ traceId: found.traceId });
+    const review = withHumanOverride(computed, override);
+    const entry = found.codeMap.entryPoints.find((ep) => ep.id === computed.entryPointId);
+    const journeys =
+      entry === undefined
+        ? []
+        : findAffectedJourneys(options?.domainPack?.manifest.journeys ?? [], [
+            { traceId: found.traceId, appId: found.appId, entry },
+          ]);
+    return {
+      review,
+      export: buildTicketExport(review, {
+        incidentIds: incidents.incidentsFor(found.traceId),
+        journeys: journeys.map((j) => ({
+          journeyId: j.journeyId,
+          stepIds: j.steps.map((s) => s.stepId),
+        })),
+      }),
+    };
+  }
+
   function registerCase(workbenchCase: WorkbenchCase): void {
     validateRegisteredCase(workbenchCase);
     if (isTraceCase(workbenchCase)) {
@@ -720,14 +754,24 @@ export function createWorkbenchServer(
     built: WorkbenchCase,
   ): LiveLookup {
     validateRegisteredCase(built);
+    verdicts.set(
+      built,
+      verdict({
+        traceId: trace.traceId,
+        trace,
+        ...(built.unmapped === true ? {} : { map: built.codeMap }),
+        logs,
+        logsIncomplete,
+      }),
+    );
     const method = rootRequestMethod(trace);
     const read = classifyReplayability({ ...trace, logs: [...trace.logs, ...logs] });
-    const verdict = logsIncomplete && read === 'read_only' ? 'cant_tell' : read;
+    const playback = logsIncomplete && read === 'read_only' ? 'cant_tell' : read;
     const entry = built.unmapped === true ? undefined : matchEntryPoint(trace, built.codeMap);
     replayability.set(trace.traceId, {
       // A write once recorded stays recorded, whatever a later read misses.
       verdict:
-        replayability.get(trace.traceId)?.verdict === 'not_replayable' ? 'not_replayable' : verdict,
+        replayability.get(trace.traceId)?.verdict === 'not_replayable' ? 'not_replayable' : playback,
       unmapped: built.unmapped === true,
       ...(entry !== undefined ? { entry } : {}),
       errored: trace.spans.some((span) => span.statusCode === 'error'),
@@ -1317,6 +1361,26 @@ export function createWorkbenchServer(
       }
 
       const subRoute = segments[1];
+      if (subRoute === 'verdict') {
+        const keys = [...parsedUrl.searchParams.keys()];
+        const override = parsedUrl.searchParams.get('override') ?? undefined;
+        // A category and nothing else: free text could name a person.
+        if (
+          keys.some((key) => key !== 'override') ||
+          keys.length > 1 ||
+          (override !== undefined && !isVerdictCategory(override))
+        ) {
+          sendJson(res, 400, { error: 'Only an override category is accepted' }, headOnly);
+          return;
+        }
+        sendJson(res, 200, reviewCase(found, override), headOnly);
+        return;
+      }
+      if (subRoute === 'journey-impact') {
+        const impact = journeyImpact(found, options?.domainPack?.manifest.journeys ?? []);
+        sendJson(res, 200, { impact }, headOnly);
+        return;
+      }
       if (subRoute === 'stage') {
         const payload: VisualStageResponse = {
           visualStage: found.visualStage,
@@ -1717,7 +1781,7 @@ export function createWorkbenchServer(
     });
   });
 
-  async function start(): Promise<void> {
+  async function load(): Promise<void> {
     if (!initializedExternalSources) {
       initializedExternalSources = true;
       const reader = createOtlpFileAdapter({ masker: importMasker });
@@ -1742,6 +1806,47 @@ export function createWorkbenchServer(
         }
       }
     }
+  }
+
+  const investigator: Investigator = {
+    load,
+    lookupSubject: (identifier, kind) => identifierLookup(identifier, kind),
+    async triageIncident(incidentUrl) {
+      const answer = await incidents.open(incidentUrl);
+      const blast =
+        answer.status === 'found'
+          ? await incidents.blastRadius(answer.incident.incidentId)
+          : undefined;
+      return toIncidentTriage(answer, blast);
+    },
+    async verdictFor(target) {
+      let found: WorkbenchCase;
+      if ('caseId' in target) {
+        const local = cases.get(target.caseId);
+        if (local === undefined) return { status: 'not_found', reason: 'No such case is loaded.' };
+        found = local;
+      } else {
+        const answer = await openHistoryTrace(target.traceId);
+        if (answer.status === 'ambiguous') {
+          return { status: 'ambiguous', reason: "Can't tell: several cases hold this trace." };
+        }
+        if (answer.status === 'error') {
+          return { status: 'error', reason: "Can't tell: this trace could not be loaded." };
+        }
+        if (answer.status !== 'found') {
+          return { status: 'not_found', reason: 'No capture or backend holds this trace.' };
+        }
+        found = answer.case;
+      }
+      return { status: 'ok', ...reviewCase(found) };
+    },
+    isSensitive: (text) =>
+      text.includes('@') ||
+      sensitivePatterns.some((source) => new RegExp(`^(?:${source})$`).test(text.trim())),
+  };
+
+  async function start(): Promise<void> {
+    await load();
 
     if (server.listening) {
       return;
@@ -1792,5 +1897,6 @@ export function createWorkbenchServer(
     stop,
     url,
     registerCase,
+    investigator,
   };
 }

@@ -242,6 +242,8 @@ export function initTraceView(container, callbacks) {
       );
     } else if (action === 'row-step' && traceId) {
       callbacks.onOpenRow(traceId, 'case');
+    } else if (action === 'row-pr' && traceId) {
+      callbacks.onOpenRow(traceId, 'pr');
     } else if (action === 'row-replay' && traceId) {
       callbacks.onOpenRow(traceId, 'replay');
     } else if (action === 'row-compare' && traceId && ref) {

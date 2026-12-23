@@ -16,4 +16,6 @@ export {
   type BuildVisualStageInput,
 } from './visual-stage.js';
 export type * from './types.js';
+export type { Investigator, IncidentTriage, VerdictAnswer } from './investigator.js';
+export type { JourneyImpact } from './journey-impact.js';
 export * from './lookup.js';

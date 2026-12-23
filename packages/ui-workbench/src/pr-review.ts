@@ -60,7 +60,7 @@ function singleLine(text: string): string {
   return text.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function findTopRelevantCommit(
+export function findTopRelevantCommit(
   historyLedger: HistoryLedger,
 ): HistoryCommitEntry | undefined {
   return (

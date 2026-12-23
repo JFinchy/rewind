@@ -60,6 +60,11 @@ const state = {
   lookupResult: null,
   subjectViews: {},
   incident: null,
+  // Keyed by the case object, so a reloaded case starts over. Overrides live
+  // only here: the server stores none.
+  verdicts: new WeakMap(),
+  overrides: new WeakMap(),
+  impacts: new WeakMap(),
 };
 
 let lookupSeq = 0;
@@ -288,6 +293,42 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
   }
 }
 
+/**
+ * Fetches one part of a case's investigation, dropping answers that arrive late.
+ * @param {WeakMap<object, any>} parts
+ * @param {any} activeCase
+ * @param {string} route
+ * @param {(payload: any) => any} pick
+ */
+async function loadCasePart(parts, activeCase, route, pick) {
+  const request = { loading: true };
+  parts.set(activeCase, request);
+  renderActiveLens();
+  const stale = () => parts.get(activeCase) !== request;
+  try {
+    const payload = await fetchJson(`/api/cases/${encodeURIComponent(activeCase.id)}/${route}`);
+    if (stale()) return;
+    parts.set(activeCase, { data: pick(payload) });
+  } catch (err) {
+    if (stale()) return;
+    parts.set(activeCase, { error: err instanceof Error ? err.message : 'Request failed' });
+  }
+  renderActiveLens();
+}
+
+/** @param {string | undefined} [category] Override to set; absent keeps the current one. */
+function handleVerdict(category) {
+  const activeCase = getActiveCase();
+  if (!activeCase) return;
+  if (category !== undefined) {
+    if (category) state.overrides.set(activeCase, category);
+    else state.overrides.delete(activeCase);
+  }
+  const override = state.overrides.get(activeCase);
+  const suffix = override ? `?override=${encodeURIComponent(override)}` : '';
+  void loadCasePart(state.verdicts, activeCase, `verdict${suffix}`, (payload) => payload);
+}
+
 /** Drops the lookup card and invalidates every request made from it. */
 function clearLookup() {
   lookupSeq += 1;
@@ -495,6 +536,8 @@ function renderActiveLens() {
         explainLoadingKey: state.explainLoadingKey,
         explainErrors: state.explainErrors,
         sandboxOverride,
+        verdict: activeCase ? state.verdicts.get(activeCase) : undefined,
+        override: activeCase ? state.overrides.get(activeCase) : undefined,
       });
       if (state.inspectorTab === 'ai' && activeCase && state.stepId) {
         const effectiveSteps = getEffectiveStepModel(activeCase)?.steps ?? [];
@@ -537,7 +580,11 @@ function renderActiveLens() {
         prCollapseNoise: state.prCollapseNoise,
         prGhostOpen: state.prGhostOpen,
         prFoldedNodeIds: state.prFoldedNodeIds,
+        journeyImpact: activeCase ? state.impacts.get(activeCase) : undefined,
       });
+      if (activeCase && !activeCase.unmapped && !state.impacts.has(activeCase)) {
+        void loadCasePart(state.impacts, activeCase, 'journey-impact', (payload) => payload.impact);
+      }
     }
   }
 
@@ -802,7 +849,7 @@ let rowSeq = 0;
 /**
  * Opens a history row in Step-Through, or plays it back in the Visual Stage.
  * @param {string} traceId
- * @param {'case' | 'replay'} mode
+ * @param {'case' | 'replay' | 'pr'} mode
  * @returns {Promise<boolean>} True once the request is on screen.
  */
 async function handleOpenRow(traceId, mode) {
@@ -810,11 +857,12 @@ async function handleOpenRow(traceId, mode) {
   const seq = ++rowSeq;
   const stale = () => generation !== lookupSeq || seq !== rowSeq;
   try {
-    const data = await fetchJson(`/api/traces/${encodeURIComponent(traceId)}/${mode}`);
+    const route = mode === 'replay' ? 'replay' : 'case';
+    const data = await fetchJson(`/api/traces/${encodeURIComponent(traceId)}/${route}`);
     if (stale()) return false;
     showCase(data.case);
     if (mode === 'replay') showToast('Playing back the captured trace. Nothing is re-sent.', 'info');
-    switchLens(mode === 'replay' ? 'stage' : 'step');
+    switchLens(mode === 'replay' ? 'stage' : mode === 'pr' ? 'pr' : 'step');
     return true;
   } catch (err) {
     if (stale()) return false;
@@ -1098,6 +1146,7 @@ function bindEvents() {
       onRequestExplain: (stepId, force) => void requestExplain(stepId, force),
       onSandboxFork: (flagKey, value) => void handleSandboxFork(flagKey, value),
       onResetSandbox: () => handleResetSandbox(),
+      onVerdict: (category) => handleVerdict(category),
     });
   }
 
