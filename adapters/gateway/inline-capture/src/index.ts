@@ -5,6 +5,14 @@ export {
   runReadOnlyReplay,
 } from './replay.js';
 export {
+  createReplayGateway,
+  createReplayIdentity,
+  type GatewayDescription,
+  type GatewayEnvironment,
+  type ReplayGateway,
+  type ReplayIdentity,
+} from './gateway.js';
+export {
   assertLoopbackSandboxTarget,
   findGoverningBranches,
   isNegatedFlagBranch,
