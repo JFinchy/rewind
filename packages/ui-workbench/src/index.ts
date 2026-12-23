@@ -2,6 +2,7 @@ export { loadInvestigateOptions, runCli, type InvestigateFlags } from './cli.js'
 export {
   buildCaseFromGitRepo,
   createBuiltinCases,
+  isMockCase,
   getSandboxConfigForCase,
 } from './data-provider.js';
 export { buildCodeOnlyExplanation, createExplainCache } from './explain.js';

@@ -30,7 +30,7 @@ import type {
   RawTelemetrySpan,
   RawTraceInput,
 } from '@rewind/masker';
-import type { WorkbenchCase } from '@rewind/ui-workbench';
+import { isMockCase, type WorkbenchCase } from '@rewind/ui-workbench';
 import type { AuditDecision } from './audit.js';
 
 /** Supported MCP tool names exposed by `@rewind/mcp-server`. */
@@ -949,6 +949,14 @@ export function executeStepThrough(
 
   const rawOverrides = rawArgs['sandboxFlagOverrides'];
   if (rawOverrides !== undefined) {
+    if (!isMockCase(foundCase)) {
+      throw new McpToolError(
+        -32003,
+        'SANDBOX_SOURCE_REFUSED',
+        'denied_policy',
+        'Refused: sandbox flag overrides run against built-in mock cases only',
+      );
+    }
     if (!isPlainRecord(rawOverrides)) {
       throw new McpToolError(
         -32602,

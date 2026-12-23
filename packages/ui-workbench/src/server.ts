@@ -54,6 +54,7 @@ import {
   buildCaseFromGitRepo,
   createBuiltinCases,
   getSandboxConfigForCase,
+  isMockCase,
 } from './data-provider.js';
 import {
   buildCodeOnlyExplanation,
@@ -1418,6 +1419,16 @@ export function createWorkbenchServer(
       }
 
       if (subRoute === 'sandbox-fork') {
+        if (!isMockCase(found)) {
+          sendJson(
+            res,
+            403,
+            { error: 'Flag overrides run against built-in mock cases only' },
+            headOnly,
+          );
+          return;
+        }
+
         const cfg =
           sandboxConfigs.get(found.id) ?? getSandboxConfigForCase(found);
         if (cfg === undefined) {

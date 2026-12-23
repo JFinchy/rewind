@@ -1,7 +1,9 @@
 import { validateStepModel } from '@rewind/core-model';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  createBuiltinCases,
   createWorkbenchServer,
+  getSandboxConfigForCase,
   type SandboxForkResponse,
   type WorkbenchCase,
   type WorkbenchServer,
@@ -33,6 +35,26 @@ describe('ui-workbench P5 interactive sandbox feature flag fork', () => {
     activeServers.push(server);
     return server;
   }
+
+  it.each(['imported_capture', 'live_otel', 'real_codemap'] as const)(
+    'refuses to fork a %s case, even with a sandbox config',
+    async (source) => {
+      const sample = (await createBuiltinCases()).find((c) => c.id === 'repo-b-memory-route')!;
+      const server = createWorkbenchServer({
+        host: '127.0.0.1',
+        port: 0,
+        initialCases: [{ ...sample, id: 'recorded', source }],
+        sandboxConfigs: { recorded: getSandboxConfigForCase(sample)! },
+      });
+      await server.start();
+      activeServers.push(server);
+      const res = await fetch(
+        `${server.url()}/api/cases/recorded/sandbox-fork?flag=localModeOnly&value=false`,
+      );
+      expect(res.status).toBe(403);
+      expect(await res.text()).not.toContain('sandbox_mock');
+    },
+  );
 
   it('forks repo-b-memory-route with localModeOnly=false, flips evidence & untakenArms, and exposes zero PII or baseTrace', async () => {
     const srv = await bootServer();
