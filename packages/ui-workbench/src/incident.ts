@@ -1,7 +1,9 @@
 import {
+  findAffectedJourneys,
   findBadDeployCandidate,
   groupBlastRadius,
   INCIDENT_STATUSES,
+  type AffectedJourney,
   type BadDeployCandidate,
   type BlastRadius,
   type DeploymentRecord,
@@ -87,6 +89,7 @@ export type BlastRadiusAnswer =
       readonly status: 'ok';
       readonly truncated: boolean;
       readonly warnings: readonly string[];
+      readonly journeys: readonly AffectedJourney[];
     } & BlastRadius)
   | { readonly status: 'unsupported' | 'error'; readonly reason: string };
 
@@ -381,6 +384,10 @@ export function createIncidentService(options: IncidentServiceOptions) {
       status: 'ok',
       truncated,
       warnings,
+      journeys: findAffectedJourneys(
+        options.pack?.manifest.journeys ?? [],
+        failed.filter((c) => c.unmapped !== true),
+      ),
       ...groupBlastRadius(
         failed.map((c) => ({
           traceId: c.traceId,

@@ -1,5 +1,7 @@
+import type { JourneyDefinition } from './journeys.js';
 import type { MaskedField } from './masking.js';
 import type { StepModel } from './step-model.js';
+import type { CodeMap } from './code-map.js';
 
 /** Whether one part of an incident answer is all of it. */
 export const SECTION_COMPLETENESS = ['complete', 'truncated', 'unavailable'] as const;
@@ -276,4 +278,51 @@ export function findBadDeployCandidate(input: {
     minutesBeforeStart: Math.floor((start - best.at) / 60_000),
     warnings,
   };
+}
+
+/** A declared journey with a step that some of these traces entered. */
+export interface AffectedJourney {
+  readonly journeyId: string;
+  readonly label: string;
+  readonly steps: readonly {
+    readonly stepId: string;
+    readonly label: string;
+    readonly traceIds: readonly string[];
+  }[];
+}
+
+/**
+ * Journeys that declare an entry point these traces ran. Only an `Evidenced`
+ * entry step counts: a fallback or ambiguous entry names no journey. It says
+ * where the traces entered, not that any subject's journey failed.
+ */
+export function findAffectedJourneys(
+  journeys: readonly JourneyDefinition[],
+  traces: readonly {
+    readonly traceId: string;
+    readonly appId: string;
+    readonly codeMap: CodeMap;
+    readonly stepModel: StepModel;
+  }[],
+): readonly AffectedJourney[] {
+  const entered = traces.flatMap((t) => {
+    const step = t.stepModel.steps[0];
+    const entry = t.codeMap.entryPoints.find((ep) => ep.id === t.stepModel.entryPointId);
+    return step?.certainty === 'Evidenced' && entry !== undefined ? [{ ...t, entry }] : [];
+  });
+  return journeys.flatMap((journey) => {
+    const steps = journey.steps.flatMap((step) => {
+      const traceIds = entered
+        .filter(
+          (t) =>
+            (journey.appId === undefined || t.appId === journey.appId) &&
+            t.entry.kind === step.entryKind &&
+            (t.entry.label === step.entry || t.entry.symbol === step.entry),
+        )
+        .map((t) => t.traceId)
+        .sort(compare);
+      return traceIds.length > 0 ? [{ stepId: step.id, label: step.label, traceIds }] : [];
+    });
+    return steps.length > 0 ? [{ journeyId: journey.id, label: journey.label, steps }] : [];
+  });
 }

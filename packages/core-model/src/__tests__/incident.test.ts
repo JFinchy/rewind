@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  findAffectedJourneys,
   findBadDeployCandidate,
   groupBlastRadius,
   validateDomainPackManifest,
@@ -109,6 +110,36 @@ describe('incident service map', () => {
       { ...service, extra: true },
     ]) {
       expect(validateDomainPackManifest({ ...manifest, incidentServices: [bad] }).ok).toBe(false);
+    }
+  });
+});
+
+describe('journeys affected by failed traces', () => {
+  const journeys = [
+    {
+      id: 'buy',
+      label: 'Buy',
+      appId: 'shop',
+      maxGapMs: 1,
+      steps: [{ id: 'pay', label: 'Pay', entryKind: 'http_route' as const, entry: 'POST /pay' }],
+    },
+  ];
+  const trace = (certainty: string, appId = 'shop', label = 'POST /pay') => ({
+    traceId: 't1',
+    appId,
+    codeMap: { entryPoints: [{ id: 'e', kind: 'http_route', label, symbol: 'pay' }] } as never,
+    stepModel: { entryPointId: 'e', steps: [{ certainty }] } as never,
+  });
+
+  it('names the step an evidenced entry serves', () => {
+    expect(findAffectedJourneys(journeys, [trace('Evidenced')])).toEqual([
+      { journeyId: 'buy', label: 'Buy', steps: [{ stepId: 'pay', label: 'Pay', traceIds: ['t1'] }] },
+    ]);
+  });
+
+  it('names nothing for an unevidenced entry, another app or another route', () => {
+    for (const other of [trace("Can't tell"), trace('Inferred'), trace('Evidenced', 'x'), trace('Evidenced', 'shop', 'GET /')]) {
+      expect(findAffectedJourneys(journeys, [other])).toEqual([]);
     }
   });
 });

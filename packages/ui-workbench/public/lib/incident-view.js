@@ -63,10 +63,21 @@ function blastRadius(part) {
   const unexplained = data.unexplainedTraceIds.length
     ? `<div>Can't tell the path of ${data.unexplainedTraceIds.length} failed trace(s): ${data.unexplainedTraceIds.map(open).join(' ')}</div>`
     : '';
+  const journeys = (data.journeys ?? [])
+    .map(
+      (j) =>
+        `<li>${escapeHtml(j.label)}: ${j.steps.map((s) => `${escapeHtml(s.label)} (${s.traceIds.length})`).join(', ')}</li>`
+    )
+    .join('');
+  const affected = journeys
+    ? `<h4>Journeys with a step these failed traces entered</h4><ul>${journeys}</ul>
+       <div class="file-ref">Not proof that anyone's journey failed. Look a subject up to see theirs.</div>`
+    : '';
   return `
     ${data.warnings.map((w) => `<div class="file-ref">${escapeHtml(w)}</div>`).join('')}
     ${rows ? `<table class="data-table"><thead><tr><th>Traces</th><th>Evidenced path</th><th>Open</th></tr></thead><tbody>${rows}</tbody></table>` : '<div>No failed trace with an evidenced path was found. This does not show there were none.</div>'}
-    ${unexplained}`;
+    ${unexplained}
+    ${affected}`;
 }
 
 /** Renders an incident answer: masked record, release evidence and blast radius. */
