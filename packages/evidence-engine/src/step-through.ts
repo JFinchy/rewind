@@ -18,6 +18,7 @@ import { buildDataTimeline } from './data-timeline.js';
 import {
   evaluateBoundaryEdgeRule,
   evaluateEntrySpanMatch,
+  isUnreadable,
   mergeAndDeduplicateLogs,
   type RuleEvaluationResult,
 } from './rules.js';
@@ -326,6 +327,21 @@ export function stepThrough(input: StepThroughInput): StepModel {
     );
   }
 
+  const logsIncomplete = input.logsIncomplete === true;
+  if (logsIncomplete) {
+    warnings.push(
+      'Logs are unavailable or incomplete: flag values and arms a missing log could contradict are "Can\'t tell"',
+    );
+  }
+  const hiddenLogPrefix = mergedLogs.some(
+    (log) =>
+      log.traceId === input.trace.traceId &&
+      log.attributes.some((a) => a.key === 'log.prefix' && isUnreadable(a)),
+  );
+  if (hiddenLogPrefix) {
+    warnings.push('A log.prefix cannot be read, so no branch arm is listed as untaken');
+  }
+
   const entryResolution = resolveEntryPoint(input, commitMismatch, warnings);
   const { entryPoint, ambiguousMatch } = entryResolution;
 
@@ -362,6 +378,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
       edge.id,
       evaluateBoundaryEdgeRule(edge, input.trace, mergedLogs, {
         commitMismatch,
+        logsIncomplete,
       }),
     );
   }
@@ -398,9 +415,8 @@ export function stepThrough(input: StepThroughInput): StepModel {
         : {}),
     });
   } else {
-    const findBranchFlagEvaluation = (
-      branchNode: CodeNode,
-    ): BranchFlagEvaluation | undefined => {
+    /** The branch itself and any flag node directly around it. */
+    const flagNodeIds = (branchNode: CodeNode): string[] => {
       const candidateNodeIds: string[] = [branchNode.id];
       for (const childId of branchNode.childrenIds) {
         const child = nodeById.get(childId);
@@ -414,6 +430,34 @@ export function stepThrough(input: StepThroughInput): StepModel {
           candidateNodeIds.push(parent.id);
         }
       }
+      return candidateNodeIds;
+    };
+
+    const hasEdge = (nodeId: string, kinds: readonly BoundaryEdge['kind'][]): boolean =>
+      (edgesBySourceNodeId.get(nodeId) ?? []).some((e) => kinds.includes(e.kind));
+
+    const subtreeReadsLogs = (nodeId: string, visited: Set<string>): boolean => {
+      if (visited.has(nodeId)) return false;
+      visited.add(nodeId);
+      return (
+        hasEdge(nodeId, ['log_call', 'throw', 'feature_flag']) ||
+        (nodeById.get(nodeId)?.childrenIds ?? []).some((id) => subtreeReadsLogs(id, visited))
+      );
+    };
+
+    /** A missing log could report the flag, or show that another arm ran. */
+    const missingLogsCouldContradict = (
+      branchNode: CodeNode,
+      otherArms: readonly CodeNode[],
+    ): boolean =>
+      logsIncomplete &&
+      (flagNodeIds(branchNode).some((id) => hasEdge(id, ['feature_flag'])) ||
+        otherArms.some((arm) => subtreeReadsLogs(arm.id, new Set())));
+
+    const findBranchFlagEvaluation = (
+      branchNode: CodeNode,
+    ): BranchFlagEvaluation | undefined => {
+      const candidateNodeIds = flagNodeIds(branchNode);
 
       const matchedFlags: BranchFlagEvaluation[] = [];
       for (const cid of candidateNodeIds) {
@@ -793,13 +837,19 @@ export function stepThrough(input: StepThroughInput): StepModel {
         let branchEvidence: readonly EvidenceItem[];
         let untakenArms: UntakenArm[] = [];
         const conflicting = evidencedArms.length >= 2;
+        const unsettled =
+          evidencedArms.length === 1 &&
+          missingLogsCouldContradict(
+            node,
+            armNodes.filter((arm) => arm.id !== evidencedArms[0]?.arm.id),
+          );
 
         if (insideConflictingBranch) {
           branchCertainty = "Can't tell";
           branchReason =
             'Parent branch had conflicting telemetry across multiple arms';
           branchEvidence = [];
-        } else if (evidencedArms.length === 1 && evidencedArms[0] !== undefined) {
+        } else if (!unsettled && evidencedArms.length === 1 && evidencedArms[0] !== undefined) {
           const taken = evidencedArms[0];
           branchCertainty = 'Evidenced';
           branchEvidence = deduplicateEvidence([
@@ -811,7 +861,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
             ? `Branch arm "${takenLabel}" evidenced by feature flag "${flagEval.flagKey}" = ${String(flagEval.flagBooleanValue)}`
             : `Branch arm "${takenLabel}" evidenced by descendant telemetry`;
 
-          untakenArms = armEvaluations
+          untakenArms = (hiddenLogPrefix ? [] : armEvaluations)
             .filter((entry) => entry.arm.id !== taken.arm.id)
             .map((entry) => ({
               nodeId: entry.arm.id,
@@ -861,6 +911,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
 
         if (
           !insideConflictingBranch &&
+          !unsettled &&
           evidencedArms.length === 1 &&
           evidencedArms[0] !== undefined
         ) {

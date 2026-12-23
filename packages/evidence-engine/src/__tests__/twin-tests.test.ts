@@ -873,6 +873,34 @@ describe('Evidence Engine Twin Tests (all 7 Evidenced rules)', () => {
       ).toBe("Can't tell");
     });
 
+    it('a key without a value, or an empty key with a value, blocks the rule', () => {
+      const noValue = makeSpan('sp-2', 'flag.evaluate', [allowed('flag.key', 'new_pipeline')]);
+      const emptyKey = flagSpan('sp-2', allowed('flag.value', 'false', FP_B), {
+        key: 'flag.key',
+        state: 'absent',
+        display: '[absent]',
+      });
+      expect(branchCertainty([readable, noValue])).toBe("Can't tell");
+      expect(branchCertainty([readable, emptyKey])).toBe("Can't tell");
+      expect(
+        branchCertainty([
+          readable,
+          makeSpan('sp-2', 'flag.evaluate', [allowed('flag.key', 'other')]),
+        ]),
+      ).toBe('Evidenced');
+    });
+
+    it('unavailable or capped logs block the rule, with a warning', () => {
+      const model = stepThrough({
+        ...makeBaseInput({ nodes, boundaryEdges: edges, spans: [readable] }),
+        logsIncomplete: true,
+      });
+      const branch = model.steps.find((s) => s.nodeId === 'node-branch');
+      expect(branch?.certainty).toBe("Can't tell");
+      expect(branch?.untakenArms).toEqual([]);
+      expect(model.warnings.join(' ')).toMatch(/incomplete/);
+    });
+
     it('a hidden flag key blocks unless its fingerprint shows another flag', () => {
       const value = allowed('flag.value', 'false', FP_B);
       expect(
@@ -884,6 +912,92 @@ describe('Evidence Engine Twin Tests (all 7 Evidenced rules)', () => {
           flagSpan('sp-2', value, masked('flag.key', '[masked]', 'fp-other-key')),
         ]),
       ).toBe('Evidenced');
+    });
+  });
+
+  describe('log-evidenced arms when logs are missing or hidden', () => {
+    const nodes = [
+      makeNode('node-entry', 'entry', 'handleJobs', ['node-branch']),
+      makeNode('node-branch', 'branch', 'if (x)', ['arm-then', 'arm-else'], {
+        parentId: 'node-entry',
+        condition: 'x',
+      }),
+      makeNode('arm-then', 'branch_arm', 'then', ['log-a'], {
+        parentId: 'node-branch',
+        armLabel: 'then',
+      }),
+      makeNode('arm-else', 'branch_arm', 'else', ['log-b'], {
+        parentId: 'node-branch',
+        armLabel: 'else',
+      }),
+      makeNode('log-a', 'log', 'log.a', [], { parentId: 'arm-then' }),
+      makeNode('log-b', 'log', 'log.b', [], { parentId: 'arm-else' }),
+    ];
+    const edges = [
+      makeEdge('edge-a', 'log_call', 'log-a', 'log', 'arm a ran'),
+      makeEdge('edge-b', 'log_call', 'log-b', 'log', 'arm b ran'),
+    ];
+    const armA = makeLog('log-1', allowed('body', 'arm a ran'));
+    const run = (logs: readonly TelemetryLog[], logsIncomplete = false) => {
+      const model = stepThrough({
+        ...makeBaseInput({ nodes, boundaryEdges: edges, inputLogs: logs }),
+        ...(logsIncomplete ? { logsIncomplete } : {}),
+      });
+      return model.steps.find((s) => s.nodeId === 'node-branch');
+    };
+
+    it('lists the other arm as untaken when every log was read', () => {
+      expect(run([armA])?.certainty).toBe('Evidenced');
+      expect(run([armA])?.untakenArms).toHaveLength(1);
+    });
+
+    it('removal twin: incomplete logs mean the branch is unknown', () => {
+      expect(run([armA], true)?.certainty).toBe("Can't tell");
+      expect(run([armA], true)?.untakenArms).toEqual([]);
+    });
+
+    it.each([
+      ['masked', masked('log.prefix')],
+      ['partly masked', allowed('log.prefix', 'arm [masked]')],
+    ])('corruption twin: a %s log.prefix lists no arm as untaken', (_name, prefix) => {
+      const hidden = makeLog('log-2', allowed('body', 'something'), [prefix]);
+      expect(run([armA, hidden])?.untakenArms).toEqual([]);
+    });
+  });
+
+  describe('hidden command and code.function', () => {
+    const certainty = (ep: EntryPoint, span: TelemetrySpan) =>
+      stepThrough(
+        makeBaseInput({
+          entryPoints: [ep],
+          nodes: [makeNode('node-entry', 'entry', ep.symbol)],
+          spans: [span],
+        }),
+      ).steps[0]?.certainty;
+
+    it.each([
+      ['server_action', 'code.function'],
+      ['ipc_command', 'command'],
+    ] as const)('%s: a masked %s does not fall back to the span name', (kind, key) => {
+      const ep = makeEntryPoint({ kind, symbol: 'save', label: 'save' });
+      expect(certainty(ep, makeSpan('sp', 'save'))).toBe('Evidenced');
+      expect(certainty(ep, makeSpan('sp', 'save', [masked(key)]))).toBe("Can't tell");
+    });
+
+    it('ipc invoke: a masked command does not fall back to the span name', () => {
+      const run = (attributes: readonly MaskedField[]) =>
+        stepThrough(
+          makeBaseInput({
+            nodes: [
+              makeNode('node-entry', 'entry', 'handleJobs', ['node-ipc']),
+              makeNode('node-ipc', 'call', 'invoke', [], { parentId: 'node-entry' }),
+            ],
+            boundaryEdges: [makeEdge('edge-ipc', 'ipc_invoke', 'node-ipc', 'ipc', 'save')],
+            spans: [makeSpan('sp', 'ipc.save', attributes)],
+          }),
+        ).steps.find((s) => s.nodeId === 'node-ipc')?.certainty;
+      expect(run([])).toBe('Evidenced');
+      expect(run([masked('command')])).toBe("Can't tell");
     });
   });
 

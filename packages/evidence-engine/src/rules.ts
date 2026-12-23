@@ -46,6 +46,8 @@ export type RuleEvaluationResult = RuleMatchResult | RuleNoMatchResult;
 /** Options controlling rule evaluation behavior. */
 export interface RuleEvaluationOptions {
   readonly commitMismatch?: boolean;
+  /** Logs could not all be read. */
+  readonly logsIncomplete?: boolean;
 }
 
 const HTTP_LABEL_PATTERN =
@@ -141,7 +143,7 @@ const MASK_TOKEN = '[masked]';
  * The field is there but its value cannot be read, wholly or in part. That is
  * not the same as absent: the hidden value may contradict a readable one.
  */
-function isUnreadable(field: MaskedField): boolean {
+export function isUnreadable(field: MaskedField): boolean {
   return (
     field.state !== 'absent' &&
     (field.state !== 'allowed' ||
@@ -316,7 +318,7 @@ export function evaluateEntrySpanMatch(
       ep.kind === 'graphql_resolver' ||
       ep.kind === 'ui_trigger'
     ) {
-      if (hasUnreadable(span.attributes, ['action.name'])) {
+      if (hasUnreadable(span.attributes, ['action.name', 'code.function'])) {
         continue;
       }
       const actionField = getAllowedField(span.attributes, 'action.name');
@@ -364,6 +366,9 @@ export function evaluateEntrySpanMatch(
     }
 
     if (ep.kind === 'ipc_command') {
+      if (hasUnreadable(span.attributes, ['command'])) {
+        continue;
+      }
       const cmdField = getAllowedField(span.attributes, 'command');
       const cmdMatches =
         cmdField !== undefined &&
@@ -594,7 +599,7 @@ function evaluateIpcInvokeSpan(
   }
 
   for (const span of trace.spans) {
-    if (span.traceId !== trace.traceId) {
+    if (span.traceId !== trace.traceId || hasUnreadable(span.attributes, ['command'])) {
       continue;
     }
 
@@ -675,19 +680,27 @@ function evaluateFeatureFlagEval(
   for (const record of records) {
     const rawKey = record.attributes.find((field) => field.key === 'flag.key');
     const rawValue = record.attributes.find((field) => field.key === 'flag.value');
-    if (rawKey === undefined || rawValue === undefined) {
+    if (rawKey === undefined) {
       continue;
     }
-    // A hidden key may be this flag unless its fingerprint says otherwise.
+    // A hidden key may be this flag unless its fingerprint says otherwise, and
+    // so may an empty key that still carries a value.
     const hiddenKeyMayMatch =
-      isUnreadable(rawKey) &&
-      (rawKey.fingerprint === undefined ||
-        matchingKeyFingerprints.has(rawKey.fingerprint));
+      rawKey.state === 'absent'
+        ? rawValue !== undefined
+        : isUnreadable(rawKey) &&
+          (rawKey.fingerprint === undefined ||
+            matchingKeyFingerprints.has(rawKey.fingerprint));
     const keyMatches = !isUnreadable(rawKey) && rawKey.display === edge.staticKey;
     if (!keyMatches && !hiddenKeyMayMatch) {
       continue;
     }
-    if (hiddenKeyMayMatch || rawValue.state !== 'allowed' || isUnreadable(rawValue)) {
+    if (
+      hiddenKeyMayMatch ||
+      rawValue === undefined ||
+      rawValue.state !== 'allowed' ||
+      isUnreadable(rawValue)
+    ) {
       return noMatch(
         ruleId,
         `An evaluation that is or may be "${edge.staticKey}" has a key or value that cannot be read`,
@@ -889,6 +902,13 @@ export function evaluateBoundaryEdgeRule(
     return noMatch(
       ruleMap[edge.kind],
       'Commit SHA mismatch invalidates trace evidence',
+    );
+  }
+
+  if (options?.logsIncomplete === true && edge.kind === 'feature_flag') {
+    return noMatch(
+      ruleMap[edge.kind],
+      'Logs are incomplete: a missing one may report another flag value',
     );
   }
 
