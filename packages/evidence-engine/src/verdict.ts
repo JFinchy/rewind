@@ -10,12 +10,17 @@ import {
   type CodeMap,
   type NormalizedTrace,
   type TelemetryLog,
+  type TelemetrySpan,
   type Verdict,
   type VerdictCategory,
   type VerdictCitation,
 } from '@rewind/core-model';
 import { matchEntryPoint, spanOutcome, spanStatusCodes } from './journey.js';
-import { compareUtf16, evaluateEntrySpanMatch } from './rules.js';
+import {
+  compareUtf16,
+  evaluateEntrySpanMatch,
+  mergeAndDeduplicateLogs,
+} from './rules.js';
 import { stepThrough } from './step-through.js';
 
 export interface VerdictInput {
@@ -31,6 +36,39 @@ export interface VerdictInput {
 
 const DEPENDENCY_RULE_RE = /^ev-(R3_HTTP_EGRESS_SPAN|R4_DB_QUERY_SPAN|R5_IPC_INVOKE_SPAN)-/;
 const RECORDED_ONLY = 'Only recorded telemetry was considered; other causes may be unrecorded.';
+
+/**
+ * The entry spans and what descends from them without leaving their service. A
+ * span that records another service, or a hidden one, is not counted.
+ */
+function ownSpans(
+  spanById: ReadonlyMap<string, TelemetrySpan>,
+  entrySpans: readonly TelemetrySpan[],
+): ReadonlySet<string> {
+  const service = (span: TelemetrySpan): string | undefined => {
+    const recorded = span.attributes.find((a) => a.key === 'service.name' && a.state !== 'absent');
+    if (recorded === undefined) return undefined;
+    return recorded.state === 'allowed' ? recorded.display : (recorded.fingerprint ?? 'hidden');
+  };
+  const entryIds = new Set(entrySpans.map((s) => s.spanId));
+  const services = new Set(entrySpans.map(service));
+  const own = new Set<string>();
+  for (const span of spanById.values()) {
+    const seen = new Set<string>();
+    let at: TelemetrySpan | undefined = span;
+    while (at !== undefined && !seen.has(at.spanId)) {
+      const name = service(at);
+      if (name !== undefined && !services.has(name)) break;
+      if (entryIds.has(at.spanId)) {
+        own.add(span.spanId);
+        break;
+      }
+      seen.add(at.spanId);
+      at = at.parentSpanId === undefined ? undefined : spanById.get(at.parentSpanId);
+    }
+  }
+  return own;
+}
 
 export function verdict(input: VerdictInput): Verdict {
   const { trace, map } = input;
@@ -95,7 +133,12 @@ export function verdict(input: VerdictInput): Verdict {
       .filter((s) => s.traceId === trace.traceId && s.statusCode === 'error')
       .map((s) => s.spanId),
   );
-  const spanIds = new Set(trace.spans.map((s) => s.spanId));
+  const spanById = new Map(
+    trace.spans.filter((s) => s.traceId === trace.traceId).map((s) => [s.spanId, s]),
+  );
+  const own = ownSpans(spanById, entrySpans);
+  const logsById = new Map(mergeAndDeduplicateLogs(trace.logs, logs).map((l) => [l.logId, l]));
+  const citedLogs = new Set<string>();
   const citations: VerdictCitation[] = [];
   const cite = (category: VerdictCategory, ruleId: string, nodeId: string, ref?: string) => {
     if (citations.some((c) => c.category === category && c.nodeId === nodeId && c.spanId === ref)) return;
@@ -109,17 +152,17 @@ export function verdict(input: VerdictInput): Verdict {
       if (
         dependency !== undefined &&
         errorSpans.has(item.sourceRef) &&
-        !entryIds.has(item.sourceRef)
+        !entryIds.has(item.sourceRef) &&
+        own.has(item.sourceRef)
       ) {
         cite('dependency_error', dependency, step.nodeId, item.sourceRef);
       }
-      if (item.source === 'error_event') {
-        cite(
-          'thrown_error',
-          'R7_THROW_ERROR_EVENT',
-          step.nodeId,
-          spanIds.has(item.sourceRef) ? item.sourceRef : undefined,
-        );
+      // A span outside this request's own, such as another service's, is not its error.
+      if (item.source === 'error_event' && spanById.has(item.sourceRef) && own.has(item.sourceRef)) {
+        cite('thrown_error', 'R7_THROW_ERROR_EVENT', step.nodeId, item.sourceRef);
+      } else if (item.source === 'error_event' && logsById.has(item.sourceRef)) {
+        citedLogs.add(item.sourceRef);
+        cite('thrown_error', 'R7_THROW_ERROR_EVENT', step.nodeId);
       }
     }
   }
@@ -167,6 +210,15 @@ export function verdict(input: VerdictInput): Verdict {
   }
   if (citations.some((a) => a.spanId !== undefined && citations.some((b) => b.spanId === a.spanId && b.nodeId !== a.nodeId))) {
     warnings.push('One record matches several code locations; all are cited.');
+  }
+  if (citations.some((c) => c.category === 'thrown_error' && c.spanId === undefined)) {
+    warnings.push('A throw was matched by a log line, which is not tied to a span of this request.');
+  }
+  const otherLogs = [...logsById.values()].filter(
+    (l) => l.traceId === trace.traceId && l.severity === 'error' && !citedLogs.has(l.logId),
+  ).length;
+  if (otherLogs > 0) {
+    warnings.push(`${String(otherLogs)} error log line(s) are explained by no evidenced step.`);
   }
   const places = new Set(citations.map((c) => c.nodeId)).size;
   if (places > 1) warnings.push(`${String(places)} code locations match; all are cited.`);

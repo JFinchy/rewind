@@ -191,6 +191,46 @@ describe('ambiguity and partial data', () => {
   });
 });
 
+describe("only this request's own records count", () => {
+  const db = (parent: string | undefined, service?: string) =>
+    span(DB, [field('db.operation', 'insert'), service ? field('service.name', service) : null], true, parent);
+  const withRoot = (...extra: TelemetrySpan[]) => {
+    const t = trace({ extra });
+    const root = { ...t.spans[0]!, attributes: [...t.spans[0]!.attributes, field('service.name', 'shop')] };
+    return run({ ...t, spans: [root, ...extra] });
+  };
+
+  it('counts a child of the entry span in the same service', () => {
+    expect(withRoot(db(ROOT, 'shop')).category).toBe('dependency_error');
+  });
+
+  it('ignores a detached span and another service', () => {
+    expect(withRoot(db(undefined)).category).toBe('cant_tell');
+    expect(withRoot(db('e'.repeat(16))).category).toBe('cant_tell');
+    expect(withRoot(db(ROOT, 'other')).category).toBe('cant_tell');
+  });
+
+  const log = (body: string, extra: MaskedField[] = []) => ({
+    logId: 'log-1',
+    traceId: TRACE,
+    timestampUnixNano: '1500',
+    severity: 'error' as const,
+    body: field('log.body', body),
+    attributes: extra,
+  });
+
+  it('only infers a throw matched by a log line', () => {
+    const got = run(trace(), { logs: [log('CardDeclined at checkout')] });
+    expect(got).toMatchObject({ category: 'thrown_error', certainty: 'Inferred' });
+    expect(got.citations[0]!.spanId).toBeUndefined();
+  });
+
+  it('weakens a claim beside an unexplained error log', () => {
+    const got = run(trace({ db: {} }), { logs: [log('something else broke')] });
+    expect(got).toMatchObject({ category: 'dependency_error', certainty: 'Inferred' });
+  });
+});
+
 describe('human override and ticket export', () => {
   const computed = run(trace({ db: {} }));
 
