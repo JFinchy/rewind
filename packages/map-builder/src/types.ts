@@ -4,6 +4,7 @@ import type {
   CodeNode,
   EntryPoint,
 } from '@rewind/core-model';
+import type { FlowFunction } from './data-flow.js';
 
 /** Input context passed to a language adapter during static code map extraction. */
 export interface AdapterExtractContext {
@@ -29,6 +30,8 @@ export interface LanguageAdapter {
   extract(
     ctx: AdapterExtractContext,
   ): AdapterExtractResult | Promise<AdapterExtractResult>;
+  /** Per-function value flow. Without it, data flow is not followed for the language. */
+  extractFlows?(ctx: AdapterExtractContext): readonly FlowFunction[] | Promise<readonly FlowFunction[]>;
 }
 
 /** Options for building a deterministic `CodeMap` directly from a git repository ref. */

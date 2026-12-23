@@ -1,5 +1,16 @@
 export { buildCodeMap, buildCodeMapFromDirectory } from './builder.js';
 export {
+  buildDataFlow,
+  type BuildDataFlowInput,
+  type BuildDataFlowResult,
+  type DataFlowReport,
+  type DataFlowSource,
+  type FlowCall,
+  type FlowFunction,
+  type FlowUnresolved,
+  type FlowValue,
+} from './data-flow.js';
+export {
   compareUtf16,
   extractCommitArchive,
   listRepoFiles,
