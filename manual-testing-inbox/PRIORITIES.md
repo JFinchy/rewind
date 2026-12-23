@@ -4,6 +4,7 @@
 
 ## Important
 
+- [ ] P10 Verdicts, ticket export and MCP triage - see `p10-verdict.md`
 - [ ] P8 Journeys (Investigate lens) - see `p8-journeys.md`
 - [ ] P9 Incidents, releases and blast radius - see `p9-incidents.md`
 - [ ] P7 Subject card and request history - see `p7-subject-history.md`

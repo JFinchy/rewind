@@ -27,7 +27,7 @@
 - `packages/masker` — Default-deny PII scrubber and ephemeral session HMAC data timeline fingerprinter.
 - `packages/evidence-engine` — Pure `stepThrough()` reconciliation engine with `R1`–`R7` twin-tested rules.
 - `packages/ui-workbench` — Loopback-only Vanilla ES Modules workbench serving Trace, Step-Through (with Sandbox Flag Fork Bars), History & Living Docs, Synchronized Visual Stage, and PR Review Mode.
-- `packages/mcp-server` — Auth-gated, loopback-only, zero-PII JSON-RPC MCP server exposing `lookup`, `step_through`, and `history_digest` (stdio & HTTP transports).
+- `packages/mcp-server` — Auth-gated, loopback-only, zero-PII JSON-RPC MCP server exposing `lookup`, `step_through`, `history_digest`, `lookup_subject`, `incident_triage`, and `verdict` (stdio & HTTP transports).
 
 ### Adapters (`adapters/`)
 - `adapters/languages/typescript` — TypeScript Compiler API extractor (`http_route`, `server_action`, `graphql_resolver`, `ui_trigger`, `ipc_invoke`, feature flags, DB/HTTP/log/throw boundaries).
