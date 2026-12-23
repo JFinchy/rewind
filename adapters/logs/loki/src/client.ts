@@ -26,6 +26,8 @@ export interface LokiQueryOptions {
   readonly endUnixNano?: string;
   readonly limit?: number;
   readonly direction?: 'forward' | 'backward';
+  /** Called when the answer reaches `limit`, so more lines may exist. */
+  readonly onIncomplete?: () => void;
 }
 
 /** Local Grafana Loki structured-log query client. */
@@ -665,7 +667,19 @@ export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
     }
 
     const rawJson = await readBoundedJson(response);
-    return parseLokiQueryRange(rawJson, masker);
+    const logs = parseLokiQueryRange(rawJson, masker);
+    // An answer with no result list is a failure, not "there are no logs".
+    const data = isPlainRecord(rawJson) ? rawJson['data'] : undefined;
+    const streams = isPlainRecord(data) ? data['result'] : undefined;
+    if (!Array.isArray(streams)) {
+      throw new Error('Loki query_range answer has no result list');
+    }
+    const lines = streams.reduce<number>(
+      (sum, s) => sum + (isPlainRecord(s) && Array.isArray(s['values']) ? s['values'].length : 0),
+      0,
+    );
+    if (opts?.limit !== undefined && lines >= opts.limit) opts.onIncomplete?.();
+    return logs;
   }
 
   async function queryLogsByTraceId(
