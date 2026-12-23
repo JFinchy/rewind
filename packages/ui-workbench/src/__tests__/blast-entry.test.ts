@@ -19,7 +19,7 @@ const node = (id: string, kind: 'entry' | 'call', childrenIds: string[]) => ({
   resolved: true,
 });
 
-/** The evidenced edge sits below the root, so a step is evidenced either way. */
+/** The matching edge sits below the root, out of reach of the entry rule. */
 const map = {
   manifest: {
     schemaVersion: SCHEMA_VERSION,
@@ -114,7 +114,7 @@ describe('blast radius needs a proven entry point', () => {
 
   it.each([undefined, '/api/refund'])('leaves a fallback entry unexplained (%s)', async (route) => {
     const got = await radius(route);
-    expect(got.evidencedSteps).toBeGreaterThan(0);
+    expect(got.evidencedSteps).toBe(0);
     expect(got).toMatchObject({ groups: 0, unexplained: 1, journeys: 0 });
   });
 });

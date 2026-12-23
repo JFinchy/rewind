@@ -132,6 +132,8 @@ export interface WorkbenchCase {
   readonly commitSha: string;
   readonly branchLabel: string;
   readonly source: WorkbenchCaseSource;
+  /** True when the trace is not shown to have run the model's entry point. */
+  readonly entryUnproven?: boolean;
   /** No loaded case has the trace's commit: recorded hops and logs only. */
   readonly unmapped?: boolean;
   readonly traceId: string;

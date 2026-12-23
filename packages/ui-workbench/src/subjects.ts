@@ -153,6 +153,9 @@ export function compareCases(left: WorkbenchCase, right: WorkbenchCase): TraceCo
   if (left.unmapped === true || right.unmapped === true) {
     return refuse("Can't tell which code produced one of these traces.");
   }
+  if (left.entryUnproven === true || right.entryUnproven === true) {
+    return refuse("Can't tell which entry point one of these requests ran.");
+  }
   if (left.commitSha !== right.commitSha) {
     return refuse('The two requests are mapped against different commits.');
   }

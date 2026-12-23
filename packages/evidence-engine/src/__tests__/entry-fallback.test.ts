@@ -126,3 +126,55 @@ describe('a fallback entry point is not evidence of entry', () => {
     }
   });
 });
+
+/** The evidenced edge sits on a child of the root, as in a real handler. */
+const deep = {
+  ...map,
+  nodes: [
+    { ...map.nodes[0]!, childrenIds: ['charge'] },
+    { ...map.nodes[0]!, id: 'charge', kind: 'call', symbol: 'chargeCard', parentId: 'root' },
+  ],
+  boundaryEdges: [{ ...map.boundaryEdges[0]!, sourceNodeId: 'charge' }],
+} as CodeMap;
+
+describe('nothing below an unproven entry is evidenced', () => {
+  const through = (t: NormalizedTrace, entryPointId?: string) =>
+    stepThrough({
+      trace: t,
+      logs: [],
+      map: deep,
+      manifest: deep.manifest,
+      ...(entryPointId === undefined ? {} : { entryPointId }),
+    });
+  const child = (t: NormalizedTrace, entryPointId?: string) =>
+    through(t, entryPointId).steps.find((s) => s.symbol === 'chargeCard')!;
+  const refund = trace(method, field('http.route', '/refund'));
+
+  it.each([undefined, 'ep-pay'])('evidences the child when the entry matches (%s)', (id) => {
+    expect(child(trace(method, route), id).certainty).toBe('Evidenced');
+  });
+
+  it.each([undefined, 'ep-pay'])('removal and corruption twins on the child step (%s)', (id) => {
+    for (const bad of [trace(method), refund, trace(method, field('http.route', '/pay', 'masked'))]) {
+      const step = child(bad, id);
+      expect(step).toMatchObject({ certainty: "Can't tell", evidence: [] });
+      const model = through(bad, id);
+      expect(model.certaintySummary).toMatchObject({ evidenced: 0, inferred: 0 });
+      expect(model.warnings.join(' ')).toContain("Can't tell which entry point this trace ran");
+    }
+  });
+
+  it('says nothing about a view with no trace', () => {
+    const none = { ...refund, spans: [] };
+    expect(through(none, 'ep-pay').warnings.join(' ')).not.toContain('this trace ran');
+  });
+});
+
+describe('an HTTP entry span is the trace root', () => {
+  it('does not count an outgoing or downstream span below another', () => {
+    const t = trace(method, route);
+    const nested = { ...t, spans: [{ ...t.spans[0]!, parentSpanId: 'd'.repeat(16) }] };
+    expect(matchEntryPoint(t, map)?.id).toBe('ep-pay');
+    expect(matchEntryPoint(nested, map)).toBeUndefined();
+  });
+});

@@ -36,7 +36,6 @@ import {
 } from '@rewind/core-model';
 import {
   stepThrough,
-  evaluateEntrySpanMatch,
   matchEntryPoint,
   mergeAndDeduplicateLogs,
 } from '@rewind/evidence-engine';
@@ -819,9 +818,11 @@ export function createWorkbenchServer(
         logsIncomplete,
       });
 
-      // A ledger describes one entry point; another one's history is not borrowed.
+      const entry = matchEntryPoint(trace, templateCase.codeMap);
+      // A ledger describes one entry point; another one's history is not borrowed,
+      // and neither is a fallback's.
       const historyLedger =
-        templateCase.historyLedger.entryPointId === stepModel.entryPointId
+        entry !== undefined && templateCase.historyLedger.entryPointId === entry.id
           ? templateCase.historyLedger
           : {
               ...templateCase.historyLedger,
@@ -845,10 +846,6 @@ export function createWorkbenchServer(
       // Built field by field: what the loaded case says about its own trace
       // (operation, subtitle, branch) is never carried over to this one.
       const { appId } = templateCase.codeMap.manifest;
-      const matchedEntries = templateCase.codeMap.entryPoints.filter(
-        (ep) => evaluateEntrySpanMatch(ep, trace).matched,
-      );
-      const entry = matchedEntries.length === 1 ? matchedEntries[0] : undefined;
       const operationText = entry?.label ?? "Can't tell which entry point this trace ran";
       const liveCase: WorkbenchCase = {
         id,
@@ -862,6 +859,7 @@ export function createWorkbenchServer(
         totalDurationMs,
         subtitle: `Recorded trace of ${appId} at ${templateCase.commitSha.slice(0, 7)}`,
         operationKind: entry?.kind ?? 'Unknown',
+        ...(entry === undefined ? { entryUnproven: true } : {}),
         operationText,
         operationFields: [],
         hops,
@@ -921,17 +919,11 @@ export function createWorkbenchServer(
         loads += 1;
         await loadRequest(row.traceId);
       }
-      const known = replayability.get(row.traceId);
-      const replay =
-        known === undefined
-          ? row.replay === 'read_only'
-            ? 'cant_tell'
-            : row.replay
-          : known.verdict === 'not_replayable'
-            ? 'not_replayable'
-            : replayRefusal(row.traceId) === undefined && !known.unmapped
-              ? 'read_only'
-              : 'cant_tell';
+      const replay = replayability.has(row.traceId)
+        ? listedReplayability(row.traceId)
+        : row.replay === 'read_only'
+          ? 'cant_tell'
+          : row.replay;
       rows.push({ ...row, replay });
     }
     return { ...history, rows };
@@ -1005,15 +997,19 @@ export function createWorkbenchServer(
       journeys: options?.domainPack?.manifest.journeys ?? [],
       history: await subjectHistory(remembered),
       load: loadRequest,
-      replayOf: (traceId) => {
-        if (replayRefusal(traceId) === undefined) return 'read_only';
-        return replayability.get(traceId)?.verdict === 'not_replayable'
-          ? 'not_replayable'
-          : 'cant_tell';
-      },
+      replayOf: listedReplayability,
       headMaps: [...cases.values()].filter((c) => !isTraceCase(c)).map((c) => c.codeMap),
       olderMaps,
     });
+  }
+
+  /** What a list may say about playing a loaded trace back. */
+  function listedReplayability(traceId: string): Replayability {
+    const known = replayability.get(traceId);
+    if (known?.verdict === 'not_replayable') return 'not_replayable';
+    return replayRefusal(traceId) === undefined && known?.unmapped === false
+      ? 'read_only'
+      : 'cant_tell';
   }
 
   /** Why playback is refused, or `undefined` when it is allowed. */

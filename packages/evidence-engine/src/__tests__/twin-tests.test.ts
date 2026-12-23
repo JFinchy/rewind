@@ -161,7 +161,19 @@ function makeBaseInput(params: {
     ...(params.traceCommitSha !== undefined
       ? { commitSha: params.traceCommitSha }
       : {}),
-    spans: params.spans ?? [],
+    // The boundary rules are about calls made under a proven entry, so those
+    // inputs record the entry span. Without it every step is "Can't tell".
+    spans: [
+      ...((params.boundaryEdges?.length ?? 0) > 0 && params.entryPoints === undefined
+        ? [
+            makeSpan('span-entry-proof', 'request', [
+              allowed('http.method', 'GET'),
+              allowed('http.route', '/api/jobs'),
+            ]),
+          ]
+        : []),
+      ...(params.spans ?? []),
+    ],
     logs: params.traceLogs ?? [],
     payloadMeta: {
       revealed: false,

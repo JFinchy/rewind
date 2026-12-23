@@ -289,6 +289,9 @@ function computeFlipCondition(
   return armNode.symbol;
 }
 
+const UNPROVEN_ENTRY =
+  "Can't tell which entry point this trace ran, so none of these steps is evidenced";
+
 /**
  * Reconcile a masked, read-only `NormalizedTrace` + `TelemetryLog[]` against a
  * deterministic `CodeMap` to produce a validated `StepModel`.
@@ -1093,6 +1096,22 @@ export function stepThrough(input: StepThroughInput): StepModel {
     };
 
     visitNode(rootNode.id, 0, "Can't tell", false);
+  }
+
+  // A trace not shown to have run this entry says nothing about its steps. A
+  // view with no trace at all makes no claim to withdraw.
+  if (!r1Result.matched && (input.trace.spans.length > 0 || mergedLogs.length > 0)) {
+    warnings.push(UNPROVEN_ENTRY);
+    steps.forEach((step, i) => {
+      const { durationMs: _duration, ...rest } = step;
+      steps[i] = {
+        ...rest,
+        certainty: "Can't tell",
+        certaintyReason: i === 0 ? step.certaintyReason : UNPROVEN_ENTRY,
+        evidence: [],
+        untakenArms: [],
+      };
+    });
   }
 
   let evidenced = 0;

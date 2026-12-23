@@ -151,7 +151,9 @@ describe('request history from a backend', () => {
     expect(refused.status).toBe(403);
     expect(refused.body.error).toMatch(/Not replayable/);
     const compared = await get(`/api/compare?left=${READ_ID}&right=${WRITE_ID}`);
-    expect(compared.body.comparison.status).toBe('compared');
+    // These spans never record the sample entry point, so nothing is compared.
+    expect(compared.body.comparison).toMatchObject({ status: 'cant_tell' });
+    expect(compared.body.comparison.reason).toContain('entry point');
   });
 
   it('never opens a trace id that no history listed', async () => {
@@ -330,6 +332,58 @@ describe('a mapped trace describes only itself', () => {
     expect(found.operationText).toBe("Can't tell which entry point this trace ran");
     expect(found.branchLabel).toBe('unknown');
     expect(found.sandboxFlags).toBeUndefined();
+  });
+});
+
+describe('a trace whose entry no loaded code proves', () => {
+  /** Records a send that the sample case's code makes, under a given action. */
+  function sending(traceID: string, action: string) {
+    const trace = jaegerTrace(traceID, 'POST');
+    trace.spans[0]!.tags.push(
+      { key: 'action.name', value: action },
+      { key: 'egress.provider', value: 'emails.send' },
+      { key: 'email.sent', value: 'true' },
+    );
+    return trace;
+  }
+
+  async function view(action: string) {
+    const traces = [sending(READ_ID, action), sending(WRITE_ID, action)];
+    const mock = http.createServer((req, res) => {
+      const one = traces.filter((t) => req.url?.includes(t.traceID));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: one.length > 0 ? one : traces }));
+    });
+    await new Promise<void>((r) => mock.listen(0, '127.0.0.1', r));
+    cleanups.push(() => mock.close());
+    const { port } = mock.address() as { port: number };
+    await boot({ jaegerUrl: `http://127.0.0.1:${port}` });
+    await get(`/api/subjects/${await hexRef(EMAIL)}/history`);
+    const found = (await get(`/api/traces/${READ_ID}/case`)).body.case;
+    await get(`/api/traces/${WRITE_ID}/case`);
+    const { comparison } = (await get(`/api/compare?left=${READ_ID}&right=${WRITE_ID}`)).body;
+    const verified = [...found.prReview.safetyProperties, ...found.visualStage.safetyProperties].filter(
+      (p: { status: string }) => p.status === 'verified',
+    );
+    return { found, comparison, verified };
+  }
+
+  it('keeps evidence, history and comparison when the entry matches', async () => {
+    const { found, comparison, verified } = await view('sendMessage');
+    expect(found.stepModel.certaintySummary.evidenced).toBeGreaterThan(0);
+    expect(found.historyLedger.entries.length).toBeGreaterThan(0);
+    expect(verified.length).toBeGreaterThan(0);
+    expect(comparison.status).toBe('compared');
+  });
+
+  it('claims none of them when it does not', async () => {
+    const { found, comparison, verified } = await view('refundOrder');
+    expect(found.stepModel.certaintySummary).toMatchObject({ evidenced: 0, inferred: 0 });
+    expect(found.prReview.rows.every((r: { certainty: string }) => r.certainty === "Can't tell")).toBe(true);
+    expect(verified).toEqual([]);
+    expect(found.historyLedger.entries).toEqual([]);
+    expect(comparison).toMatchObject({ status: 'cant_tell' });
+    expect(comparison.reason).toContain('entry point');
   });
 });
 

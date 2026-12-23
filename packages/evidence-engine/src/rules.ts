@@ -290,6 +290,9 @@ export function evaluateEntrySpanMatch(
     }
 
     if (ep.kind === 'http_route') {
+      // Span kind is not recorded. Below another span this may be an outgoing
+      // call, or a downstream service serving a route of the same name.
+      if (span.parentSpanId !== undefined) continue;
       const httpMatch = matchesHttpEntrySpan(ep, span);
       if (httpMatch.matched) {
         const durationMs = computeSpanDurationMs(span);
