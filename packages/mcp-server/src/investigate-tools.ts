@@ -79,6 +79,10 @@ export async function executeInvestigateTool(
     throw invalid('verdict.traceId must be a lowercase hex trace id');
   }
   if (investigator === undefined) return unsupported;
+  // A hex identifier must not reach a backend URL or the audit log.
+  if (traceId !== undefined && investigator.isSensitive(traceId)) {
+    throw invalid('verdict.traceId has the format of a sensitive identifier');
+  }
   const output = await investigator.verdictFor(
     caseId !== undefined ? { caseId } : { traceId: traceId! },
   );

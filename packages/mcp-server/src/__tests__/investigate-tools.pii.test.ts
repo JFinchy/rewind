@@ -9,6 +9,7 @@ import { domainPack } from '../../../../adapters/domain/example-bookshop/src/ind
 import { createPagerDutyIncidentAdapter } from '../../../../adapters/incident/pagerduty/src/index.js';
 import { createMcpServer, type McpServer } from '../index.js';
 import { parseCliArgs } from '../cli.js';
+import { loadInvestigateOptions } from '@rewind/ui-workbench';
 
 const TOKEN = 'synthetic-mcp-token-0001';
 const CREDENTIAL = 'synthetic-token-not-real';
@@ -151,6 +152,35 @@ describe('MCP investigation tools', () => {
     const got = await call(mcp, 'lookup_subject', { identifier: EMAIL });
     expect(got.output.status).toBe('unsupported');
     expect(got.text).not.toMatch(PERSONAL);
+  });
+
+  it("reads the user's repository when one is named", async () => {
+    const flags = parseCliArgs(['--repo', '/tmp/shop', '--ref', 'main', '--app', 'shop']).investigate!;
+    const options = await loadInvestigateOptions(flags);
+    expect(options.repoConfigs).toEqual([{ repoPath: '/tmp/shop', ref: 'main', appId: 'shop' }]);
+    expect(() => parseCliArgs(['--app', 'shop'])).toThrow(/--repo/);
+  });
+
+  it('refuses a trace id in the format of a sensitive identifier', async () => {
+    const secret = `fe${'0'.repeat(29)}1`;
+    const pack = {
+      ...domainPack,
+      manifest: {
+        ...domainPack.manifest,
+        identifierKinds: [
+          ...domainPack.manifest.identifierKinds,
+          { kind: 'member_key', label: 'Member key', sensitive: true, exactPattern: '^fe[0-9a-f]{30}$' },
+        ],
+      },
+    };
+    const workbench = createWorkbenchServer({ domainPack: pack });
+    await workbench.investigator.load();
+    const mcp = createMcpServer({ authToken: TOKEN, investigator: workbench.investigator });
+    const got = await call(mcp, 'verdict', { traceId: secret });
+    expect(got.text).toContain('-32602');
+    expect(got.text).not.toContain(secret);
+    expect(JSON.stringify(mcp.getAuditRecords())).not.toContain(secret);
+    expect((await workbench.investigator.verdictFor({ traceId: secret })).status).toBe('not_found');
   });
 
   it('takes source flags only when given', () => {

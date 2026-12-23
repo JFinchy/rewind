@@ -185,6 +185,10 @@ function takeEnv(name: string): string | undefined {
 
 /** The sources an investigation reads, shared with the MCP server. */
 export interface InvestigateFlags {
+  readonly repo?: string;
+  readonly ref?: string;
+  readonly app?: string;
+  readonly entry?: string;
   readonly pack?: string;
   readonly otlp: readonly string[];
   readonly tempo?: string;
@@ -222,7 +226,21 @@ export async function loadInvestigateOptions(args: InvestigateFlags): Promise<Wo
         })
       : undefined;
 
+  let repoConfigs: readonly BuildRepoCaseOptions[] | undefined;
+  if (args.repo !== undefined) {
+    const resolvedRepo = path.resolve(args.repo);
+    const appId = args.app ?? path.basename(resolvedRepo);
+    const repoConfig: BuildRepoCaseOptions = {
+      repoPath: resolvedRepo,
+      appId,
+      ...(args.ref !== undefined ? { ref: args.ref } : {}),
+      ...(args.entry !== undefined ? { entryPointId: args.entry } : {}),
+    };
+    repoConfigs = [repoConfig];
+  }
+
   return {
+    ...(repoConfigs !== undefined ? { repoConfigs } : {}),
     ...(incidentAdapter !== undefined ? { incidentAdapter } : {}),
     ...(deploysAdapter !== undefined ? { deploysAdapter } : {}),
     ...(args.otlp.length > 0 ? { otlpFiles: args.otlp } : {}),
@@ -241,24 +259,10 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  let repoConfigs: readonly BuildRepoCaseOptions[] | undefined;
-  if (args.repo !== undefined) {
-    const resolvedRepo = path.resolve(args.repo);
-    const appId = args.app ?? path.basename(resolvedRepo);
-    const repoConfig: BuildRepoCaseOptions = {
-      repoPath: resolvedRepo,
-      appId,
-      ...(args.ref !== undefined ? { ref: args.ref } : {}),
-      ...(args.entry !== undefined ? { entryPointId: args.entry } : {}),
-    };
-    repoConfigs = [repoConfig];
-  }
-
   const serverOptions: WorkbenchServerOptions = {
     ...(await loadInvestigateOptions(args)),
     host: '127.0.0.1',
     ...(args.port !== undefined ? { port: args.port } : {}),
-    ...(repoConfigs !== undefined ? { repoConfigs } : {}),
   };
 
   const workbench = createWorkbenchServer(serverOptions);

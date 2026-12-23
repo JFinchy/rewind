@@ -92,6 +92,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
       case '--otlp':
         otlp.push(consumeNext());
         break;
+      case '--repo':
+      case '--ref':
+      case '--app':
+      case '--entry':
       case '--pack':
       case '--tempo':
       case '--loki':
@@ -105,6 +109,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
+  }
+
+  if (sources['repo'] === undefined && ['ref', 'app', 'entry'].some((key) => key in sources)) {
+    throw new Error('--ref, --app and --entry need --repo');
   }
 
   return {
@@ -137,6 +145,8 @@ function printHelp(): void {
       '  --port <number>                Port for HTTP mode (default: 0)',
       '  --audit-log <path>             Append sanitized AuditRecord JSONL lines to file',
       '  --allowed-repo-root <dir>      Restrict repoPath lookups to dir (repeatable)',
+      '  --repo <path>                  Git repository whose code explains traces (read-only)',
+      '  --ref, --app, --entry <value>  Commit, application id and entry point for --repo',
       '  --pack <module>                Domain pack for lookup_subject (runs its code; trust it first)',
       '  --otlp <file>                  Import an OTLP capture (repeatable)',
       '  --tempo, --loki, --jaeger <url>  Local telemetry backends',

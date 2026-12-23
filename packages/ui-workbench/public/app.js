@@ -7,6 +7,7 @@ import {
   showToast,
   writeHashState,
 } from './lib/dom.js';
+import { forgetFailed, loadCasePart, resetCaseParts } from './lib/case-parts.js';
 import { playNextStep } from './lib/journey-view.js';
 import { lookupState, toggleCompare } from './lib/lookup-state.js';
 import { initHistoryView, renderHistoryView } from './lenses/history.js';
@@ -293,27 +294,9 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
   }
 }
 
-/**
- * Fetches one part of a case's investigation, dropping answers that arrive late.
- * @param {WeakMap<object, any>} parts
- * @param {any} activeCase
- * @param {string} route
- * @param {(payload: any) => any} pick
- */
-async function loadCasePart(parts, activeCase, route, pick) {
-  const request = { loading: true };
-  parts.set(activeCase, request);
-  renderActiveLens();
-  const stale = () => parts.get(activeCase) !== request;
-  try {
-    const payload = await fetchJson(`/api/cases/${encodeURIComponent(activeCase.id)}/${route}`);
-    if (stale()) return;
-    parts.set(activeCase, { data: pick(payload) });
-  } catch (err) {
-    if (stale()) return;
-    parts.set(activeCase, { error: err instanceof Error ? err.message : 'Request failed' });
-  }
-  renderActiveLens();
+function fetchCasePart(parts, activeCase, route, pick) {
+  const url = `/api/cases/${encodeURIComponent(activeCase.id)}/${route}`;
+  return loadCasePart(parts, activeCase, async () => pick(await fetchJson(url)), renderActiveLens);
 }
 
 /** @param {string | undefined} [category] Override to set; absent keeps the current one. */
@@ -326,7 +309,7 @@ function handleVerdict(category) {
   }
   const override = state.overrides.get(activeCase);
   const suffix = override ? `?override=${encodeURIComponent(override)}` : '';
-  void loadCasePart(state.verdicts, activeCase, `verdict${suffix}`, (payload) => payload);
+  void fetchCasePart(state.verdicts, activeCase, `verdict${suffix}`, (payload) => payload);
 }
 
 /** Drops the lookup card and invalidates every request made from it. */
@@ -583,7 +566,7 @@ function renderActiveLens() {
         journeyImpact: activeCase ? state.impacts.get(activeCase) : undefined,
       });
       if (activeCase && !activeCase.unmapped && !state.impacts.has(activeCase)) {
-        void loadCasePart(state.impacts, activeCase, 'journey-impact', (payload) => payload.impact);
+        void fetchCasePart(state.impacts, activeCase, 'journey-impact', (payload) => payload.impact);
       }
     }
   }
@@ -606,6 +589,7 @@ function switchLens(lens, opts = {}) {
   }
   state.lens = lens;
   const activeCase = getActiveCase();
+  if (activeCase) forgetFailed(state.impacts, activeCase);
 
   if (opts.stepId) {
     selectStepId(opts.stepId);
@@ -813,6 +797,7 @@ async function handleBlastRadius(incidentId) {
     const data = await fetchJson(`/api/incidents/${encodeURIComponent(incidentId)}/blast-radius`);
     if (stale()) return;
     incident.blast = { data: data.blastRadius };
+    resetCaseParts(state);
   } catch (err) {
     if (stale()) return;
     incident.blast = { error: err instanceof Error ? err.message : 'Request failed' };
@@ -1210,6 +1195,11 @@ function bindEvents() {
       },
       onToggleNoise: (checked) => {
         state.prCollapseNoise = checked;
+        renderActiveLens();
+      },
+      onRetryImpact: () => {
+        const activeCase = getActiveCase();
+        if (activeCase) state.impacts.delete(activeCase);
         renderActiveLens();
       },
       onToggleGhostDiff: () => {

@@ -227,7 +227,10 @@ export function buildPrReviewModel(
   );
 
   // A withheld or empty ledger says nothing about what changed.
-  const changeUnknown = explicitChangedFiles === undefined && topCommit === undefined;
+  const changeUnknown =
+    explicitChangedFiles === undefined &&
+    topCommitTouchedFiles.size === 0 &&
+    topCommitTouchedNodes.size === 0;
 
   const rows: PrReviewRow[] = sortedSteps.map((step) => {
     let isChanged = false;

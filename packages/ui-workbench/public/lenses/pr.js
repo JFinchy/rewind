@@ -141,6 +141,8 @@ export function initPrView(container, callbacks) {
     if (action === 'set-pr-filter') {
       const filter = el.getAttribute('data-filter');
       if (filter) callbacks.onSetFilter(filter);
+    } else if (action === 'retry-impact') {
+      callbacks.onRetryImpact?.();
     } else if (action === 'toggle-ghost-diff') {
       callbacks.onToggleGhostDiff();
     } else if (action === 'toggle-pr-fold') {

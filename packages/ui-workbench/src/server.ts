@@ -1826,6 +1826,9 @@ export function createWorkbenchServer(
         if (local === undefined) return { status: 'not_found', reason: 'No such case is loaded.' };
         found = local;
       } else {
+        if (investigator.isSensitive(target.traceId)) {
+          return { status: 'not_found', reason: 'That is not a trace id that can be looked up.' };
+        }
         const answer = await openHistoryTrace(target.traceId);
         if (answer.status === 'ambiguous') {
           return { status: 'ambiguous', reason: "Can't tell: several cases hold this trace." };
