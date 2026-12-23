@@ -6,6 +6,7 @@ export * from './investigate.js';
 export * from './journeys.js';
 export * from './masking.js';
 export * from './primitives.js';
+export * from './runtime.js';
 export * from './schemas.js';
 export * from './step-model.js';
 export * from './validate.js';

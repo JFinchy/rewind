@@ -4,6 +4,12 @@ import {
   type CodeMap,
 } from './code-map.js';
 import {
+  RUNTIME_RECORDING_FORMAT,
+  WATCH_STATUSES,
+  WATCH_VALUE_TYPES,
+  type RuntimeRecording,
+} from './runtime.js';
+import {
   HISTORY_TIERS,
   type HistoryLedger,
 } from './history-ledger.js';
@@ -1764,4 +1770,88 @@ export function validateSubjectRef(value: unknown): ValidationResult<SubjectRef>
     pushError(errors, '$.ref', 'Must be a session HMAC');
   }
   return makeResult(value, errors);
+}
+
+/**
+ * A recording is read from disk, where anything may have edited it, so only the
+ * exact shape is accepted and every value must still be masked or absent.
+ */
+export function validateRuntimeRecording(value: unknown): ValidationResult<RuntimeRecording> {
+  const errors: ValidationError[] = [];
+  const record = (
+    item: unknown,
+    path: string,
+    keys: readonly string[],
+  ): Record<string, unknown> | undefined => {
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'must be an object');
+      return undefined;
+    }
+    for (const key of Object.keys(item)) {
+      if (!keys.includes(key)) pushError(errors, path, 'has an unknown key');
+    }
+    return item;
+  };
+  const check = (ok: boolean, path: string) => {
+    if (!ok) pushError(errors, path, 'is not valid');
+  };
+  const text = (v: unknown, pattern: RegExp) => typeof v === 'string' && pattern.test(v);
+  const list = (v: unknown, path: string): readonly unknown[] => {
+    check(Array.isArray(v), path);
+    return Array.isArray(v) ? v : [];
+  };
+  const count = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1;
+  /** Paths, names and ids: printable, and nothing that could be an address. */
+  const PLAIN = /^[^\u0000-\u001f@]{1,400}$/;
+
+  const top = record(value, '$', [
+    'format', 'version', 'source', 'appId', 'commitSha', 'mapContentHash',
+    'enteredNodeIds', 'frames', 'warnings',
+  ]);
+  if (top === undefined) return makeResult<RuntimeRecording>(value, errors);
+  check(top['format'] === RUNTIME_RECORDING_FORMAT, '$.format');
+  check(top['version'] === 1, '$.version');
+  check(top['source'] === 'sandbox_mock', '$.source');
+  check(text(top['appId'], PLAIN), '$.appId');
+  check(text(top['commitSha'], /^[0-9a-f]{40}$/), '$.commitSha');
+  check(text(top['mapContentHash'], /^sha256:[0-9a-f]{64}$/), '$.mapContentHash');
+  list(top['enteredNodeIds'], '$.enteredNodeIds').forEach((id, i) =>
+    check(text(id, PLAIN), `$.enteredNodeIds[${String(i)}]`),
+  );
+  list(top['warnings'], '$.warnings').forEach((w, i) =>
+    check(text(w, PLAIN), `$.warnings[${String(i)}]`),
+  );
+  list(top['frames'], '$.frames').forEach((item, i) => {
+    const path = `$.frames[${String(i)}]`;
+    const frame = record(item, path, ['seq', 'file', 'line', 'column', 'functionName', 'watches']);
+    if (frame === undefined) return;
+    check(frame['seq'] === i + 1, `${path}.seq`);
+    check(text(frame['file'], PLAIN), `${path}.file`);
+    check(count(frame['line']), `${path}.line`);
+    check(count(frame['column']), `${path}.column`);
+    check(text(frame['functionName'], PLAIN), `${path}.functionName`);
+    list(frame['watches'], `${path}.watches`).forEach((entry, j) => {
+      const at = `${path}.watches[${String(j)}]`;
+      const watch = record(entry, at, ['path', 'status', 'type', 'value', 'sameValueGroup']);
+      if (watch === undefined) return;
+      check(text(watch['path'], PLAIN), `${at}.path`);
+      check(WATCH_STATUSES.includes(watch['status'] as never), `${at}.status`);
+      if (watch['type'] !== undefined) {
+        check(WATCH_VALUE_TYPES.includes(watch['type'] as never), `${at}.type`);
+      }
+      if (watch['sameValueGroup'] !== undefined) {
+        check(count(watch['sameValueGroup']), `${at}.sameValueGroup`);
+      }
+      if (watch['value'] === undefined) return;
+      const shown = record(watch['value'], `${at}.value`, ['key', 'state', 'display']);
+      if (shown === undefined) return;
+      check(text(shown['key'], PLAIN), `${at}.value.key`);
+      check(
+        (shown['state'] === 'masked' && shown['display'] === '[masked]') ||
+          (shown['state'] === 'absent' && shown['display'] === '[absent]'),
+        `${at}.value`,
+      );
+    });
+  });
+  return makeResult<RuntimeRecording>(value, errors);
 }

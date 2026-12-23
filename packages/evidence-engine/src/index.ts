@@ -30,3 +30,14 @@ export {
 } from './deploy-window.js';
 export { verdict, type VerdictInput } from './verdict.js';
 export { SERVICES_CONFLICT, SEVERAL_REQUESTS } from './ownership.js';
+export {
+  BREAKPOINT_PAUSE_RULE_ID,
+  EXACT_RUN_RULE_ID,
+  evaluateBreakpointPause,
+  evaluateExactRun,
+  type BreakpointPauseInput,
+  type ExactRunInput,
+  type ExecutedFunction,
+  type ExecutedRange,
+  type ExecutionSite,
+} from './runtime-rules.js';
