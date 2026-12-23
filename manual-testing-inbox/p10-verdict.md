@@ -17,8 +17,9 @@ telemetry has been judged.
 4. Press an override button, then "Clear override". Copy the export text.
 5. Reload the page and press "Show verdict" again.
 6. Open PR Review and read "Affected journeys".
-7. With an incident source configured (see `p9-incidents.md`), press "Blast radius", then "PR review" on a group.
-8. In an MCP client run `rewind-mcp` with the same `--pack` and `--jaeger` flags, and call `lookup_subject`, `verdict` and `incident_triage`.
+7. Press "Blast radius" after PR Review was already open: "Affected journeys" refreshes.
+8. With an incident source configured (see `p9-incidents.md`), press "Blast radius", then "PR review" on a group.
+9. In an MCP client run `rewind-mcp` with the same `--pack`, `--jaeger` and `--repo` flags, and call `lookup_subject`, `verdict` and `incident_triage`.
 
 ## Pass criteria
 
