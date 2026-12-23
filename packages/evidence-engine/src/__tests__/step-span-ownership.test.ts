@@ -199,3 +199,51 @@ describe('a line that may be the request’s own', () => {
     expect(certainty(run([root, shop], [line({})]), 'reject')).toBe('Evidenced');
   });
 });
+
+describe('another request of the same service in the same trace', () => {
+  const shop = named('shop');
+  const GATE = '1'.repeat(16);
+  const gateway = span(GATE, shop, undefined);
+  const action2 = { ...root, parentSpanId: GATE };
+  /** Where the other request's span hangs, with the spans around it. */
+  const places: [string, TelemetrySpan[], string | undefined][] = [
+    ['a sibling subtree', [gateway, action2], GATE],
+    ['a second root', [root], undefined],
+    ['a span whose parent is missing', [root], '9'.repeat(16)],
+  ];
+  const other = (parent: string | undefined, more: MaskedField[], change: Partial<TelemetrySpan> = {}) =>
+    span(UNDER, shop, parent, more, change);
+  const full = [...flagOf('false'), field('db.operation', 'insert')];
+
+  it.each(places)('is not read from %s', (_name, spans, parent) => {
+    const got = run([...spans, other(parent, full, declined)]);
+    expect(certainty(got, 'createOrder')).toBe('Evidenced');
+    for (const id of ['pick', 'reject', 'save']) expect(certainty(got, id), id).toBe("Can't tell");
+    expect(untaken(got)).toEqual([]);
+    expect(asideWarning(got)).toHaveLength(1);
+    expect((got.dataTimeline ?? []).find((t) => t.key === 'flag.key')).toBeUndefined();
+  });
+
+  it.each(places)('leaves no arm untaken when %s disagrees', (_name, spans, parent) => {
+    const got = run([...spans, span(CHILD, shop, ROOT, flagOf('true')), other(parent, flagOf('false'))]);
+    expect(certainty(got, 'yes')).toBe('Evidenced');
+    expect(untaken(got)).toEqual([]);
+  });
+
+  // The twin: the same span under the entry span is this request's.
+  it.each(places)('is read once %s is moved under the entry span', (_name, spans) => {
+    const got = run([...spans, other(ROOT, full, declined)]);
+    for (const id of ['pick', 'reject', 'save']) expect(certainty(got, id), id).toBe('Evidenced');
+    expect(untaken(got)).toEqual(['yes']);
+  });
+
+  it('counts a line naming a service under an unnamed entry span as missing', () => {
+    const bare = { ...root, attributes: [action] };
+    const got = run(
+      [bare, span(CHILD, null, ROOT, flagOf('true'))],
+      [{ logId: 'l', traceId: TRACE, spanId: CHILD, timestampUnixNano: '1', severity: 'error', body: field('log.body', 'CardDeclined'), attributes: [named('billing')] }],
+    );
+    expect(certainty(got, 'reject')).toBe("Can't tell");
+    expect(certainty(got, 'pick')).toBe("Can't tell");
+  });
+});

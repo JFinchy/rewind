@@ -110,13 +110,14 @@ const service = (name: string, state?: MaskedField['state']) => ({ attributes: [
 const foreign: [string, Partial<TelemetryLog>][] = [
   ["another service's span", { spanId: BILLING }],
   ["another service's span and name", { spanId: BILLING, ...service('billing') }],
-  ['another service by name, with no span', { spanId: undefined as unknown as string, ...service('billing') }],
 ];
 const unattributed: [string, Partial<TelemetryLog>][] = [
   ['its span id removed', { spanId: undefined as unknown as string }],
   ['its span id corrupted', { spanId: 'f'.repeat(16) }],
   ['its service name corrupted', service('billing')],
   ['its service name hidden', service('[masked]', 'masked')],
+  ['no span id and another service name', { spanId: undefined as unknown as string, ...service('billing') }],
+  ['an unknown span id and another service name', { spanId: 'f'.repeat(16), ...service('billing') }],
 ];
 
 describe('Step-Through reads only the request’s own log lines', () => {

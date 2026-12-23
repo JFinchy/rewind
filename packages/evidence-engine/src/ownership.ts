@@ -42,8 +42,6 @@ export function entryServicesConflict(entrySpans: readonly TelemetrySpan[]): boo
 export interface RequestRecords {
   /** Spans descending from an entry span without naming another service. */
   readonly spanIds: ReadonlySet<string>;
-  /** Spans that are, or descend from, one naming another service: not read. */
-  readonly otherSpanIds: ReadonlySet<string>;
   /** Its own log lines. */
   readonly logs: readonly TelemetryLog[];
   /** Lines shown to belong elsewhere. */
@@ -56,8 +54,9 @@ export interface RequestRecords {
  * Sort a trace's spans and log lines by ownership. A span naming a service
  * other than the entry's, and all below it, is another's. A line is the
  * request's own when its span is and nothing on it disagrees, or, with no span
- * id, when every span in the trace is. A line is foreign only when another
- * service is positively recorded and nothing says it is ours. With no entry
+ * id, when every span in the trace is. A line is foreign only when its span is
+ * in the trace, another service is positively recorded and nothing says it is
+ * ours. With no entry
  * span, no line of a trace that has spans is anyone's.
  */
 export function requestRecords(
@@ -71,21 +70,21 @@ export function requestRecords(
   const entryIds = new Set(entrySpans.map((s) => s.spanId));
   const entry = entrySpans[0] === undefined ? undefined : serviceOf(entrySpans[0].attributes);
   const spanIds = new Set<string>();
-  const otherSpanIds = new Set<string>();
   const foreignSpanIds = new Set<string>();
   // With no entry span there is no service to compare with.
   for (const id of entryIds.size > 0 ? spanById.keys() : []) {
     const seen = new Set<string>();
     let span = spanById.get(id);
+    let otherNamed = false;
     while (span !== undefined && !seen.has(span.spanId)) {
       seen.add(span.spanId);
       // What is above the entry span, such as a gateway, is not part of the chain.
       if (entryIds.has(span.spanId)) {
-        if (!otherSpanIds.has(id)) spanIds.add(id);
+        if (!otherNamed) spanIds.add(id);
         break;
       }
       const name = serviceOf(span.attributes);
-      if (name !== undefined && !same(name, entry)) otherSpanIds.add(id);
+      if (name !== undefined && !same(name, entry)) otherNamed = true;
       if (differs(name, entry)) foreignSpanIds.add(id);
       span = span.parentSpanId === undefined ? undefined : spanById.get(span.parentSpanId);
     }
@@ -97,7 +96,8 @@ export function requestRecords(
   for (const log of logs) {
     if (log.traceId !== trace.traceId) continue;
     const name = serviceOf(log.attributes);
-    const agrees = name === undefined || entry === undefined || same(name, entry);
+    // As for spans: under an unnamed entry span, a named line is not ours.
+    const agrees = name === undefined || same(name, entry);
     const spanId = log.spanId;
     if (spanId !== undefined && spanIds.has(spanId)) {
       if (agrees) own.push(log);
@@ -105,7 +105,7 @@ export function requestRecords(
     } else if (spanId !== undefined && foreignSpanIds.has(spanId)) {
       if (same(name, entry)) unattributed += 1;
       else foreign += 1;
-    } else if (differs(name, entry)) {
+    } else if (spanId !== undefined && spanById.has(spanId) && differs(name, entry)) {
       foreign += 1;
     } else if (spanId === undefined && spanIds.size === spanById.size && agrees) {
       own.push(log);
@@ -113,5 +113,5 @@ export function requestRecords(
       unattributed += 1;
     }
   }
-  return { spanIds, otherSpanIds, logs: own, foreign, unattributed };
+  return { spanIds, logs: own, foreign, unattributed };
 }

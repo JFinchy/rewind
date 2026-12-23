@@ -383,13 +383,15 @@ export function stepThrough(input: StepThroughInput): StepModel {
     );
   }
   const logIds = new Set(ownLogs.map((l) => l.logId));
-  // Other services' spans say nothing about this code.
-  const isOther = (spanId: string) => records.otherSpanIds.has(spanId);
-  const ownTrace: NormalizedTrace = { ...bare, spans: bare.spans.filter((s) => !isOther(s.spanId)) };
-  const otherSpans = bare.spans.filter((s) => isOther(s.spanId));
+  // With a proven entry, only its descendants are this request's: other
+  // services, and other requests in the same trace, say nothing about its code.
+  // With none, every step is withdrawn below, so nothing needs removing.
+  const isOwn = (spanId: string) => entrySpans.length === 0 || records.spanIds.has(spanId);
+  const ownTrace: NormalizedTrace = { ...bare, spans: bare.spans.filter((s) => isOwn(s.spanId)) };
+  const otherSpans = bare.spans.filter((s) => !isOwn(s.spanId));
   if (otherSpans.length > 0) {
     warnings.push(
-      `${String(otherSpans.length)} span(s) of another or unreadable service were set aside`,
+      `${String(otherSpans.length)} span(s) not under this request's entry span, or of another or unreadable service, were set aside`,
     );
   }
   // A line that may be its own could contradict, as a missing one could.

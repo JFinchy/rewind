@@ -172,7 +172,12 @@ function makeBaseInput(params: {
             ]),
           ]
         : []),
-      ...(params.spans ?? []),
+      // Calls made by the request sit under its entry span.
+      ...(params.spans ?? []).map((s) =>
+        (params.boundaryEdges?.length ?? 0) > 0 && params.entryPoints === undefined
+          ? { parentSpanId: 'span-entry-proof', ...s }
+          : s,
+      ),
     ],
     logs: params.traceLogs ?? [],
     payloadMeta: {
