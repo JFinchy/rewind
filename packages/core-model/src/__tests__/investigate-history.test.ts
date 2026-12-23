@@ -71,13 +71,32 @@ describe('manifest card and history declarations', () => {
       'iban',
       'customeriban',
       'address1',
+      'zip',
+      'zipCode',
+      'postcode',
+      'street',
+      'city',
+      'homeCity',
+      'card_number',
+      'cardNumber',
+      'cvv',
+      'ip',
+      'client_ip',
+      'clientIp',
+      'tel',
+      'tel2',
+      'national_id',
+      'tax_id',
+      'gender',
+      'pwd',
+      'mail',
     ]) {
       expect(ok({ cardFacts: [{ key, label: 'x', disclosure: 'allowed' }] })).toBe(false);
     }
   });
 
   it('still allows ordinary fact keys', () => {
-    for (const key of ['membership_tier', 'member_since', 'loyalty_points', 'class_number']) {
+    for (const key of ['membership_tier', 'member_since', 'loyalty_points', 'class_number', 'capacity', 'hotel_rating']) {
       expect(ok({ cardFacts: [{ key, label: 'x', disclosure: 'allowed' }] })).toBe(true);
     }
   });

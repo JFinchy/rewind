@@ -121,6 +121,8 @@ export interface StepThroughInput {
   readonly map: CodeMap;
   readonly manifest: CodeMapManifest;
   readonly entryPointId?: string;
+  /** Logs could not all be read: a missing one may contradict what was seen. */
+  readonly logsIncomplete?: boolean;
 }
 
 /** Function contract for reconciling a normalized trace against a code map. */

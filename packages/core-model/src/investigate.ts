@@ -54,18 +54,31 @@ const PERSONAL_KEY_PARTS = [
   'address',
   'authorization',
   'birth',
+  'cardnumber',
   'cookie',
-  'email',
+  'cvv',
+  'gender',
+  'homecity',
+  'mail',
   'mobile',
+  'nationalid',
   'msisdn',
   'name',
   'passport',
   'passwd',
   'password',
   'phone',
+  'postalcode',
+  'postcode',
+  'pwd',
   'secret',
+  'street',
+  'taxid',
   'token',
+  'zip',
 ];
+/** Words that count only alone: `capacity` and `membership` contain them. */
+const PERSONAL_KEY_WORDS = ['city', 'ip', 'tel'];
 /** Short words, counted only at the start or end of a word of the key. */
 const PERSONAL_KEY_AFFIXES = ['dob', 'iban', 'ssn'];
 
@@ -82,6 +95,7 @@ export function isNeverAllowedFactKey(key: string): boolean {
   const joined = words.join('');
   return (
     PERSONAL_KEY_PARTS.some((part) => joined.includes(part)) ||
+    words.some((word) => PERSONAL_KEY_WORDS.includes(word.replace(/\d+$/, ''))) ||
     PERSONAL_KEY_AFFIXES.some((affix) =>
       words.some((word) => word.startsWith(affix) || word.endsWith(affix)),
     )
