@@ -13,7 +13,7 @@ After a lookup, the engineer can open a subject card and request history, then s
 2. Save a synthetic capture:
    ```bash
    cat > /tmp/rewind-capture.json <<'JSON'
-   {"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"bookshop-web"}}]},"scopeSpans":[{"spans":[
+   {"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"bookshop-web"}},{"key":"commit.sha","value":{"stringValue":"0dec0de0dec0de0dec0de0dec0de0dec0de0de00"}}]},"scopeSpans":[{"spans":[
    {"traceId":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","spanId":"d4d4d4d4d4d4d4d4","name":"GET /people/ada.reader@example.com","startTimeUnixNano":"1700000000000000000","endTimeUnixNano":"1700000000100000000","attributes":[{"key":"http.method","value":{"stringValue":"GET"}},{"key":"bookshop.customer_id","value":{"stringValue":"CUS-0001"}}]},
    {"traceId":"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2","spanId":"e5e5e5e5e5e5e5e5","name":"POST /orders","startTimeUnixNano":"1700000001000000000","endTimeUnixNano":"1700000001100000000","attributes":[{"key":"http.method","value":{"stringValue":"POST"}},{"key":"bookshop.customer_id","value":{"stringValue":"CUS-0001"}}]}
    ]}]}]}
@@ -32,8 +32,9 @@ After a lookup, the engineer can open a subject card and request history, then s
 
 - Card: tier and join date shown, email `masked`, loyalty points `absent`, a fetched time and a source time.
 - History: two rows with masked entry names; the POST row says **Not replayable**.
-- Compare says "can't tell" because the capture records no commit.
-- Replay opens the Visual Stage and says nothing is re-sent. The loaded case shows `[masked]` in place of the email, and the header says "Map commit unverified".
+- Compare shows a node table; nothing claims a request ran code it did not record.
+- Replay opens the Visual Stage and says nothing is re-sent. The loaded case shows `[masked]` in place of the email.
+- Change the capture's `commit.sha` to `ffffffffffffffffffffffffffffffffffffffff` and restart: Step through shows "Can't tell which code produced this trace" in every lens (Trace, Step, History, Stage, PR), Trace still lists hops, and Replay is refused.
 - `nonsense@example.org` leaves the input empty. Switching case removes the lookup card.
 - Without `--otlp`: "Can't tell", with a mention of `--otlp`.
 - No request URL or the address bar contains the email or `CUS-0001`.
