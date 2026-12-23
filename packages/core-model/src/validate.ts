@@ -9,7 +9,7 @@ import {
 } from './history-ledger.js';
 import {
   FACT_DISCLOSURES,
-  NEVER_ALLOWED_FACT_KEYS,
+  isNeverAllowedFactKey,
   type DomainPackManifest,
   type SubjectRef,
 } from './investigate.js';
@@ -1592,19 +1592,7 @@ function checkCardFacts(value: unknown, errors: ValidationError[]): void {
     if (key === undefined) continue;
     if (seen.has(key)) pushError(errors, `${path}.key`, `Duplicate fact "${key}"`);
     seen.add(key);
-    // Any word of the key counts: `home_phone` and `homeAddress` are refused too.
-    const words = key
-      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-      .toLowerCase()
-      .split(/[._-]+/);
-    // Bounded by `_` so multi-word entries such as `date_of_birth` match too.
-    const joined = `_${words.join('_')}_`;
-    if (
-      disclosure === 'allowed' &&
-      (NEVER_ALLOWED_FACT_KEYS as readonly string[]).some((never) =>
-        joined.includes(`_${never}_`),
-      )
-    ) {
+    if (disclosure === 'allowed' && isNeverAllowedFactKey(key)) {
       pushError(errors, `${path}.disclosure`, `Fact "${key}" can never be allowed`);
     }
   }

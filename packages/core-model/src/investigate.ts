@@ -49,32 +49,44 @@ export const FACT_DISCLOSURES = ['allowed', 'masked'] as const;
 /** Discriminated disclosure of a card fact. */
 export type FactDisclosure = (typeof FACT_DISCLOSURES)[number];
 
-/** Fact keys that are never shown in cleartext, whatever a pack declares. */
-export const NEVER_ALLOWED_FACT_KEYS = [
+/** Words that mark a fact key as personal wherever they appear in it. */
+const PERSONAL_KEY_PARTS = [
   'address',
   'authorization',
+  'birth',
   'cookie',
-  'date_of_birth',
-  'dateofbirth',
-  'dob',
   'email',
-  'emailaddress',
-  'firstname',
-  'full_name',
-  'fullname',
-  'lastname',
   'mobile',
   'msisdn',
   'name',
+  'passport',
+  'passwd',
   'password',
   'phone',
-  'phones',
   'secret',
-  'ssn',
-  'surname',
   'token',
-  'username',
-] as const;
+];
+/** Short words, counted only at the start or end of a word of the key. */
+const PERSONAL_KEY_AFFIXES = ['dob', 'iban', 'ssn'];
+
+/**
+ * True for a fact key that is never shown in cleartext, whatever a pack
+ * declares. Compounds count (`phonenumber`, `e_mail`, `address1`), so it also
+ * refuses some harmless keys such as `plan_name`; those can stay masked.
+ */
+export function isNeverAllowedFactKey(key: string): boolean {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/);
+  const joined = words.join('');
+  return (
+    PERSONAL_KEY_PARTS.some((part) => joined.includes(part)) ||
+    PERSONAL_KEY_AFFIXES.some((affix) =>
+      words.some((word) => word.startsWith(affix) || word.endsWith(affix)),
+    )
+  );
+}
 
 /** One fact a pack may put on a subject card. Undeclared facts are dropped. */
 export interface CardFactDefinition {
