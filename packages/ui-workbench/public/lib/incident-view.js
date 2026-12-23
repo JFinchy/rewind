@@ -34,12 +34,14 @@ function release(view) {
   const notes = [...(c.warnings ?? []), ...(view.truncated ? ['The release list is truncated.'] : [])];
   const telemetry = {
     agrees: 'Traces read just before the start record the same commit.',
+    agrees_partial: 'Partial comparison: the traces that were read record the same commit.',
     conflicts: 'Traces just before the start record a different commit.',
     not_checked: 'Telemetry was not compared with the release record.',
   };
   return `
     <div>${escapeHtml(live)}</div>
     <div class="file-ref">${escapeHtml(telemetry[view.telemetry] ?? telemetry.not_checked)}</div>
+    ${(view.telemetryNotes ?? []).map((n) => `<div class="file-ref">${escapeHtml(n)}</div>`).join('')}
     <div>${escapeHtml(candidate)}</div>
     ${notes.map((n) => `<div class="file-ref">${escapeHtml(n)}</div>`).join('')}`;
 }

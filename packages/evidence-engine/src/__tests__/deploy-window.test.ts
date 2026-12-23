@@ -91,6 +91,8 @@ describe('R8_DEPLOY_WINDOW', () => {
     environment: 'production',
     startedAt: `2026-01-01T${startedAt}:00Z`,
     succeededAt: succeededAt.map((t) => `2026-01-01T${t}:00Z`),
+    failedAt: [],
+    progressAt: [],
     ...(succeededAt[0] !== undefined ? { deployedAt: `2026-01-01T${succeededAt[0]}:00Z` } : {}),
     verifiedAt: `2026-01-01T${verifiedAt}:00Z`,
   });
@@ -99,7 +101,7 @@ describe('R8_DEPLOY_WINDOW', () => {
     const slow = release('A', OTHER, '09:00', ['10:30'], '10:00');
     const fast = release('B', SHA, '10:00', ['10:10'], '12:00');
     expect(certainty({ ...base, deployments: [fast, slow] })).toBe("Can't tell");
-    expect(certainty({ ...base, at: '2026-01-01T10:20:00Z', deployments: [fast, slow] })).toBe('Evidenced');
+    expect(certainty({ ...base, at: '2026-01-01T10:20:00Z', deployments: [fast, slow] })).toBe("Can't tell");
   });
 
   it("is Can't tell when an older release succeeds again later", () => {
@@ -121,5 +123,48 @@ describe('R8_DEPLOY_WINDOW', () => {
     expect(ask({ startedAt: 'earlier' })).toBe("Can't tell");
     expect(ask({ succeededAt: undefined })).toBe("Can't tell");
     expect(ask({ succeededAt: ['later'] })).toBe("Can't tell");
+  });
+
+  const at = (t: string) => `2026-01-01T${t}:00Z`;
+  const winner = release('B', SHA, '10:00', ['10:10'], '12:00');
+  /** A rival requested before the winner, with the given status times. */
+  const rival = (changes: Partial<DeploymentRecord>): DeploymentRecord => ({
+    ...release('A', OTHER, '09:00', [], '09:00'),
+    ...changes,
+  });
+  const against = (changes: Partial<DeploymentRecord>) =>
+    certainty({ ...base, deployments: [winner, rival(changes)] });
+
+  it("is Can't tell while an earlier requested release is still in progress", () => {
+    expect(against({ progressAt: [at('09:05')] })).toBe("Can't tell");
+    expect(against({})).toBe("Can't tell");
+    expect(against({ progressAt: [at('09:05')], succeededAt: [at('11:30')] })).toBe("Can't tell");
+    // Settled, then started again and not finished.
+    expect(against({ succeededAt: [at('09:10')], progressAt: [at('09:50')] })).toBe("Can't tell");
+  });
+
+  it("is Can't tell when a rival failed inside the window, a possible partial rollout", () => {
+    expect(against({ progressAt: [at('09:05')], failedAt: [at('10:30')] })).toBe("Can't tell");
+  });
+
+  it('removal and corruption twins for a rival failure and progress times', () => {
+    const settled = { progressAt: [at('09:05')], failedAt: [at('09:30')] };
+    expect(against(settled)).toBe('Evidenced');
+    expect(against({ ...settled, failedAt: [] })).toBe("Can't tell");
+    for (const key of ['failedAt', 'progressAt'] as const) {
+      const removed: Record<string, unknown> = { ...rival(settled) };
+      delete removed[key];
+      expect(
+        certainty({ ...base, deployments: [winner, removed as unknown as DeploymentRecord] }),
+        key,
+      ).toBe("Can't tell");
+      expect(against({ ...settled, [key]: ['soon'] }), key).toBe("Can't tell");
+    }
+  });
+
+  it("says it covers only the releases read, and can't tell from a truncated list", () => {
+    const answer = evaluateDeployWindow(base);
+    expect(answer.reason).toContain('releases that were read');
+    expect(certainty({ ...base, truncated: true })).toBe("Can't tell");
   });
 });

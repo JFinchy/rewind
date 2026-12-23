@@ -127,6 +127,10 @@ export interface DeploymentRecord {
    * means the history could not be read completely.
    */
   readonly succeededAt?: readonly string[];
+  /** Every time it failed; it may have rolled out in part. Absent means unread. */
+  readonly failedAt?: readonly string[];
+  /** Every time it was reported as not finished yet. Absent means unread. */
+  readonly progressAt?: readonly string[];
   /** Latest time the source supports that it was still the live release. */
   readonly verifiedAt?: string;
 }

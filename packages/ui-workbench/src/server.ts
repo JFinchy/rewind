@@ -416,6 +416,28 @@ function toCaseSummary(item: WorkbenchCase): WorkbenchCaseSummary {
   };
 }
 
+const ENVIRONMENT_ATTRIBUTES = ['deployment.environment', 'deployment.environment.name'];
+
+function traceStartAndEnvironments(trace: NormalizedTrace): {
+  startEpochMs?: number;
+  environments: readonly string[];
+} {
+  const starts = trace.spans
+    .map((s) => parseNanoBigInt(s.startTimeUnixNano))
+    .filter((t) => t !== undefined);
+  const environments = trace.spans.flatMap((s) =>
+    s.attributes
+      .filter((a) => ENVIRONMENT_ATTRIBUTES.includes(a.key) && a.state === 'allowed')
+      .map((a) => a.display),
+  );
+  return {
+    ...(starts.length > 0
+      ? { startEpochMs: Number(starts.reduce((a, b) => (b < a ? b : a)) / 1_000_000n) }
+      : {}),
+    environments: [...new Set(environments)],
+  };
+}
+
 /** A query that names several cases is never resolved by picking one. */
 type LocalMatch =
   | { readonly status: 'one'; readonly case: WorkbenchCase }
@@ -529,15 +551,24 @@ export function createWorkbenchServer(
   const buildCard = createCardBuilder(options?.domainPack);
   const sensitivePatterns = sensitivePatternsOf(options?.domainPack);
   // Every masker that ingests telemetry knows the pack's sensitive formats.
-  const newMasker = () => createSessionMasker({ sensitivePatterns });
+  // Environment names are needed to compare traces with releases.
+  const newMasker = () =>
+    createSessionMasker({ sensitivePatterns, extraAllowlist: ENVIRONMENT_ATTRIBUTES });
   // One masker for imports, so history can match on its fingerprints.
   const importMasker = createSessionMasker({
     sensitivePatterns: sensitivePatternsOf(options?.domainPack),
+    extraAllowlist: ENVIRONMENT_ATTRIBUTES,
   });
   const imported = new Map<string, NormalizedTrace>();
   const replayability = new Map<
     string,
-    { verdict: Replayability; errored: boolean; method?: string }
+    {
+      verdict: Replayability;
+      errored: boolean;
+      startEpochMs?: number;
+      environments: readonly string[];
+      method?: string;
+    }
   >();
   const historyTraceIds = new Set<string>();
 
@@ -647,6 +678,7 @@ export function createWorkbenchServer(
     replayability.set(trace.traceId, {
       verdict: classifyReplayability(trace),
       errored: trace.spans.some((span) => span.statusCode === 'error'),
+      ...traceStartAndEnvironments(trace),
       ...(method !== undefined ? { method } : {}),
     });
     return { status: 'found', case: built };
@@ -930,8 +962,14 @@ export function createWorkbenchServer(
     openTrace: async (traceId) => {
       const answer = await openHistoryTrace(traceId);
       if (answer.status !== 'found') return undefined;
-      const failed = replayability.get(answer.case.traceId)?.errored;
-      return { case: answer.case, ...(failed !== undefined ? { failed } : {}) };
+      const known = replayability.get(answer.case.traceId);
+      if (known === undefined) return { case: answer.case };
+      return {
+        case: answer.case,
+        failed: known.errored,
+        environments: known.environments,
+        ...(known.startEpochMs !== undefined ? { startEpochMs: known.startEpochMs } : {}),
+      };
     },
   });
 

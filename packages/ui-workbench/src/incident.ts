@@ -41,13 +41,17 @@ export type IncidentService =
   | ({ readonly status: 'mapped' } & IncidentServiceDeclaration)
   | { readonly status: 'unmapped'; readonly reason: string };
 
+export type TelemetryComparison = 'agrees' | 'agrees_partial' | 'conflicts' | 'not_checked';
+
 export type ReleaseView =
   | {
       readonly status: 'ok';
       readonly truncated: boolean;
       readonly atStart: DeployWindowResult;
       /** Whether traces near the start record the same commit as the release. */
-      readonly telemetry: 'agrees' | 'conflicts' | 'not_checked';
+      readonly telemetry: TelemetryComparison;
+      /** What the comparison could not cover. */
+      readonly telemetryNotes: readonly string[];
       readonly candidate: BadDeployCandidate;
     }
   | { readonly status: 'unsupported' | 'error'; readonly reason: string };
@@ -90,6 +94,9 @@ export interface OpenedTrace {
   readonly case: WorkbenchCase;
   /** Whether a span has error status; absent when the spans are not known. */
   readonly failed?: boolean;
+  readonly startEpochMs?: number;
+  /** Environments the spans record. */
+  readonly environments?: readonly string[];
 }
 
 export interface IncidentServiceOptions {
@@ -101,6 +108,12 @@ export interface IncidentServiceOptions {
   /** The case for a found trace, or `undefined` when it cannot be loaded. */
   readonly openTrace: (traceId: string) => Promise<OpenedTrace | undefined>;
   readonly now?: () => number;
+}
+
+/** A trace may record a shortened commit id. */
+function sameCommit(full: string, recorded: string): boolean {
+  const short = recorded.toLowerCase();
+  return /^[0-9a-f]{7,64}$/.test(short) && full.startsWith(short);
 }
 
 function isoOnly(value: string | undefined): string | undefined {
@@ -182,21 +195,41 @@ export function createIncidentService(options: IncidentServiceOptions) {
       : { status: 'mapped', ...declared };
   }
 
-  /** Commits recorded by traces of the service shortly before `start`. */
-  async function observedCommits(service: string, start: number): Promise<string[]> {
-    const search = await options.findTraces({
-      service,
-      startEpochMs: start - OBSERVE_BEFORE_MS,
-      endEpochMs: start,
-      limit: MAX_BLAST_TRACES,
-    });
-    if (search.status !== 'ok') return [];
+  /** Commits recorded by traces of this service and environment that started in the window. */
+  async function observedCommits(
+    query: { service: string; startEpochMs: number; endEpochMs: number },
+    environment: string,
+  ): Promise<{ commits: string[]; partial: boolean; notes: string[] }> {
+    const search = await options.findTraces({ ...query, limit: MAX_BLAST_TRACES });
+    if (search.status !== 'ok') return { commits: [], partial: true, notes: [search.reason] };
+    const notes = [...search.warnings];
+    let partial = search.truncated || search.traceIds.length > MAX_BLAST_TRACES;
+    if (partial) notes.push('Not every trace in the window was compared.');
     const commits: string[] = [];
+    let unreadable = 0;
+    let noEnvironment = 0;
     for (const traceId of search.traceIds.slice(0, MAX_BLAST_TRACES)) {
-      const sha = (await options.openTrace(traceId))?.case.commitSha.toLowerCase();
-      if (sha !== undefined && /^[0-9a-f]{7,64}$/.test(sha)) commits.push(sha);
+      const found = await options.openTrace(traceId);
+      if (found?.startEpochMs === undefined) {
+        unreadable += 1;
+        continue;
+      }
+      if (found.startEpochMs < query.startEpochMs || found.startEpochMs > query.endEpochMs) continue;
+      const environments = found.environments ?? [];
+      if (environments.length > 0 && !environments.includes(environment)) continue;
+      const sha = found.case.commitSha.toLowerCase();
+      if (!/^[0-9a-f]{7,64}$/.test(sha)) continue;
+      if (environments.length === 0) noEnvironment += 1;
+      commits.push(sha);
     }
-    return commits;
+    if (unreadable > 0) {
+      partial = true;
+      notes.push(`${String(unreadable)} trace(s) could not be loaded and were not compared.`);
+    }
+    if (noEnvironment > 0) {
+      notes.push(`Environment was not compared for ${String(noEnvironment)} trace(s) that record none.`);
+    }
+    return { commits, partial, notes };
   }
 
   async function releases(
@@ -220,18 +253,30 @@ export function createIncidentService(options: IncidentServiceOptions) {
         ...(startedAt !== undefined ? { at: startedAt } : {}),
         environment,
         deployments,
+        truncated,
       };
       let atStart = evaluateDeployWindow(input);
-      let telemetry: 'agrees' | 'conflicts' | 'not_checked' = 'not_checked';
+      let telemetry: TelemetryComparison = 'not_checked';
+      let telemetryNotes: string[] = [];
       if (atStart.certainty === 'Evidenced') {
-        const { commitSha } = atStart;
-        const commits = await observedCommits(service.service, Date.parse(startedAt!));
-        const other = commits.find((sha) => !commitSha.startsWith(sha));
+        const { commitSha, deployedAt } = atStart;
+        const at = Date.parse(startedAt!);
+        // Traces from before this release succeeded ran something else.
+        const observed = await observedCommits(
+          {
+            service: service.service,
+            startEpochMs: Math.max(at - OBSERVE_BEFORE_MS, Date.parse(deployedAt)),
+            endEpochMs: at,
+          },
+          environment,
+        );
+        telemetryNotes = observed.notes;
+        const other = observed.commits.find((sha) => !sameCommit(commitSha, sha));
         if (other !== undefined) {
           telemetry = 'conflicts';
           atStart = evaluateDeployWindow({ ...input, observedCommitSha: other });
-        } else if (commits.length > 0) {
-          telemetry = 'agrees';
+        } else if (observed.commits.length > 0) {
+          telemetry = observed.partial ? 'agrees_partial' : 'agrees';
         }
       }
       return {
@@ -241,6 +286,7 @@ export function createIncidentService(options: IncidentServiceOptions) {
           truncated,
           atStart,
           telemetry,
+          telemetryNotes,
           candidate: findBadDeployCandidate({
             ...(startedAt !== undefined ? { incidentStartedAt: startedAt } : {}),
             deployments,
@@ -328,7 +374,7 @@ export function createIncidentService(options: IncidentServiceOptions) {
     if (unloaded > 0) warnings.push(`${String(unloaded)} trace(s) could not be loaded; can't tell whether they failed.`);
     if (release.status === 'ok' && release.candidate.status === 'candidate' && failed.length > 0) {
       const sha = release.candidate.commitSha;
-      const same = failed.filter((c) => c.commitSha === sha).length;
+      const same = failed.filter((c) => sameCommit(sha, c.commitSha)).length;
       warnings.push(`${String(same)} of ${String(failed.length)} failed trace(s) record the candidate release's commit.`);
     }
     return {

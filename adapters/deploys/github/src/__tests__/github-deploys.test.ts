@@ -101,4 +101,26 @@ describe('GitHub deployments adapter', () => {
       expect(() => createGitHubDeploysAdapter({ apiBaseUrl }), apiBaseUrl).toThrow(/Refused/);
     }
   });
+
+  it('carries failure and in-progress times', async () => {
+    const status = (state: string, created_at: string) => ({ state, created_at });
+    const { adapter } = stub({
+      deployments: [releases[0]],
+      'deployments/1/statuses': [
+        status('failure', '2026-01-01T09:10:00Z'),
+        status('in_progress', '2026-01-01T09:02:00Z'),
+        status('queued', '2026-01-01T09:01:00Z'),
+        status('error', '2026-01-01T09:20:00Z'),
+      ],
+    });
+    expect(await adapter.listDeployments(query)).toMatchObject({
+      deployments: [
+        {
+          succeededAt: [],
+          failedAt: ['2026-01-01T09:10:00Z', '2026-01-01T09:20:00Z'],
+          progressAt: ['2026-01-01T09:01:00Z', '2026-01-01T09:02:00Z'],
+        },
+      ],
+    });
+  });
 });

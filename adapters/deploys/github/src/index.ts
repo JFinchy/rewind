@@ -17,6 +17,7 @@ const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 /** Each release costs one more request for its statuses. */
 const MAX_RELEASES = 30;
 const PAGE_SIZE = 100;
+const FINAL_STATES: readonly string[] = ['success', 'failure', 'error', 'inactive'];
 const MAX_BODY_CHARS = 5_000_000;
 const TIMEOUT_MS = 10_000;
 
@@ -116,6 +117,15 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
           if (statuses.more) unread = true;
           const succeededAt = statuses.more ? undefined : ascending(of(['success']));
           const deployedAt = succeededAt?.[0];
+          const failedAt = statuses.more ? undefined : ascending(of(['failure', 'error']));
+          // Any other state, known or not, means it had not finished then.
+          const progressAt = statuses.more
+            ? undefined
+            : ascending(
+                statuses.items
+                  .filter((s) => !FINAL_STATES.includes(String(s['state'])))
+                  .map((s) => time(s['created_at'])),
+              );
           let verifiedAt: string | undefined;
           if (deployedAt !== undefined) {
             const ended = [
@@ -133,6 +143,8 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
             startedAt,
             ...(deployedAt !== undefined ? { deployedAt } : {}),
             ...(succeededAt !== undefined ? { succeededAt } : {}),
+            ...(failedAt !== undefined ? { failedAt } : {}),
+            ...(progressAt !== undefined ? { progressAt } : {}),
             ...(verifiedAt !== undefined ? { verifiedAt } : {}),
           };
         }),

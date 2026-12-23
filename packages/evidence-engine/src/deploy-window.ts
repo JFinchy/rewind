@@ -16,6 +16,8 @@ export interface DeployWindowInput {
   readonly at?: string;
   readonly environment: string;
   readonly deployments: readonly DeploymentRecord[];
+  /** True when some releases or statuses were not read; one could be a rival. */
+  readonly truncated?: boolean;
   /** Commit recorded by telemetry at that instant, if any. A conflict voids the rule. */
   readonly observedCommitSha?: string;
 }
@@ -49,6 +51,10 @@ export function evaluateDeployWindow(input: DeployWindowInput): DeployWindowResu
   if (Number.isNaN(at)) return cantTell('There is no readable time to ask about.');
   if (input.environment === '') return cantTell('No environment is declared.');
 
+  if (input.truncated === true) {
+    return cantTell('The release history was not read completely; an unread release could overlap.');
+  }
+
   const releases = input.deployments.filter((d) => d.environment === input.environment);
   const inside = releases.filter(
     (d) => instant(d.deployedAt) <= at && at <= instant(d.verifiedAt),
@@ -73,12 +79,26 @@ export function evaluateDeployWindow(input: DeployWindowInput): DeployWindowResu
     if (requested > from && requested < at) {
       return cantTell('A release of another commit was under way.');
     }
-    const successes = other.succeededAt?.map(instant);
-    if (successes === undefined || successes.some(Number.isNaN)) {
-      return cantTell("Another release's success times could not all be read.");
+    const succeeded = other.succeededAt?.map(instant);
+    const failed = other.failedAt?.map(instant);
+    const progress = other.progressAt?.map(instant);
+    if (
+      succeeded === undefined ||
+      failed === undefined ||
+      progress === undefined ||
+      [...succeeded, ...failed, ...progress].some(Number.isNaN)
+    ) {
+      return cantTell("Another release's status times could not all be read.");
     }
-    if (successes.some((t) => t >= from && t <= at)) {
-      return cantTell('A release of another commit succeeded after this one.');
+    const finished = [...succeeded, ...failed];
+    if ([...finished, ...progress].some((t) => t >= from && t <= at)) {
+      return cantTell('A release of another commit was active after this one succeeded.');
+    }
+    // Unfinished when this one succeeded: it may have rolled out over it.
+    const lastFinished = Math.max(...finished.filter((t) => t < from));
+    const lastProgress = Math.max(...progress.filter((t) => t < from));
+    if (lastFinished === -Infinity || lastProgress > lastFinished) {
+      return cantTell('A release of another commit had not finished when this one succeeded.');
     }
   }
   if (input.observedCommitSha !== undefined && input.observedCommitSha !== found.commitSha) {
@@ -91,6 +111,6 @@ export function evaluateDeployWindow(input: DeployWindowInput): DeployWindowResu
     deploymentId: found.deploymentId,
     deployedAt: found.deployedAt!,
     verifiedAt: found.verifiedAt!,
-    reason: 'The release record shows this commit as live at this time.',
+    reason: 'Among the releases that were read, this commit is the one recorded as live at this time.',
   };
 }

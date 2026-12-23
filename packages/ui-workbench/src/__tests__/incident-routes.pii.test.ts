@@ -66,15 +66,21 @@ function incidents(serviceId: string, open = false) {
   });
 }
 
-function releases() {
+function releases(succeededAt = '2026-01-01T10:00:00Z') {
   return serve((url) =>
     url.pathname.endsWith('/statuses')
-      ? { body: [{ state: 'success', created_at: '2026-01-01T10:00:00Z' }] }
+      ? { body: [{ state: 'success', created_at: succeededAt }] }
       : { body: [{ id: 7, sha: SHA, created_at: '2026-01-01T09:50:00Z', description: free }] },
   );
 }
 
-function trace(traceID: string, error: boolean, sha: string, at = '2026-01-01T11:10:00Z') {
+function trace(
+  traceID: string,
+  error: boolean,
+  sha: string,
+  at = '2026-01-01T11:10:00Z',
+  environment?: string,
+) {
   return {
     traceID,
     processes: { p1: { serviceName: 'bookshop-web', tags: [] } },
@@ -89,6 +95,7 @@ function trace(traceID: string, error: boolean, sha: string, at = '2026-01-01T11
         tags: [
           { key: 'http.method', value: 'GET' },
           { key: 'commit.sha', value: sha },
+          ...(environment === undefined ? [] : [{ key: 'deployment.environment', value: environment }]),
           { key: 'error', value: error },
           ...(error ? [{ key: 'otel.status_code', value: 'ERROR' }] : []),
         ],
@@ -103,11 +110,13 @@ interface BootOptions {
   /** The incident has not been resolved. */
   open?: boolean;
   tempoUrl?: string;
+  ignoreWindow?: boolean;
+  succeededAt?: string;
 }
 
 async function boot(serviceId = 'PBOOKWEB', extra: BootOptions = {}) {
   const incident = await incidents(serviceId, extra.open);
-  const release = await releases();
+  const release = await releases(extra.succeededAt);
   const traces = extra.traces ?? [trace(FAILED, true, SHA), trace(HEALTHY, false, SHA), trace(UNMAPPED, true, 'e'.repeat(40))];
   const backend = await serve((url) => {
     const one = traces.filter((t) => url.pathname.includes(t.traceID));
@@ -116,7 +125,7 @@ async function boot(serviceId = 'PBOOKWEB', extra: BootOptions = {}) {
     const found = traces.filter(
       (t) => !(t.spans[0]!.startTime < from!) && !(t.spans[0]!.startTime > to!),
     );
-    return { status: extra.backendStatus ?? 200, body: { data: one.length > 0 ? one : found } };
+    return { status: extra.backendStatus ?? 200, body: { data: one.length > 0 ? one : extra.ignoreWindow === true ? traces : found } };
   });
   server = createWorkbenchServer({
     host: '127.0.0.1',
@@ -253,5 +262,50 @@ describe('incident routes', () => {
     const html: string = view.renderIncident({ data });
     expect(html).toContain('Change events (can&#39;t tell)');
     expect(html).not.toContain('Change events (0)');
+  });
+
+  const OLD = 'e'.repeat(40);
+  const near = (id: string, sha: string, time: string, environment?: string) =>
+    trace(id, false, sha, `2026-01-01T${time}:00Z`, environment);
+  const comparison = async (options: BootOptions) => {
+    await boot('PBOOKWEB', options);
+    return (await get('/api/incident', URL_OK)).body.incident.release;
+  };
+
+  it('ignores traces from before the release succeeded', async () => {
+    // The release succeeds at 10:00 and the incident starts at 11:00.
+    const release = await comparison({
+      ignoreWindow: true,
+      succeededAt: '2026-01-01T10:50:00Z',
+      traces: [near(HEALTHY, OLD, '10:47'), near(FAILED, SHA, '10:55')],
+    });
+    expect(release).toMatchObject({ atStart: { certainty: 'Evidenced' }, telemetry: 'agrees' });
+  });
+
+  it('says partial when the search could not be completed', async () => {
+    const down = await serve(() => ({ status: 500 }));
+    const release = await comparison({
+      tempoUrl: down.url,
+      traces: [near(HEALTHY, SHA, '10:55', 'production')],
+    });
+    expect(release.telemetry).toBe('agrees_partial');
+    expect(release.telemetryNotes.join(' ')).toContain('did not answer');
+  });
+
+  it('compares only traces of the release environment when one is recorded', async () => {
+    const other = await comparison({
+      traces: [near(HEALTHY, OLD, '10:55', 'staging'), near(FAILED, SHA, '10:56', 'production')],
+    });
+    expect(other).toMatchObject({ telemetry: 'agrees', telemetryNotes: [] });
+    await server!.stop();
+    const unrecorded = await comparison({ traces: [near(HEALTHY, SHA, '10:55')] });
+    expect(unrecorded.telemetryNotes.join(' ')).toContain('Environment was not compared');
+  });
+
+  it('matches a short commit id in the blast radius as the telemetry check does', async () => {
+    await boot('PBOOKWEB', { traces: [trace(FAILED, true, SHA.slice(0, 12))] });
+    await get('/api/incident', URL_OK);
+    const { body } = await get(`/api/incidents/${ID}/blast-radius`);
+    expect(body.blastRadius.warnings.join(' ')).toContain('1 of 1 failed trace(s)');
   });
 });
