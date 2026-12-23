@@ -56,6 +56,8 @@ export function combineHistory(
   }
   const has = (status: string) => results.some((r) => r.status === status);
   return {
+    // A failed source could have held what a whole one is said to have.
+    complete: results.some((r) => r.complete === true) && !has('error'),
     status:
       rows.size > 0 ? 'found' : has('error') ? 'error' : has('not_found') ? 'not_found' : 'unsupported',
     rows: [...rows.values()].sort(newestFirst),
@@ -125,6 +127,8 @@ export function createApmHistoryAdapter(options: ApmHistoryOptions): RequestHist
               warnings.push(`The limit of ${String(limit)} was reached; more requests may exist.`);
             }
             return {
+              // Only requests carrying the attribute, in one service: never whole.
+              complete: false,
               status: answer.traces.length > 0 ? 'found' : 'not_found',
               rows: answer.traces.map(toRow),
               warnings,
@@ -210,6 +214,8 @@ export function createImportedHistoryAdapter(
         );
       }
       return {
+        // A capture holds what someone exported.
+        complete: false,
         status: matches.length > 0 ? 'found' : 'not_found',
         rows: matches.map(toRow).sort(newestFirst),
         warnings,

@@ -21,23 +21,14 @@ const MAX_OLDER_COMMITS = 20;
 const SUGGESTION_GAP_MS = 30 * 60 * 1000;
 
 /**
- * The only history warnings that describe a whole answer. Any other one, known
- * or not, means something may be missing.
- */
-const WHOLE_ANSWER_WARNINGS: ReadonlySet<string> = new Set([
-  'Backends were searched over the last 24 hours only.',
-  'No capture file was imported.',
-]);
-
-/**
- * True only when a backend answered for its whole window. An imported capture
- * holds what someone exported, so it is never whole.
+ * Only the source's own `complete` flag counts; warnings are for people. The
+ * built-in adapters never set it, so their answers are always partial.
  */
 export function isHistoryComplete(history: RequestHistoryResult): boolean {
   return (
+    history.complete === true &&
     (history.status === 'found' || history.status === 'not_found') &&
-    history.rows.length <= MAX_EXAMINED_REQUESTS &&
-    history.warnings.every((w) => WHOLE_ANSWER_WARNINGS.has(w))
+    history.rows.length <= MAX_EXAMINED_REQUESTS
   );
 }
 

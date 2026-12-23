@@ -244,6 +244,12 @@ export interface RequestHistoryResult {
   readonly rows: readonly RequestHistoryRow[];
   /** Limits on what the answer covers, and sources that did not answer. */
   readonly warnings: readonly string[];
+  /**
+   * True only when the source covers every request of the subject, in every
+   * service, for the period asked. A search of one service, or for requests
+   * that carry one attribute, does not. Absent means false.
+   */
+  readonly complete?: boolean;
 }
 
 /** Query for a subject's past requests. */

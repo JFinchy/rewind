@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CodeMap, JourneyReport, RequestHistoryResult } from '@rewind/core-model';
-import { createApmHistoryAdapter } from '../../../../adapters/history/request-history/src/index.js';
+import { combineHistory, createApmHistoryAdapter } from '../../../../adapters/history/request-history/src/index.js';
 import { domainPack } from '../../../../adapters/domain/example-bookshop/src/index.js';
 import { createWorkbenchServer, type WorkbenchCase, type WorkbenchServer } from '../index.js';
 import { isHistoryComplete } from '../journeys.js';
@@ -113,7 +113,8 @@ describe('journeys of a subject', () => {
     expect(run).toMatchObject({ groupedBy: 'correlation_key', unexamined: 0 });
     expect(run!.steps.map((s) => [s.state, s.certainty, s.replay])).toEqual([
       ['reached', 'Evidenced', 'read_only'],
-      ['skipped', 'Inferred', undefined],
+      // One attribute searched in one service is not the whole history.
+      ['not_observed', "Can't tell", undefined],
       ['failed', 'Evidenced', 'not_replayable'],
     ]);
     expect(report.journeys[0]!.stale.map((s) => s.status)).toEqual(['current', 'current', 'current']);
@@ -150,29 +151,38 @@ describe('journeys of a subject', () => {
 });
 
 describe('when history counts as whole', () => {
-  const ask = (traces: number, limit: number, fail = false) =>
+  const ask = async (traces: number) =>
     createApmHistoryAdapter({
       backends: [
         {
-          search: async () => {
-            if (fail) throw new Error('down');
-            return {
-              status: 'ok',
-              traces: Array.from({ length: traces }, (_, i) => ({ traceId: `t${String(i)}` })),
-            };
-          },
+          search: async () => ({
+            status: 'ok',
+            traces: Array.from({ length: traces }, (_, i) => ({ traceId: `t${String(i)}` })),
+          }),
         },
       ],
       knownEntryNames: () => new Set(),
       mayPutInUrl: () => true,
-      limit,
     }).listRequests({ attribute: 'a', value: 'v' });
 
-  it('accepts a full backend answer only', async () => {
-    expect(isHistoryComplete(await ask(1, 5))).toBe(true);
-    expect(isHistoryComplete(await ask(5, 5))).toBe(false);
-    expect(isHistoryComplete(await ask(0, 5, true))).toBe(false);
-    const full: RequestHistoryResult = await ask(1, 5);
-    expect(isHistoryComplete({ ...full, warnings: ['something new'] })).toBe(false);
+  it('needs the source to say so: a subject attribute search never does', async () => {
+    const answer = await ask(1);
+    expect(answer.complete).toBe(false);
+    expect((await ask(0)).complete).toBe(false);
+    expect(isHistoryComplete(answer)).toBe(false);
+    // Warning text says nothing either way.
+    expect(isHistoryComplete({ ...answer, warnings: [] })).toBe(false);
+    const { complete: _complete, ...silent } = answer;
+    expect(isHistoryComplete(silent)).toBe(false);
+  });
+
+  it('trusts the flag from a source that answered, unless another one failed', async () => {
+    const whole: RequestHistoryResult = { ...(await ask(1)), complete: true, warnings: ['any'] };
+    expect(isHistoryComplete(whole)).toBe(true);
+    const skippedSource = await ask(1);
+    const failed: RequestHistoryResult = { status: 'error', rows: [], warnings: [] };
+    expect(combineHistory([whole, skippedSource]).complete).toBe(true);
+    expect(combineHistory([whole, failed]).complete).toBe(false);
+    expect(combineHistory([skippedSource]).complete).toBe(false);
   });
 });
