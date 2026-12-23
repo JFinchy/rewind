@@ -4,6 +4,7 @@
 
 ## Important
 
+- [ ] P11 Runtime capture, data flow and replay identity - see `p11-runtime.md`
 - [ ] P10 Verdicts, ticket export and MCP triage - see `p10-verdict.md`
 - [ ] P8 Journeys (Investigate lens) - see `p8-journeys.md`
 - [ ] P9 Incidents, releases and blast radius - see `p9-incidents.md`
