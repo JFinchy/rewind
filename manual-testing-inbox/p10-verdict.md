@@ -27,4 +27,5 @@ telemetry has been judged.
 - The computed verdict stays visible under an override; after a reload the override is gone.
 - The export and every MCP response hold ids only: no name, email, message text or `[masked]`.
 - The MCP audit log holds no argument you typed.
+- On a trace that crosses services, Step-Through says how many log lines were set aside, and no arm or throw rests on one of them.
 - Without history, PR rows read "Can't tell if changed", never dimmed as untouched.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CodeMap, JourneyDefinition } from '@rewind/core-model';
+import { classifyReplayability } from '@rewind/adapter-request-history';
 import { createBuiltinCases } from '../data-provider.js';
 import { journeyImpact } from '../journey-impact.js';
 import { buildPrReviewModel } from '../pr-review.js';
@@ -98,5 +99,39 @@ describe('case parts in the page', () => {
     expect(state.overrides.has(key)).toBe(true);
     const { renderImpact } = await load('lib/verdict-view.js');
     expect(renderImpact({ error: 'down' })).toContain('data-action="retry-impact"');
+  });
+});
+
+describe('playback stays strict about logs', () => {
+  it("is blocked by another service's write", () => {
+    const span = {
+      spanId: 'a',
+      traceId: 't',
+      name: 'GET /pay',
+      startTimeUnixNano: '1',
+      endTimeUnixNano: '2',
+      statusCode: 'ok' as const,
+      attributes: [{ key: 'http.method', state: 'allowed' as const, display: 'GET' }],
+    };
+    const trace = {
+      traceId: 't',
+      spans: [span],
+      logs: [],
+      payloadMeta: { revealed: false as const, readOnly: true as const, source: 'live_trace' as const },
+    };
+    expect(classifyReplayability(trace)).toBe('read_only');
+    const write = {
+      logId: 'l',
+      traceId: 't',
+      spanId: 'other',
+      timestampUnixNano: '1',
+      severity: 'info' as const,
+      body: { key: 'log.body', state: 'allowed' as const, display: 'saved' },
+      attributes: [
+        { key: 'service.name', state: 'allowed' as const, display: 'billing' },
+        { key: 'db.operation', state: 'allowed' as const, display: 'insert' },
+      ],
+    };
+    expect(classifyReplayability({ ...trace, logs: [write] })).toBe('not_replayable');
   });
 });

@@ -8,15 +8,14 @@ import {
   assertStepThroughPayloadSafe,
   type Certainty,
   type CodeMap,
-  type MaskedField,
   type NormalizedTrace,
   type TelemetryLog,
-  type TelemetrySpan,
   type Verdict,
   type VerdictCategory,
   type VerdictCitation,
 } from '@rewind/core-model';
 import { matchEntryPoint, spanOutcome, spanStatusCodes } from './journey.js';
+import { requestRecords } from './ownership.js';
 import {
   compareUtf16,
   evaluateEntrySpanMatch,
@@ -37,61 +36,6 @@ export interface VerdictInput {
 
 const DEPENDENCY_RULE_RE = /^ev-(R3_HTTP_EGRESS_SPAN|R4_DB_QUERY_SPAN|R5_IPC_INVOKE_SPAN)-/;
 const RECORDED_ONLY = 'Only recorded telemetry was considered; other causes may be unrecorded.';
-
-/** The service a record names; a hidden name is its own value, never a match. */
-function serviceOf(attributes: readonly MaskedField[]): string | undefined {
-  const recorded = attributes.find((a) => a.key === 'service.name' && a.state !== 'absent');
-  if (recorded === undefined) return undefined;
-  return recorded.state === 'allowed' ? recorded.display : (recorded.fingerprint ?? 'hidden');
-}
-
-/**
- * Log lines of this request: from one of its own spans, or, with no span id,
- * only when every span in the trace is its own. A line naming another service
- * is never counted.
- */
-function ownLogs(
-  logs: readonly TelemetryLog[],
-  own: ReadonlySet<string>,
-  spanCount: number,
-  entrySpans: readonly TelemetrySpan[],
-): readonly TelemetryLog[] {
-  const services = new Set(entrySpans.map((s) => serviceOf(s.attributes)));
-  return logs.filter((log) => {
-    const name = serviceOf(log.attributes);
-    if (name !== undefined && !services.has(name)) return false;
-    return log.spanId === undefined ? own.size === spanCount : own.has(log.spanId);
-  });
-}
-
-/**
- * The entry spans and what descends from them without leaving their service. A
- * span that records another service, or a hidden one, is not counted.
- */
-function ownSpans(
-  spanById: ReadonlyMap<string, TelemetrySpan>,
-  entrySpans: readonly TelemetrySpan[],
-): ReadonlySet<string> {
-  const service = (span: TelemetrySpan) => serviceOf(span.attributes);
-  const entryIds = new Set(entrySpans.map((s) => s.spanId));
-  const services = new Set(entrySpans.map(service));
-  const own = new Set<string>();
-  for (const span of spanById.values()) {
-    const seen = new Set<string>();
-    let at: TelemetrySpan | undefined = span;
-    while (at !== undefined && !seen.has(at.spanId)) {
-      const name = service(at);
-      if (name !== undefined && !services.has(name)) break;
-      if (entryIds.has(at.spanId)) {
-        own.add(span.spanId);
-        break;
-      }
-      seen.add(at.spanId);
-      at = at.parentSpanId === undefined ? undefined : spanById.get(at.parentSpanId);
-    }
-  }
-  return own;
-}
 
 export function verdict(input: VerdictInput): Verdict {
   const { trace, map } = input;
@@ -143,11 +87,12 @@ export function verdict(input: VerdictInput): Verdict {
   const spanById = new Map(
     trace.spans.filter((s) => s.traceId === trace.traceId).map((s) => [s.spanId, s]),
   );
-  const own = ownSpans(spanById, entrySpans);
   const allLogs = mergeAndDeduplicateLogs(trace.logs, input.logs ?? []).filter(
     (l) => l.traceId === trace.traceId,
   );
-  const ownLogList = ownLogs(allLogs, own, spanById.size, entrySpans);
+  const records = requestRecords(trace, allLogs, entrySpans);
+  const own = records.spanIds;
+  const ownLogList = records.logs;
   // The rules see only this request's records: they stop at the first match, so
   // another service's record would otherwise be taken for, or hide, its own.
   const model = stepThrough({

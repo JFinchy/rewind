@@ -23,6 +23,7 @@ import {
   mergeAndDeduplicateLogs,
   type RuleEvaluationResult,
 } from './rules.js';
+import { requestRecords } from './ownership.js';
 
 interface BranchArmContext {
   readonly certainty: Certainty;
@@ -352,23 +353,39 @@ export function stepThrough(input: StepThroughInput): StepModel {
     );
   }
 
-  const logsIncomplete = input.logsIncomplete === true;
-  if (logsIncomplete) {
+  if (input.logsIncomplete === true) {
     warnings.push(
       'Logs are unavailable or incomplete: flag values and arms a missing log could contradict are "Can\'t tell"',
     );
   }
-  const hiddenLogPrefix = mergedLogs.some(
-    (log) =>
-      log.traceId === input.trace.traceId &&
-      log.attributes.some((a) => a.key === 'log.prefix' && isUnreadable(a)),
+  const entryResolution = resolveEntryPoint(input, commitMismatch, warnings);
+  const { entryPoint, ambiguousMatch } = entryResolution;
+
+  // Only the request's own lines are read. Which request ran is a matter of
+  // spans alone, and is settled before any log is looked at.
+  const bare: NormalizedTrace = { ...input.trace, logs: [] };
+  const entrySpans = ambiguousMatch
+    ? []
+    : input.trace.spans.filter(
+        (span) => evaluateEntrySpanMatch(entryPoint, { ...bare, spans: [span] }).matched,
+      );
+  const records = requestRecords(input.trace, mergedLogs, entrySpans);
+  const ownLogs = records.logs;
+  const setAside = records.foreign + records.unattributed;
+  if (setAside > 0) {
+    warnings.push(
+      `${String(setAside)} log line(s) not shown to belong to this request were set aside`,
+    );
+  }
+  // A line that may be its own could contradict, as a missing one could.
+  const logsIncomplete = input.logsIncomplete === true || records.unattributed > 0;
+
+  const hiddenLogPrefix = ownLogs.some((log) =>
+    log.attributes.some((a) => a.key === 'log.prefix' && isUnreadable(a)),
   );
   if (hiddenLogPrefix) {
     warnings.push('A log.prefix cannot be read, so no branch arm is listed as untaken');
   }
-
-  const entryResolution = resolveEntryPoint(input, commitMismatch, warnings);
-  const { entryPoint, ambiguousMatch } = entryResolution;
 
   const nodeById = new Map<string, CodeNode>();
   for (const node of input.map.nodes) {
@@ -393,7 +410,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
         ruleId: 'R1_ENTRY_SPAN_MATCH',
         reason: `Multiple entryPoints matched trace spans for "${entryPoint.label}"; entry match is ambiguous ("Can't tell")`,
       }
-    : evaluateEntrySpanMatch(entryPoint, input.trace, {
+    : evaluateEntrySpanMatch(entryPoint, bare, {
         commitMismatch,
       });
 
@@ -401,7 +418,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
   for (const edge of input.map.boundaryEdges) {
     edgeResultById.set(
       edge.id,
-      evaluateBoundaryEdgeRule(edge, input.trace, mergedLogs, {
+      evaluateBoundaryEdgeRule(edge, bare, ownLogs, {
         commitMismatch,
         logsIncomplete,
       }),
@@ -1155,7 +1172,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
     cantTell,
   };
 
-  const dataTimeline = buildDataTimeline(input.trace, mergedLogs, steps);
+  const dataTimeline = buildDataTimeline(bare, ownLogs, steps);
 
   const model: StepModel = {
     schemaVersion: SCHEMA_VERSION,
