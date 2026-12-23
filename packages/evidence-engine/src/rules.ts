@@ -134,6 +134,31 @@ export function getAllowedAttr(
   return getAllowedField(fields, key)?.display;
 }
 
+/** The token scrubbing leaves where it removed part of a value. */
+const MASK_TOKEN = '[masked]';
+
+/**
+ * The field is there but its value cannot be read, wholly or in part. That is
+ * not the same as absent: the hidden value may contradict a readable one.
+ */
+function isUnreadable(field: MaskedField): boolean {
+  return (
+    field.state !== 'absent' &&
+    (field.state !== 'allowed' ||
+      field.display.length === 0 ||
+      field.display.includes(MASK_TOKEN))
+  );
+}
+
+function hasUnreadable(fields: readonly MaskedField[], keys: readonly string[]): boolean {
+  return fields.some((field) => keys.includes(field.key) && isUnreadable(field));
+}
+
+/** Search only the text that survived scrubbing, never the mask token itself. */
+function readableIncludes(text: string, needle: string): boolean {
+  return text.split(MASK_TOKEN).some((part) => part.includes(needle));
+}
+
 function computeSpanDurationMs(span: TelemetrySpan): number | undefined {
   try {
     const start = BigInt(span.startTimeUnixNano);
@@ -191,6 +216,13 @@ function matchesHttpEntrySpan(
   const labelMatch = HTTP_LABEL_PATTERN.exec(ep.label);
   const expectedMethod = labelMatch?.[1]?.toUpperCase();
   const expectedRoute = labelMatch?.[2];
+
+  // A hidden route or method may be a different one, so the span name alone proves nothing.
+  if (
+    hasUnreadable(span.attributes, ['http.route', 'http.method', 'http.request.method'])
+  ) {
+    return { matched: false, matchedFields: [] };
+  }
 
   const routeField = getAllowedField(span.attributes, 'http.route');
   const methodField =
@@ -284,6 +316,9 @@ export function evaluateEntrySpanMatch(
       ep.kind === 'graphql_resolver' ||
       ep.kind === 'ui_trigger'
     ) {
+      if (hasUnreadable(span.attributes, ['action.name'])) {
+        continue;
+      }
       const actionField = getAllowedField(span.attributes, 'action.name');
       const fnField = getAllowedField(span.attributes, 'code.function');
       const matchedFields: MaskedField[] = [];
@@ -601,6 +636,7 @@ function evaluateIpcInvokeSpan(
 interface FlagCandidate {
   readonly evidence: EvidenceItem;
   readonly value: string;
+  readonly fingerprint: string | undefined;
   readonly booleanValue: boolean | undefined;
   readonly durationMs: number | undefined;
 }
@@ -619,69 +655,78 @@ function evaluateFeatureFlagEval(
   }
 
   const candidates: FlagCandidate[] = [];
+  const records = [
+    ...trace.spans
+      .filter((span) => span.traceId === trace.traceId)
+      .map((span) => ({ span, log: undefined, attributes: span.attributes })),
+    ...logs
+      .filter((log) => log.traceId === trace.traceId)
+      .map((log) => ({ span: undefined, log, attributes: log.attributes })),
+  ];
 
-  for (const span of trace.spans) {
-    if (span.traceId !== trace.traceId) {
-      continue;
-    }
-    const keyField = getAllowedField(span.attributes, 'flag.key');
-    const valField = getAllowedField(span.attributes, 'flag.value');
-    if (
-      keyField !== undefined &&
-      keyField.display === edge.staticKey &&
-      valField !== undefined
-    ) {
-      const booleanValue =
-        valField.display === 'true'
-          ? true
-          : valField.display === 'false'
-            ? false
-            : undefined;
-      candidates.push({
-        evidence: makeSpanEvidence(
-          `ev-${ruleId}-${edge.id}-${span.spanId}`,
-          'flag_evaluation',
-          span,
-          `Feature flag "${edge.staticKey}" evaluated to "${valField.display}" in span "${span.name}"`,
-          [keyField, valField],
-        ),
-        value: valField.display,
-        booleanValue,
-        durationMs: computeSpanDurationMs(span),
-      });
+  const matchingKeyFingerprints = new Set<string>();
+  for (const record of records) {
+    const keyField = getAllowedField(record.attributes, 'flag.key');
+    if (keyField?.display === edge.staticKey && keyField.fingerprint !== undefined) {
+      matchingKeyFingerprints.add(keyField.fingerprint);
     }
   }
 
-  for (const log of logs) {
-    if (log.traceId !== trace.traceId) {
+  for (const record of records) {
+    const rawKey = record.attributes.find((field) => field.key === 'flag.key');
+    const rawValue = record.attributes.find((field) => field.key === 'flag.value');
+    if (rawKey === undefined || rawValue === undefined) {
       continue;
     }
-    const keyField = getAllowedField(log.attributes, 'flag.key');
-    const valField = getAllowedField(log.attributes, 'flag.value');
-    if (
-      keyField !== undefined &&
-      keyField.display === edge.staticKey &&
-      valField !== undefined
-    ) {
-      const booleanValue =
-        valField.display === 'true'
-          ? true
-          : valField.display === 'false'
-            ? false
-            : undefined;
-      candidates.push({
-        evidence: makeLogEvidence(
-          `ev-${ruleId}-${edge.id}-${log.logId}`,
-          'flag_evaluation',
-          log,
-          `Feature flag "${edge.staticKey}" evaluated to "${valField.display}" in log "${log.logId}"`,
-          [keyField, valField],
-        ),
-        value: valField.display,
-        booleanValue,
-        durationMs: undefined,
-      });
+    // A hidden key may be this flag unless its fingerprint says otherwise.
+    const hiddenKeyMayMatch =
+      isUnreadable(rawKey) &&
+      (rawKey.fingerprint === undefined ||
+        matchingKeyFingerprints.has(rawKey.fingerprint));
+    const keyMatches = !isUnreadable(rawKey) && rawKey.display === edge.staticKey;
+    if (!keyMatches && !hiddenKeyMayMatch) {
+      continue;
     }
+    if (hiddenKeyMayMatch || rawValue.state !== 'allowed' || isUnreadable(rawValue)) {
+      return noMatch(
+        ruleId,
+        `An evaluation that is or may be "${edge.staticKey}" has a key or value that cannot be read`,
+      );
+    }
+
+    const value = rawValue.display;
+    const booleanValue =
+      value === 'true' ? true : value === 'false' ? false : undefined;
+    const matchedFields = [rawKey, rawValue];
+    candidates.push(
+      record.span !== undefined
+        ? {
+            evidence: makeSpanEvidence(
+              `ev-${ruleId}-${edge.id}-${record.span.spanId}`,
+              'flag_evaluation',
+              record.span,
+              `Feature flag "${edge.staticKey}" evaluated to "${value}" in span "${record.span.name}"`,
+              matchedFields,
+            ),
+            value,
+            fingerprint: rawValue.fingerprint,
+            booleanValue,
+            durationMs: computeSpanDurationMs(record.span),
+          }
+        : {
+            evidence: makeLogEvidence(
+              `ev-${ruleId}-${edge.id}-${record.log.logId}`,
+              'flag_evaluation',
+              record.log,
+              `Feature flag "${edge.staticKey}" evaluated to "${value}" in log "${record.log.logId}"`,
+              matchedFields,
+            ),
+            value,
+            fingerprint: rawValue.fingerprint,
+            booleanValue,
+            durationMs: undefined,
+          },
+    );
   }
 
   const first = candidates[0];
@@ -692,8 +737,12 @@ function evaluateFeatureFlagEval(
     );
   }
 
+  // Equal text is not enough: fingerprints tell apart raw values that display alike.
+  const fingerprints = new Set(
+    candidates.flatMap((c) => (c.fingerprint === undefined ? [] : [c.fingerprint])),
+  );
   for (const candidate of candidates) {
-    if (candidate.value !== first.value) {
+    if (candidate.value !== first.value || fingerprints.size > 1) {
       return noMatch(
         ruleId,
         `Conflicting flag.value evaluations observed for "${edge.staticKey}"`,
@@ -742,7 +791,7 @@ function evaluateThrowErrorEvent(
     const msgMatches =
       statusMsg !== undefined &&
       !isSentinelStatus &&
-      statusMsg.includes(edge.staticKey);
+      readableIncludes(statusMsg, edge.staticKey);
 
     if (typeMatches || msgMatches) {
       const durationMs = computeSpanDurationMs(span);
@@ -778,7 +827,7 @@ function evaluateThrowErrorEvent(
     const typeMatches =
       errorTypeField !== undefined && errorTypeField.display === edge.staticKey;
     const bodyMatches =
-      log.body.state === 'allowed' && log.body.display.includes(edge.staticKey);
+      log.body.state === 'allowed' && readableIncludes(log.body.display, edge.staticKey);
     const prefixMatches =
       prefixField !== undefined && prefixField.display === edge.staticKey;
 
