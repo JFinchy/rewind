@@ -92,6 +92,18 @@ describe('history_digest reads only configured repositories', () => {
     }
   });
 
+  it('does not walk up from an allowed subfolder into a repository that is not allowed', async () => {
+    const { repo } = shopRepo();
+    const sub = path.join(repo, 'app');
+    const mcp = server({ allowedRepoRoots: [sub] });
+    const refused = await call(mcp, 'history_digest', { repoPath: sub });
+    expect(refused.output).toBeUndefined();
+    expect(refused.text).toContain('outside allowedRepoRoots');
+    // Allowing the whole repository allows its subfolders.
+    const whole = server({ allowedRepoRoots: [repo] });
+    expect((await call(whole, 'history_digest', { repoPath: sub })).text).not.toContain('allowedRepoRoots');
+  });
+
   it('takes roots from flags, the environment and --repo, and no others', () => {
     const env = { REWIND_MCP_ALLOWED_REPO_ROOTS: ['/srv/a', '/srv/b'].join(path.delimiter) };
     expect(repoRootsFor(parseCliArgs([]), {})).toEqual([]);

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createGoAdapter } from '@rewind/adapter-go';
@@ -404,6 +405,35 @@ function assertPathWithinAllowedRoots(
     'denied_policy',
     'Refused: repoPath is outside allowedRepoRoots',
   );
+}
+
+/**
+ * The repository git would read for `repoPath`: it looks upwards, so a folder
+ * inside an allowed root can belong to a repository outside it.
+ */
+function gitRootOf(repoPath: string): string {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
+  );
+  const revParse = (flag: string) =>
+    execFileSync('git', ['-C', repoPath, 'rev-parse', flag], {
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+  try {
+    return revParse(
+      revParse('--is-bare-repository') === 'true' ? '--absolute-git-dir' : '--show-toplevel',
+    );
+  } catch {
+    throw new McpToolError(
+      -32003,
+      'REPO_PATH_NOT_ALLOWED',
+      'denied_policy',
+      'Refused: repoPath is not inside a git repository',
+    );
+  }
 }
 
 function toLookupMatch(item: WorkbenchCase): LookupMatch {
@@ -1215,6 +1245,7 @@ export async function executeHistoryDigest(
     if (ctx.unrestrictedRepoPaths !== true) {
       // With no configured root, every path is outside.
       assertPathWithinAllowedRoots(repoPath, ctx.allowedRepoRoots ?? []);
+      assertPathWithinAllowedRoots(gitRootOf(repoPath), ctx.allowedRepoRoots ?? []);
     }
 
     const appId = explicitAppId ?? (path.basename(repoPath) || 'app');
