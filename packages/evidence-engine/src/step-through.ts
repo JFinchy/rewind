@@ -63,22 +63,27 @@ function resolveEntryPoint(
   warnings: string[],
 ): EntryPointResolution {
   const { entryPoints } = input.map;
+  const entryOptions = {
+    commitMismatch,
+    context: input.ancestry ?? input.trace.spans,
+    ...(input.services !== undefined ? { services: input.services } : {}),
+  };
   /** Say so when a span fits an entry point but sits below another span. */
   const warnBelowRoot = (candidates: readonly EntryPoint[]): void => {
     const unparented: NormalizedTrace = {
       ...input.trace,
-      spans: input.trace.spans.map(({ parentSpanId: _parent, ...span }) => span),
+      spans: input.trace.spans.map(({ parentSpanId: _parent, kind: _kind, ...span }) => span),
     };
     for (const ep of candidates) {
       if (evaluateEntrySpanMatch(ep, unparented, { commitMismatch }).matched) {
         warnings.push(
-          `A span matched entry point "${ep.label}" but is not the trace root, so it does not prove the entry`,
+          `A span matched entry point "${ep.label}" but is not the trace root or a server span shown to be this app's, so it does not prove the entry`,
         );
       }
     }
   };
   const matching = (trace: NormalizedTrace): EntryPoint[] =>
-    entryPoints.filter((ep) => evaluateEntrySpanMatch(ep, trace, { commitMismatch }).matched);
+    entryPoints.filter((ep) => evaluateEntrySpanMatch(ep, trace, entryOptions).matched);
 
   if (input.entryPointId !== undefined) {
     const found = entryPoints.find((ep) => ep.id === input.entryPointId);
@@ -364,12 +369,16 @@ export function stepThrough(input: StepThroughInput): StepModel {
   // Only the request's own lines are read. Which request ran is a matter of
   // spans alone, and is settled before any log is looked at.
   const bare: NormalizedTrace = { ...input.trace, logs: [] };
+  const entryOptions = {
+    context: input.ancestry ?? input.trace.spans,
+    ...(input.services !== undefined ? { services: input.services } : {}),
+  };
   const matchedEntrySpans = ambiguousMatch
     ? []
     : input.trace.spans.filter(
-        (span) => evaluateEntrySpanMatch(entryPoint, { ...bare, spans: [span] }).matched,
+        (span) => evaluateEntrySpanMatch(entryPoint, { ...bare, spans: [span] }, entryOptions).matched,
       );
-  const conflict = requestConflict(input.trace, entryPoint, matchedEntrySpans);
+  const conflict = requestConflict(input.trace, entryPoint, matchedEntrySpans, input.services);
   if (conflict !== undefined) warnings.push(conflict);
   const entrySpans = conflict === undefined ? matchedEntrySpans : [];
   const records = requestRecords(input.trace, mergedLogs, entrySpans, input.services);
@@ -431,9 +440,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
           ruleId: 'R1_ENTRY_SPAN_MATCH',
           reason: `${conflict} ("Can't tell")`,
         }
-      : evaluateEntrySpanMatch(entryPoint, bare, {
-          commitMismatch,
-        });
+      : evaluateEntrySpanMatch(entryPoint, bare, { ...entryOptions, commitMismatch });
 
   const edgeResultById = new Map<string, RuleEvaluationResult>();
   for (const edge of input.map.boundaryEdges) {

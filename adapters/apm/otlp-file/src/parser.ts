@@ -517,6 +517,7 @@ function ingestResourceSpans(
           attributes: mergedAttrs,
           statusCode,
           ...(statusMessage !== undefined ? { statusMessage } : {}),
+          ...(rawSpan['kind'] !== undefined ? { kind: rawSpan['kind'] as string | number } : {}),
         });
         group.logs.push(...eventLogs(rawSpan['events'], traceId, spanId));
       }

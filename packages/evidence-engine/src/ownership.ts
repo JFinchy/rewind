@@ -5,45 +5,13 @@
  */
 
 import { mayBeEntrySpan } from './rules.js';
+import { differs, same, sameApp, serviceOf } from './services.js';
 import type {
   EntryPoint,
-  MaskedField,
   NormalizedTrace,
   TelemetryLog,
   TelemetrySpan,
 } from '@rewind/core-model';
-
-/**
- * The service a record names: `undefined` when it names none, `null` for a
- * hidden name with no fingerprint, which matches nothing, not even itself.
- */
-type ServiceName = string | null | undefined;
-
-function serviceOf(attributes: readonly MaskedField[]): ServiceName {
-  const recorded = attributes.find((a) => a.key === 'service.name' && a.state !== 'absent');
-  if (recorded === undefined) return undefined;
-  if (recorded.state === 'allowed') return `name:${recorded.display}`;
-  return recorded.fingerprint ? `fingerprint:${recorded.fingerprint}` : null;
-}
-
-const same = (name: ServiceName, entry: ServiceName) => name !== null && name === entry;
-
-/**
- * The entry's own service, or, when the pack declares the entry's service and
- * this one as the same app, that one. Only readable names can be declared.
- */
-function sameApp(name: ServiceName, entry: ServiceName, declared: ReadonlySet<string>): boolean {
-  if (same(name, entry)) return true;
-  const isDeclared = (n: ServiceName) =>
-    typeof n === 'string' && n.startsWith('name:') && declared.has(n.slice('name:'.length));
-  return isDeclared(name) && isDeclared(entry);
-}
-
-/** Two names that can be compared, and differ. Anything hidden proves nothing. */
-function differs(name: ServiceName, entry: ServiceName): boolean {
-  if (typeof name !== 'string' || typeof entry !== 'string') return false;
-  return name.split(':')[0] === entry.split(':')[0] && name !== entry;
-}
 
 export const SERVICES_CONFLICT =
   'The entry spans record more than one service, so no single request is proven';
@@ -76,6 +44,8 @@ export function entryConflict(
     let span = spanById.get(start.parentSpanId ?? '');
     while (span !== undefined && !seen.has(span.spanId)) {
       if (entryIds.has(span.spanId)) return true;
+      // A server span reached through an outgoing call is a further request.
+      if (start.kind === 'server' && (span.kind === 'client' || span.kind === 'producer')) return false;
       const name = serviceOf(span.attributes);
       if (name !== undefined && !same(name, names[0])) return false;
       seen.add(span.spanId);
@@ -96,11 +66,12 @@ export function requestConflict(
   trace: NormalizedTrace,
   entry: EntryPoint,
   entrySpans: readonly TelemetrySpan[],
+  services: readonly string[] = [],
 ): ReturnType<typeof entryConflict> {
   if (entrySpans.length === 0) return undefined;
   const matched = new Set(entrySpans);
   const possible = trace.spans.filter(
-    (s) => s.traceId === trace.traceId && !matched.has(s) && mayBeEntrySpan(entry, trace, s, entrySpans),
+    (s) => s.traceId === trace.traceId && !matched.has(s) && mayBeEntrySpan(entry, trace, s, entrySpans, services),
   );
   return entryConflict(trace, [...entrySpans, ...possible]);
 }

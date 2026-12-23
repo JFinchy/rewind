@@ -725,6 +725,14 @@ export function parseDatadogSpans(
       asNonEmptyString(attrs['operation_name']) ??
       '';
 
+    // The envelope, a tag or a custom attribute; copies that disagree are unknown.
+    const kinds = new Set(
+      [attrs['span_kind'], mergedAttrs['span.kind']]
+        .filter((k) => k !== undefined && k !== null)
+        .map((k) => String(k).toLowerCase()),
+    );
+    const kind = kinds.size > 1 ? 'unspecified' : [...kinds][0];
+
     rawSpans.push({
       spanId,
       ...(parentSpanId !== undefined ? { parentSpanId } : {}),
@@ -735,6 +743,7 @@ export function parseDatadogSpans(
       attributes: mergedAttrs,
       statusCode,
       ...(statusMessage !== undefined ? { statusMessage } : {}),
+      ...(kind !== undefined ? { kind } : {}),
     });
   }
 

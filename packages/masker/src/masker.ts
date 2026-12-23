@@ -10,6 +10,7 @@ import {
   type ReplayPayloadMeta,
   type TelemetryLog,
   type TelemetrySpan,
+  spanKindOf,
 } from '@rewind/core-model';
 import { createTextScrubber } from './scrub.js';
 import {
@@ -505,6 +506,7 @@ export function createSessionMasker(
       raw.statusMessage !== undefined
         ? maskStatusMessage(raw.statusMessage)
         : undefined;
+    const kind = spanKindOf(raw.kind);
 
     return {
       spanId: raw.spanId,
@@ -518,6 +520,7 @@ export function createSessionMasker(
       attributes,
       statusCode: raw.statusCode,
       ...(maskedStatus !== undefined ? { statusMessage: maskedStatus } : {}),
+      ...(kind !== undefined ? { kind } : {}),
     };
   }
 

@@ -777,7 +777,7 @@ export function createWorkbenchServer(
     const method = rootRequestMethod(trace);
     const read = classifyReplayability({ ...trace, logs: [...trace.logs, ...logs] });
     const playback = logsIncomplete && read === 'read_only' ? 'cant_tell' : read;
-    const entry = built.unmapped === true ? undefined : matchEntryPoint(trace, built.codeMap);
+    const entry = built.unmapped === true ? undefined : matchEntryPoint(trace, built.codeMap, servicesOf(built.codeMap.manifest.appId));
     replayability.set(trace.traceId, {
       // A write once recorded stays recorded, whatever a later read misses.
       verdict:
@@ -873,7 +873,11 @@ export function createWorkbenchServer(
         logsIncomplete,
       });
 
-      const entry = matchEntryPoint(trace, templateCase.codeMap);
+      const entry = matchEntryPoint(
+        trace,
+        templateCase.codeMap,
+        servicesOf(templateCase.codeMap.manifest.appId),
+      );
       // A ledger describes one entry point; another one's history is not borrowed,
       // and neither is a fallback's.
       const historyLedger =
@@ -1043,7 +1047,9 @@ export function createWorkbenchServer(
     if (answer.status !== 'found' || answer.trace === undefined) return undefined;
     return {
       trace: answer.trace,
-      ...(answer.case.unmapped === true ? {} : { map: answer.case.codeMap }),
+      ...(answer.case.unmapped === true
+        ? {}
+        : { map: answer.case.codeMap, services: servicesOf(answer.case.codeMap.manifest.appId) }),
     };
   }
 

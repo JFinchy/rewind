@@ -51,6 +51,8 @@ export interface RawTelemetrySpan {
   readonly attributes?: Readonly<Record<string, unknown>>;
   readonly statusCode: 'unset' | 'ok' | 'error';
   readonly statusMessage?: string;
+  /** As the source wrote it; only a known kind survives masking. */
+  readonly kind?: string | number;
 }
 
 /** Unmasked telemetry log record prior to default-deny PII scrubbing. */

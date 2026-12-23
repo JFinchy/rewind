@@ -582,6 +582,8 @@ export function parseJaegerTrace(
       attributes: mergedAttrs,
       statusCode,
       ...(statusMessage !== undefined ? { statusMessage } : {}),
+      // A tag repeated with different values was made unreadable above.
+      ...(spanTags['span.kind'] !== undefined ? { kind: String(spanTags['span.kind']) } : {}),
     });
 
     const spanLogs = Array.isArray(rawSpan['logs']) ? rawSpan['logs'] : [];

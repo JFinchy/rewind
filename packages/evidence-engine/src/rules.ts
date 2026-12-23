@@ -1,3 +1,4 @@
+import { isDeclared, same, serviceOf } from './services.js';
 import type {
   BoundaryEdge,
   EntryPoint,
@@ -46,6 +47,10 @@ export type RuleEvaluationResult = RuleMatchResult | RuleNoMatchResult;
 /** Options controlling rule evaluation behavior. */
 export interface RuleEvaluationOptions {
   readonly commitMismatch?: boolean;
+  /** Service names the pack declares for the app. */
+  readonly services?: readonly string[];
+  /** All spans of the trace, when `trace.spans` holds fewer. */
+  readonly context?: readonly TelemetrySpan[];
   /** Logs could not all be read. */
   readonly logsIncomplete?: boolean;
 }
@@ -288,16 +293,60 @@ export function mayBeEntrySpan(
   trace: NormalizedTrace,
   span: TelemetrySpan,
   proven: readonly TelemetrySpan[],
+  services: readonly string[] = [],
 ): boolean {
   const keys = identifyingKeys(ep.kind);
   const attributes = span.attributes.filter((a) => !(keys.includes(a.key) && isUnreadable(a)));
   if (attributes.length === span.attributes.length) return false;
   const matchesAs = (name: string) =>
-    evaluateEntrySpanMatch(ep, { ...trace, spans: [{ ...span, name, attributes }] }).matched;
+    evaluateEntrySpanMatch(
+      ep,
+      { ...trace, spans: [{ ...span, name, attributes }] },
+      { context: trace.spans, services },
+    ).matched;
   return (
     matchesAs(span.name) ||
     (proven.some((p) => p.name === span.name) && matchesAs(ep.label))
   );
+}
+
+const COMMIT_KEYS = ['commit.sha', 'vcs.commit.sha'];
+
+/**
+ * True for a span shown to be a request this app received.
+ *
+ * With no recorded kind, only the trace root is. With a kind, only a `server`
+ * span is; below spans of another service (a gateway, a browser) it must also
+ * be shown to be this app's: it records the commit itself, or the pack declares
+ * its service. Otherwise it may be a downstream service that serves a route of
+ * the same name.
+ */
+function isIncomingHttpSpan(
+  span: TelemetrySpan,
+  context: readonly TelemetrySpan[],
+  services: ReadonlySet<string>,
+): boolean {
+  if (span.kind === undefined) return span.parentSpanId === undefined;
+  if (span.kind !== 'server') return false;
+  if (span.parentSpanId === undefined) return true;
+  // Sources that record different commits leave the trace with none, so a
+  // recorded one is the commit the code map was chosen by.
+  if (span.attributes.some((a) => COMMIT_KEYS.includes(a.key) && a.state !== 'absent')) return true;
+  const own = serviceOf(span.attributes);
+  if (isDeclared(own, services)) return true;
+  if (typeof own !== 'string') return false;
+  const byId = new Map(context.filter((s) => s.traceId === span.traceId).map((s) => [s.spanId, s]));
+  const seen = new Set([span.spanId]);
+  let parentId: string | undefined = span.parentSpanId;
+  while (parentId !== undefined) {
+    const parent = byId.get(parentId);
+    if (parent === undefined || seen.has(parentId) || !same(serviceOf(parent.attributes), own)) {
+      return false;
+    }
+    seen.add(parentId);
+    parentId = parent.parentSpanId;
+  }
+  return true;
 }
 
 /**
@@ -319,9 +368,13 @@ export function evaluateEntrySpanMatch(
     }
 
     if (ep.kind === 'http_route') {
-      // Span kind is not recorded. Below another span this may be an outgoing
-      // call, or a downstream service serving a route of the same name.
-      if (span.parentSpanId !== undefined) continue;
+      // An outgoing call, or a downstream service serving a route of the same
+      // name, is not this app receiving a request.
+      if (
+        !isIncomingHttpSpan(span, options?.context ?? trace.spans, new Set(options?.services ?? []))
+      ) {
+        continue;
+      }
       const httpMatch = matchesHttpEntrySpan(ep, span);
       if (httpMatch.matched) {
         const durationMs = computeSpanDurationMs(span);

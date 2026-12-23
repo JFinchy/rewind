@@ -26,6 +26,8 @@ export interface ObserveRequestInput {
   readonly map?: CodeMap;
   readonly correlationAttributes: readonly string[];
   readonly replay: Replayability;
+  /** Service names the pack declares for the map's app. */
+  readonly services?: readonly string[];
 }
 
 /** Each recorded HTTP status of a span; `undefined` for one that cannot be read. */
@@ -78,7 +80,11 @@ function keysOf(trace: NormalizedTrace, attributes: readonly string[]): Record<s
  * and `R1_ENTRY_SPAN_MATCH` matches exactly one. A step model's fallback entry
  * point is not this.
  */
-export function matchEntryPoint(trace: NormalizedTrace, map: CodeMap): EntryPoint | undefined {
+export function matchEntryPoint(
+  trace: NormalizedTrace,
+  map: CodeMap,
+  services: readonly string[] = [],
+): EntryPoint | undefined {
   if (
     trace.commitSha === undefined ||
     trace.commitSha !== map.manifest.commitSha ||
@@ -86,30 +92,47 @@ export function matchEntryPoint(trace: NormalizedTrace, map: CodeMap): EntryPoin
   ) {
     return undefined;
   }
-  const [entry, spans] = singleEntry(trace, map);
-  return entry === undefined || requestConflict(trace, entry, spans) !== undefined
+  const [entry, spans] = singleEntry(trace, map, services);
+  return entry === undefined || requestConflict(trace, entry, spans, services) !== undefined
     ? undefined
     : entry;
+}
+
+/** The spans that match `entry`, each judged within the whole trace. */
+function spansOf(
+  trace: NormalizedTrace,
+  entry: EntryPoint,
+  services: readonly string[],
+): readonly TelemetrySpan[] {
+  return trace.spans.filter(
+    (span) =>
+      evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }, { context: trace.spans, services })
+        .matched,
+  );
 }
 
 /** The one entry point the trace matches, with the spans that match it. */
 function singleEntry(
   trace: NormalizedTrace,
   map: CodeMap,
+  services: readonly string[],
 ): readonly [EntryPoint | undefined, readonly TelemetrySpan[]] {
-  const matched = map.entryPoints.filter((ep) => evaluateEntrySpanMatch(ep, trace).matched);
+  const matched = map.entryPoints.filter(
+    (ep) => evaluateEntrySpanMatch(ep, trace, { services }).matched,
+  );
   const [entry] = matched;
   if (entry === undefined || matched.length > 1) return [undefined, []];
-  return [
-    entry,
-    trace.spans.filter((span) => evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }).matched),
-  ];
+  return [entry, spansOf(trace, entry, services)];
 }
 
 /** Why the trace's matching spans do not show one request, when that is the reason. */
-export function entryConflictOf(trace: NormalizedTrace, map: CodeMap): string | undefined {
-  const [entry, spans] = singleEntry(trace, map);
-  return entry === undefined ? undefined : requestConflict(trace, entry, spans);
+export function entryConflictOf(
+  trace: NormalizedTrace,
+  map: CodeMap,
+  services: readonly string[] = [],
+): string | undefined {
+  const [entry, spans] = singleEntry(trace, map, services);
+  return entry === undefined ? undefined : requestConflict(trace, entry, spans, services);
 }
 
 /** Observe what one request served, by the entry point it is shown to have run. */
@@ -123,11 +146,9 @@ export function observeRequest(input: ObserveRequestInput): JourneyRequest {
     replay: input.replay,
   };
   const unknown: JourneyRequest = { ...base, outcome: 'unrecorded' };
-  const entry = map === undefined ? undefined : matchEntryPoint(trace, map);
+  const entry = map === undefined ? undefined : matchEntryPoint(trace, map, input.services);
   if (map === undefined || entry === undefined) return unknown;
-  const outcomes = trace.spans
-    .filter((span) => evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }).matched)
-    .map(spanOutcome);
+  const outcomes = spansOf(trace, entry, input.services ?? []).map(spanOutcome);
   return {
     ...base,
     entry: {

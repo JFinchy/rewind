@@ -557,6 +557,7 @@ export function parseOtlpTrace(
           attributes: mergedAttrs,
           statusCode,
           ...(statusMessage !== undefined ? { statusMessage } : {}),
+          ...(rawSpan['kind'] !== undefined ? { kind: rawSpan['kind'] as string | number } : {}),
         });
         rawLogs.push(...eventLogs(rawSpan['events'], traceId, spanId));
       }

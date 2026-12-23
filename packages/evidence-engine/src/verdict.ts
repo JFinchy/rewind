@@ -69,9 +69,9 @@ export function verdict(input: VerdictInput): Verdict {
     return cantTell('The recorded trace cannot be used.');
   }
   if (map === undefined) return cantTell("Can't tell which code produced this trace.");
-  const entry = matchEntryPoint(trace, map);
+  const entry = matchEntryPoint(trace, map, input.services);
   if (entry === undefined) {
-    const conflict = entryConflictOf(trace, map);
+    const conflict = entryConflictOf(trace, map, input.services);
     return conflict === undefined
       ? cantTell("Can't tell which single entry point this trace ran.")
       : cantTell(conflict, { warnings: [conflict] });
@@ -81,7 +81,10 @@ export function verdict(input: VerdictInput): Verdict {
   const entrySpans = trace.spans.filter(
     (span) =>
       span.traceId === trace.traceId &&
-      evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }).matched,
+      evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }, {
+        context: trace.spans,
+        ...(input.services !== undefined ? { services: input.services } : {}),
+      }).matched,
   );
   const outcomes = new Set(entrySpans.map(spanOutcome));
   if (outcomes.size !== 1) {
@@ -108,6 +111,7 @@ export function verdict(input: VerdictInput): Verdict {
   const model = stepThrough({
     trace: { ...trace, spans: [...spanById.values()].filter((s) => own.has(s.spanId)), logs: ownLogList },
     logs: [],
+    ancestry: trace.spans,
     map,
     manifest: map.manifest,
     entryPointId: entry.id,

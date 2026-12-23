@@ -42,6 +42,8 @@ export function isHistoryComplete(history: RequestHistoryResult): boolean {
 export interface LoadedRequest {
   readonly trace: NormalizedTrace;
   readonly map?: CodeMap;
+  /** Service names the pack declares for the map's app. */
+  readonly services?: readonly string[];
 }
 
 export interface JourneyReportInput {
@@ -70,10 +72,11 @@ export async function buildJourneyReport(input: JourneyReportInput): Promise<Jou
         : observeRequest({
             trace: loaded.trace,
             ...(loaded.map !== undefined ? { map: loaded.map } : {}),
+            ...(loaded.services !== undefined ? { services: loaded.services } : {}),
             correlationAttributes: attributes,
             replay: input.replayOf(row.traceId),
           });
-    if (loaded?.map !== undefined && entryConflictOf(loaded.trace, loaded.map) === SEVERAL_REQUESTS) {
+    if (loaded?.map !== undefined && entryConflictOf(loaded.trace, loaded.map, loaded.services) === SEVERAL_REQUESTS) {
       severalRequests += 1;
     }
     const start = observed?.startTimeUnixNano ?? row.startTimeUnixNano;

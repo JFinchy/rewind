@@ -41,6 +41,40 @@ export interface ReplayPayloadMeta {
 }
 
 /** Vendor-neutral masked telemetry span. */
+export const SPAN_KINDS = [
+  'server',
+  'client',
+  'internal',
+  'producer',
+  'consumer',
+  'unspecified',
+] as const;
+
+/** Which side of a call a span records. */
+export type SpanKind = (typeof SPAN_KINDS)[number];
+
+/** OTLP numbers its kinds from zero in this order. */
+const OTLP_KINDS: readonly SpanKind[] = [
+  'unspecified',
+  'internal',
+  'server',
+  'client',
+  'producer',
+  'consumer',
+];
+
+/**
+ * The kind a source recorded: `undefined` when it recorded none, `unspecified`
+ * for anything that is not a known kind, so a bad value is never `server`.
+ */
+export function spanKindOf(raw: unknown): SpanKind | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw === 'number') return OTLP_KINDS[raw] ?? 'unspecified';
+  if (typeof raw !== 'string') return 'unspecified';
+  const name = raw.toLowerCase().replace(/^span_kind_/, '');
+  return SPAN_KINDS.find((kind) => kind === name) ?? 'unspecified';
+}
+
 export interface TelemetrySpan {
   readonly spanId: string;
   readonly parentSpanId?: string;
@@ -51,6 +85,8 @@ export interface TelemetrySpan {
   readonly attributes: readonly MaskedField[];
   readonly statusCode: 'unset' | 'ok' | 'error';
   readonly statusMessage?: string;
+  /** Absent when the source records no kind. */
+  readonly kind?: SpanKind;
 }
 
 /** Vendor-neutral masked telemetry log record. */
