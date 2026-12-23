@@ -325,13 +325,17 @@ function isIncomingHttpSpan(
   span: TelemetrySpan,
   context: readonly TelemetrySpan[],
   services: ReadonlySet<string>,
+  commitSha: string | undefined,
 ): boolean {
   if (span.kind === undefined) return span.parentSpanId === undefined;
   if (span.kind !== 'server') return false;
   if (span.parentSpanId === undefined) return true;
-  // Sources that record different commits leave the trace with none, so a
-  // recorded one is the commit the code map was chosen by.
-  if (span.attributes.some((a) => COMMIT_KEYS.includes(a.key) && a.state !== 'absent')) return true;
+  // Only the readable commit the trace was recorded at counts, and only if the
+  // span records no other.
+  const commits = span.attributes.filter((a) => COMMIT_KEYS.includes(a.key) && a.state !== 'absent');
+  if (commits.length > 0 && commits.every((a) => a.state === 'allowed' && a.display === commitSha)) {
+    return true;
+  }
   const own = serviceOf(span.attributes);
   if (isDeclared(own, services)) return true;
   if (typeof own !== 'string') return false;
@@ -371,7 +375,12 @@ export function evaluateEntrySpanMatch(
       // An outgoing call, or a downstream service serving a route of the same
       // name, is not this app receiving a request.
       if (
-        !isIncomingHttpSpan(span, options?.context ?? trace.spans, new Set(options?.services ?? []))
+        !isIncomingHttpSpan(
+          span,
+          options?.context ?? trace.spans,
+          new Set(options?.services ?? []),
+          trace.commitSha,
+        )
       ) {
         continue;
       }

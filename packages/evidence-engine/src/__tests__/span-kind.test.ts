@@ -95,7 +95,7 @@ const ABOVE = '2'.repeat(16);
 const MID = '3'.repeat(16);
 const TOP = '4'.repeat(16);
 const named = (name: string) => field('service.name', name);
-const commit = field('commit.sha', '[masked]', 'masked');
+const commit = field('commit.sha', SHA);
 
 const span = (
   spanId: string,
@@ -203,5 +203,31 @@ describe('the same-request rules with span kinds', () => {
 
   it('counts two sibling server spans as two requests', () => {
     expect(judge(traceOf(gateway, server(TOP, ABOVE, 'shop'), server(OURS, ABOVE, 'shop')))).toBe("Can't tell");
+  });
+});
+
+describe('a server span below a span is this app’s only with the trace’s own commit', () => {
+  const below = (...more: MaskedField[]) => traceOf(gateway, request(ABOVE, 'server', named('shop'), ...more));
+
+  it('counts the allowed commit the trace was recorded at', () => {
+    expect(judge(below(field('commit.sha', SHA)))).toBe('Evidenced');
+    expect(judge(below(field('vcs.commit.sha', SHA)))).toBe('Evidenced');
+  });
+
+  it.each([
+    ['removed', []],
+    ['masked', [field('commit.sha', '[masked]', 'masked')]],
+    ['pre-redacted', [field('commit.sha', '[pre-redacted]', 'masked')]],
+    ['another commit', [field('commit.sha', 'd'.repeat(40))]],
+    ['zero', [field('commit.sha', '0')]],
+    ['false', [field('commit.sha', 'false')]],
+    ['two records that disagree', [field('commit.sha', SHA), field('vcs.commit.sha', 'd'.repeat(40))]],
+  ])("is can't tell when it is %s", (_name, fields) => {
+    expect(judge(below(...fields))).toBe("Can't tell");
+  });
+
+  it("is can't tell when the trace records no commit", () => {
+    const { commitSha: _, ...t } = below(field('commit.sha', SHA));
+    expect(matchEntryPoint(t, map)).toBeUndefined();
   });
 });

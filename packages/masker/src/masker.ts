@@ -147,6 +147,18 @@ function isPrimitiveScalar(
 }
 
 /** Format a scalar primitive into a safe display string. */
+/**
+ * A full commit hash under a commit key names code, not a person, and decides
+ * which spans are this build's. No other length passes: a card number is shorter.
+ */
+function isCommitHash(key: string, value: unknown): value is string {
+  return (
+    ['commit.sha', 'vcs.commit.sha'].includes(key.trim().toLowerCase()) &&
+    typeof value === 'string' &&
+    /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value)
+  );
+}
+
 function safePrimitiveDisplay(
   value: string | number | boolean | bigint,
 ): string {
@@ -430,6 +442,9 @@ export function createSessionMasker(
     }
 
     const fingerprint = computeHmac(key, field.display);
+    if (isCommitHash(key, field.display)) {
+      return { key, state: 'allowed', display: field.display, fingerprint };
+    }
     if (isAllowlisted(key)) {
       return allowedField(key, field.display, fingerprint);
     }
@@ -470,6 +485,15 @@ export function createSessionMasker(
     }
 
     const fingerprint = fingerprintValue(key, value);
+
+    if (isCommitHash(key, value)) {
+      return {
+        key,
+        state: 'allowed',
+        display: value,
+        ...(fingerprint !== undefined ? { fingerprint } : {}),
+      };
+    }
 
     if (isAllowlisted(key) && isPrimitiveScalar(value)) {
       return allowedField(key, safePrimitiveDisplay(value), fingerprint);
