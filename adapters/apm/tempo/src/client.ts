@@ -1,4 +1,11 @@
-import type { NormalizedTrace, ReplayPayloadMeta } from '@rewind/core-model';
+import type {
+  ApmSearch,
+  ApmSearchQuery,
+  ApmSearchResult,
+  ApmTraceSummary,
+  NormalizedTrace,
+  ReplayPayloadMeta,
+} from '@rewind/core-model';
 import type { RawTelemetrySpan, SessionMasker } from '@rewind/masker';
 
 const DEFAULT_TEMPO_BASE_URL = 'http://127.0.0.1:3200';
@@ -49,7 +56,7 @@ export interface TempoTraceOptions {
 }
 
 /** Local Grafana Tempo OTLP trace query client. */
-export interface TempoAdapter {
+export interface TempoAdapter extends ApmSearch {
   checkReady(): Promise<boolean>;
   fetchTrace(
     traceId: string,
@@ -590,6 +597,43 @@ function parseTempoSearchResponse(rawJson: unknown): TempoTraceSummary[] {
   return summaries;
 }
 
+/** Backends may trim leading zeros from a trace id; restore them. */
+function padTraceId(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^[0-9a-f]{1,32}$/i.test(value)) return undefined;
+  if (/^0+$/.test(value)) return undefined;
+  const lower = value.toLowerCase();
+  return lower.length === 16 ? lower : lower.padStart(32, '0');
+}
+
+/** Read a search answer strictly: anything unclear is a failure, not "no traces". */
+function parseSearchStrict(rawJson: unknown): ApmTraceSummary[] {
+  const bad = new Error('Tempo search returned an unrecognized response');
+  if (!isPlainRecord(rawJson)) throw bad;
+  const traces = rawJson['traces'];
+  // An empty result omits `traces` but still reports `metrics`.
+  if (traces === undefined && isPlainRecord(rawJson['metrics'])) return [];
+  if (!Array.isArray(traces)) throw bad;
+  return traces.map((item) => {
+    if (!isPlainRecord(item)) throw bad;
+    const traceId = padTraceId(item['traceID'] ?? item['traceId']);
+    if (traceId === undefined) throw bad;
+    const entryName = asNonEmptyString(item['rootTraceName']);
+    const serviceName = asNonEmptyString(item['rootServiceName']);
+    const durationMs = item['durationMs'];
+    return {
+      traceId,
+      ...(entryName !== undefined ? { entryName } : {}),
+      ...(serviceName !== undefined ? { serviceName } : {}),
+      ...(item['startTimeUnixNano'] !== undefined
+        ? { startTimeUnixNano: normalizeNanoString(item['startTimeUnixNano']) }
+        : {}),
+      ...(typeof durationMs === 'number' && Number.isFinite(durationMs)
+        ? { durationMs }
+        : {}),
+    };
+  });
+}
+
 /**
  * Construct a Grafana Tempo adapter that fetches OTLP traces and masks all
  * returned telemetry through `config.masker`.
@@ -724,7 +768,34 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
     return parseTempoSearchResponse(rawJson);
   }
 
+  async function search(query: ApmSearchQuery): Promise<ApmSearchResult> {
+    if (
+      !SAFE_TAG_TOKEN_RE.test(query.attribute) ||
+      !SAFE_TAG_TOKEN_RE.test(query.value)
+    ) {
+      return { status: 'unsupported', reason: 'This value cannot be a search tag.' };
+    }
+    const params = new URLSearchParams({
+      tags: `${query.attribute}=${query.value}`,
+      limit: String(query.limit),
+      start: String(Math.floor(query.startEpochMs / 1000)),
+      end: String(Math.ceil(query.endEpochMs / 1000)),
+    });
+    const response = await fetchFn(
+      `${baseUrl}/api/search?${params.toString()}`,
+      buildRequestInit(),
+    );
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => undefined);
+      // The body may quote the searched value, so only the status is kept.
+      throw new Error(`Tempo search failed with HTTP ${String(response.status)}`);
+    }
+    const traces = parseSearchStrict(await readBoundedJson(response));
+    return { status: 'ok', traces };
+  }
+
   return Object.freeze({
+    search,
     checkReady,
     fetchTrace,
     searchTraces,
