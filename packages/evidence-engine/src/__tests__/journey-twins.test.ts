@@ -180,34 +180,39 @@ describe('grouping by a recorded key', () => {
   }
 });
 
+const keys = { 'shop.cart': 'k1' };
+const mine = (r: JourneyRequest): JourneyRequest => ({ ...r, keys });
+const inKey = (requests: JourneyRequest[], options = {}) =>
+  states(requests, { definition: keyed, ...options });
+
 describe('reached and failed', () => {
-  it('evidences observed steps', () => {
-    expect(states([books, { ...cart, outcome: 'failed' }, pay])).toEqual([
+  it('evidences steps of a run joined by a recorded key', () => {
+    expect(inKey([books, { ...cart, outcome: 'failed' as const }, pay].map(mine))).toEqual([
       'reached/Evidenced',
       'failed/Evidenced',
       'reached/Evidenced',
     ]);
   });
 
+  it('never more than infers a run joined by time alone, even in complete history', () => {
+    expect(states([books, { ...cart, outcome: 'failed' }, pay])).toEqual([
+      'reached/Inferred',
+      'failed/Inferred',
+      'reached/Inferred',
+    ]);
+  });
+
   it("removal twin: without the entry the step is can't tell", () => {
-    expect(states([books, request('2', 200), pay])[1]).toBe("not_observed/Can't tell");
+    expect(inKey([books, request('2', 200), pay].map(mine))[1]).toBe("not_observed/Can't tell");
   });
 
   it("corruption twin: another route leaves the step can't tell", () => {
-    expect(states([books, request('2', 200, 'POST /carts'), pay], { historyComplete: false })[1]).toBe(
-      "not_observed/Can't tell",
-    );
+    const other = [books, request('2', 200, 'POST /carts'), pay].map(mine);
+    expect(inKey(other, { historyComplete: false })[1]).toBe("not_observed/Can't tell");
   });
 
-  it('weakens a time-gap run when history is partial or a start time is missing', () => {
-    expect(states([books], { historyComplete: false })[0]).toBe('reached/Inferred');
-    const { startTimeUnixNano: _start, ...untimed } = cart;
-    expect(states([books, untimed])[0]).toBe('reached/Inferred');
-  });
-
-  it('keeps a recorded key run evidenced, grouped across the gap', () => {
-    const keys = { 'shop.cart': 'k1' };
-    const runs = run([{ ...books, keys }, { ...request('2', 90_000, 'POST /cart'), keys }], {
+  it('keeps a key run together across the gap, even in partial history', () => {
+    const runs = run([books, request('2', 90_000, 'POST /cart')].map(mine), {
       definition: keyed,
       historyComplete: false,
     });
@@ -219,35 +224,67 @@ describe('reached and failed', () => {
   it('starts another run after the gap', () => {
     expect(run([books, request('2', 5000, 'POST /cart')])).toHaveLength(2);
   });
+
+  it('weakens a step when a later attempt may be hidden', () => {
+    const evidenced = 'reached/Evidenced';
+    const first = [books].map(mine);
+    const later = (extra: JourneyRequest) => inKey([...first, extra])[0];
+    // An unmapped request of the same key, or of none, may be a failed retry.
+    expect(later(mine(request('9', 900)))).toBe('reached/Inferred');
+    expect(later(request('9', 90_000))).toBe('reached/Inferred');
+    // A keyless request for the same step may be one too.
+    expect(later(request('9', 90_000, 'GET /books', { outcome: 'failed' }))).toBe(
+      'reached/Inferred',
+    );
+    // Another run's request, or an earlier unknown one, is not.
+    expect(later({ ...request('9', 900), keys: { 'shop.cart': 'k2' } })).toBe(evidenced);
+    expect(later(request('0', 50))).toBe(evidenced);
+    const { startTimeUnixNano: _start, ...untimed } = request('9', 900);
+    expect(later(untimed)).toBe('reached/Inferred');
+  });
 });
 
 describe('skipped', () => {
   const skipped = 'skipped/Inferred';
   const unknown = "not_observed/Can't tell";
+  const around = [books, pay].map(mine);
 
-  it('is inferred only between two observed steps in complete history', () => {
-    expect(states([books, pay])[1]).toBe(skipped);
+  it('is inferred only inside a key run of complete history', () => {
+    expect(inKey(around)[1]).toBe(skipped);
   });
 
-  it("removal twin: without a bracketing request it is can't tell", () => {
-    expect(states([books])[1]).toBe(unknown);
-    expect(states([pay])[1]).toBe(unknown);
+  it('is never claimed for a run joined by time alone', () => {
+    expect(states([books, pay])[1]).toBe(unknown);
+  });
+
+  it("removal twin: without a bracketing request or the key it is can't tell", () => {
+    expect(inKey([books].map(mine))[1]).toBe(unknown);
+    expect(inKey([pay].map(mine))[1]).toBe(unknown);
+    expect(inKey([books, pay])[1]).toBe(unknown);
   });
 
   it("corruption twin: partial history, an unexamined request or stale code is can't tell", () => {
-    expect(states([books, pay], { historyComplete: false })[1]).toBe(unknown);
-    expect(states([books, request('9', 200), pay])[1]).toBe(unknown);
+    expect(inKey(around, { historyComplete: false })[1]).toBe(unknown);
     for (const status of ['removed', 'renamed', 'cant_tell'] as const) {
       const staleness = current.map((s) => (s.stepId === 's2' ? { ...s, status } : s));
-      expect(states([books, pay], { staleness })[1]).toBe(unknown);
+      expect(inKey(around, { staleness })[1]).toBe(unknown);
     }
     // Out of order: the later step came first.
-    expect(states([request('1', 400, 'GET /books'), pay])[1]).toBe(unknown);
-    // A keyless request for the step may be the keyed run's own.
-    const keys = { 'shop.cart': 'k1' };
-    expect(
-      states([{ ...books, keys }, cart, { ...pay, keys }], { definition: keyed })[1],
-    ).toBe(unknown);
+    expect(inKey([request('1', 400, 'GET /books'), pay].map(mine))[1]).toBe(unknown);
+    // Unexamined, wherever it falls, unless it belongs to another key.
+    expect(inKey([...around, request('9', 200)])[1]).toBe(unknown);
+    expect(inKey([...around, request('9', 90_000)])[1]).toBe(unknown);
+    expect(inKey([...around, mine(request('9', 90_000))])[1]).toBe(unknown);
+  });
+
+  it('corruption twin: a keyless request for the step, anywhere, forbids it', () => {
+    for (const ms of [50, 200, 900, 90_000]) {
+      const runs = run([...around, request('9', ms, 'POST /cart')], { definition: keyed });
+      const byKey = runs.find((r) => r.groupedBy === 'correlation_key')!;
+      expect(byKey.steps[1]!.state).toBe('not_observed');
+    }
+    const other = { ...request('9', 200, 'POST /cart'), keys: { 'shop.cart': 'k2' } };
+    expect(inKey([...around, other])[1]).toBe(skipped);
   });
 });
 

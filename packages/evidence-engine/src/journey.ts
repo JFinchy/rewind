@@ -161,12 +161,14 @@ export interface RunJourneyInput {
 /**
  * Lay a subject's observed requests over a declared journey.
  *
- * - `reached` and `failed` need an observed entry point. Membership of a
- *   time-gap run is only as good as the history, so partial history makes
- *   them `Inferred`.
- * - `skipped` is never `Evidenced`: absence proves nothing. It needs complete
- *   history, an earlier and a later step observed around it, nothing in the run
- *   left unexamined and a step that still matches the code.
+ * - `reached` and `failed` need an observed entry point. They are `Evidenced`
+ *   only in a run joined by a recorded key with no later attempt possibly
+ *   hidden; a time gap is a rule of thumb, so it never gives more than
+ *   `Inferred`.
+ * - `skipped` is never `Evidenced`: absence proves nothing. It needs a key run,
+ *   complete history, an earlier and a later step observed around it, a step
+ *   that still matches the code, and no request anywhere (unexamined, or
+ *   serving this step) that could belong to the run.
  * - Everything else is `not_observed`, which is "can't tell", not failure.
  */
 export function runJourney(
@@ -176,8 +178,9 @@ export function runJourney(
   const placed = place(input.requests);
   const complete = input.historyComplete && placed.length === input.requests.length;
   const attribute = definition.correlationAttribute;
-  const keyOf = (p: Placed) =>
-    attribute === undefined ? undefined : p.request.keys?.[attribute];
+  const keyed = (r: JourneyRequest) =>
+    attribute === undefined ? undefined : r.keys?.[attribute];
+  const keyOf = (p: Placed) => keyed(p.request);
   const relevant = placed.filter((p) => definition.steps.some((s) => serves(p.request, s)));
   const unexamined = placed.filter((p) => p.request.entry === undefined);
 
@@ -207,45 +210,52 @@ export function runJourney(
         ? inSpan(p)
         : keyOf(p) === runKey || (keyOf(p) === undefined && inSpan(p)),
     );
-    const certain = groupedBy === 'correlation_key' || complete;
+    const members = new Set(items.map((p) => p.request));
+    /** Requests outside this run that may still be its attempt at a step. */
+    const hidden = (step: JourneyStepDefinition) =>
+      input.requests.filter(
+        (r) =>
+          !members.has(r) &&
+          (keyed(r) === undefined || keyed(r) === runKey) &&
+          (r.entry === undefined || serves(r, step)),
+      );
     const matches = definition.steps.map((step) => items.filter((p) => serves(p.request, step)));
 
     const steps = definition.steps.map((step, index): JourneyStepResult => {
       const common = { stepId: step.id, label: step.label, attempts: matches[index]!.length };
-      const latest = matches[index]!.at(-1)?.request;
+      const latest = matches[index]!.at(-1);
       if (latest !== undefined) {
-        const failed = latest.outcome === 'failed';
+        const { request } = latest;
+        const failed = request.outcome === 'failed';
+        // One with no start time may have come later too.
+        const retried = hidden(step).some(
+          (r) => !/^\d+$/.test(r.startTimeUnixNano ?? '') || BigInt(r.startTimeUnixNano!) >= latest.start,
+        );
+        const byKey = runKey !== undefined;
         const reasons = [
           failed
-            ? 'The latest request for this step ran its entry point and recorded a failure.'
-            : latest.outcome === 'succeeded'
+            ? 'The latest request seen for this step ran its entry point and recorded a failure.'
+            : request.outcome === 'succeeded'
               ? 'A request ran this entry point and recorded success.'
               : "A request ran this entry point. Can't tell whether it succeeded.",
-          ...(certain ? [] : ['History is partial, so it may belong to another run.']),
-          ...(unknown.length > 0 ? ['Later attempts may be among the unexamined requests.'] : []),
+          ...(byKey ? [] : ['Joined to this run by time alone, so it may belong to another.']),
+          ...(retried ? ['A later attempt may be hidden among other requests.'] : []),
         ];
         return {
           ...common,
           state: failed ? 'failed' : 'reached',
-          certainty: certain ? 'Evidenced' : 'Inferred',
+          certainty: byKey && !retried ? 'Evidenced' : 'Inferred',
           reason: reasons.join(' '),
-          traceId: latest.traceId,
-          outcome: latest.outcome,
-          replay: latest.replay,
+          traceId: request.traceId,
+          outcome: request.outcome,
+          replay: request.replay,
         };
       }
       const before = matches.slice(0, index).flat();
       const after = matches.slice(index + 1).flat();
       const bracketed = before.some((b) => after.some((a) => b.start < a.start));
-      // A request for this step that was grouped elsewhere may still be this run's.
-      const elsewhere = relevant.some(
-        (p) =>
-          serves(p.request, step) &&
-          inSpan(p) &&
-          (runKey === undefined || keyOf(p) === undefined),
-      );
       const current = input.staleness.some((s) => s.stepId === step.id && s.status === 'current');
-      if (bracketed && complete && unknown.length === 0 && !elsewhere && current) {
+      if (runKey !== undefined && bracketed && complete && current && hidden(step).length === 0) {
         return {
           ...common,
           state: 'skipped',
