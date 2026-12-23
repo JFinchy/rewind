@@ -7,7 +7,12 @@ import {
   HISTORY_TIERS,
   type HistoryLedger,
 } from './history-ledger.js';
-import type { DomainPackManifest, SubjectRef } from './investigate.js';
+import {
+  FACT_DISCLOSURES,
+  NEVER_ALLOWED_FACT_KEYS,
+  type DomainPackManifest,
+  type SubjectRef,
+} from './investigate.js';
 import {
   MASK_STATES,
   REPLAY_SOURCES,
@@ -1469,7 +1474,19 @@ const DOMAIN_PACK_KEYS: ReadonlySet<string> = new Set([
   'packId',
   'subjectType',
   'identifierKinds',
+  'cardFacts',
+  'history',
 ]);
+
+const CARD_FACT_KEYS: ReadonlySet<string> = new Set(['key', 'label', 'disclosure']);
+
+const HISTORY_KEYS: ReadonlySet<string> = new Set([
+  'attribute',
+  'identifierKind',
+  'service',
+]);
+
+const ATTRIBUTE_NAME_RE = /^[A-Za-z0-9_.-]+$/;
 
 const IDENTIFIER_KIND_KEYS: ReadonlySet<string> = new Set([
   'kind',
@@ -1546,7 +1563,77 @@ export function validateDomainPackManifest(
       pushError(errors, path, 'Needs exactPattern or likelyPattern');
     }
   }
+  checkCardFacts(value['cardFacts'], errors);
+  checkHistory(value['history'], kinds, errors);
   return makeResult(value, errors);
+}
+
+function checkCardFacts(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    pushError(errors, '$.cardFacts', 'Must be an array');
+    return;
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < value.length; i += 1) {
+    const path = `$.cardFacts[${String(i)}]`;
+    const item: unknown = value[i];
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      continue;
+    }
+    checkNoUnknownKeys(item, CARD_FACT_KEYS, path, errors);
+    const key = checkNonEmptyString(item, 'key', path, errors);
+    checkNonEmptyString(item, 'label', path, errors);
+    const disclosure = item['disclosure'];
+    if (!(FACT_DISCLOSURES as readonly unknown[]).includes(disclosure)) {
+      pushError(errors, `${path}.disclosure`, 'Must be "allowed" or "masked"');
+    }
+    if (key === undefined) continue;
+    if (seen.has(key)) pushError(errors, `${path}.key`, `Duplicate fact "${key}"`);
+    seen.add(key);
+    const last = key.toLowerCase().split('.').pop() ?? '';
+    if (
+      disclosure === 'allowed' &&
+      (NEVER_ALLOWED_FACT_KEYS as readonly string[]).includes(last)
+    ) {
+      pushError(errors, `${path}.disclosure`, `Fact "${key}" can never be allowed`);
+    }
+  }
+}
+
+function checkHistory(
+  value: unknown,
+  kinds: readonly unknown[],
+  errors: ValidationError[],
+): void {
+  if (value === undefined) return;
+  if (!isPlainRecord(value)) {
+    pushError(errors, '$.history', 'Must be an object');
+    return;
+  }
+  checkNoUnknownKeys(value, HISTORY_KEYS, '$.history', errors);
+  const attribute = checkNonEmptyString(value, 'attribute', '$.history', errors);
+  if (attribute !== undefined && !ATTRIBUTE_NAME_RE.test(attribute)) {
+    pushError(errors, '$.history.attribute', 'Must be a plain attribute name');
+  }
+  if (value['service'] !== undefined) {
+    checkNonEmptyString(value, 'service', '$.history', errors);
+  }
+  const wanted = checkNonEmptyString(value, 'identifierKind', '$.history', errors);
+  if (wanted === undefined) return;
+  const kind = kinds.find((k) => isPlainRecord(k) && k['kind'] === wanted);
+  if (
+    !isPlainRecord(kind) ||
+    kind['sensitive'] !== false ||
+    kind['exactPattern'] === undefined
+  ) {
+    pushError(
+      errors,
+      '$.history.identifierKind',
+      'Must name a declared, non-sensitive kind with an exactPattern',
+    );
+  }
 }
 
 /** Validate that a subject reference is opaque and carries no native id. */

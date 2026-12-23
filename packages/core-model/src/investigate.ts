@@ -1,3 +1,4 @@
+import type { MaskedField } from './masking.js';
 import type { SchemaVersion } from './primitives.js';
 
 /** Strength of a single detector match. Only `exact` may be acted on unprompted. */
@@ -42,12 +43,52 @@ export interface IdentifierKindDefinition {
   readonly likelyPattern?: string;
 }
 
+/** Whether a card fact may be shown in cleartext. */
+export const FACT_DISCLOSURES = ['allowed', 'masked'] as const;
+
+/** Discriminated disclosure of a card fact. */
+export type FactDisclosure = (typeof FACT_DISCLOSURES)[number];
+
+/** Fact keys that are never shown in cleartext, whatever a pack declares. */
+export const NEVER_ALLOWED_FACT_KEYS = [
+  'address',
+  'authorization',
+  'cookie',
+  'email',
+  'full_name',
+  'name',
+  'password',
+  'phone',
+  'secret',
+  'ssn',
+  'token',
+] as const;
+
+/** One fact a pack may put on a subject card. Undeclared facts are dropped. */
+export interface CardFactDefinition {
+  readonly key: string;
+  readonly label: string;
+  readonly disclosure: FactDisclosure;
+}
+
+/** How a pack's subjects are found in telemetry. */
+export interface HistoryDeclaration {
+  /** Span attribute that carries the subject's id. */
+  readonly attribute: string;
+  /** Declared, non-sensitive kind whose exact format that id has. */
+  readonly identifierKind: string;
+  /** Service to search, for backends that require one. */
+  readonly service?: string;
+}
+
 /** Serializable description of a domain pack. Contains no real subject data. */
 export interface DomainPackManifest {
   readonly schemaVersion: SchemaVersion;
   readonly packId: string;
   readonly subjectType: string;
   readonly identifierKinds: readonly IdentifierKindDefinition[];
+  readonly cardFacts?: readonly CardFactDefinition[];
+  readonly history?: HistoryDeclaration;
 }
 
 /** Port: recognizes one identifier kind. Implementations must be pure. */
@@ -90,9 +131,106 @@ export type RawSubjectResolution =
   | { readonly status: 'not_found' }
   | { readonly status: 'unsupported' };
 
-/** Port: resolves identifiers to subjects. */
+/** Raw card answer. Values may be personal data and are masked on arrival. */
+export type RawSubjectCard =
+  | {
+      readonly status: 'found';
+      readonly facts: Readonly<Record<string, unknown>>;
+      /** ISO-8601 time the source says these facts were current. */
+      readonly asOf?: string;
+    }
+  | { readonly status: 'not_found' }
+  | { readonly status: 'unsupported' };
+
+/** Port: resolves identifiers to subjects and, optionally, describes them. */
 export interface SubjectAdapter {
   resolveSubject(query: SubjectQuery): Promise<RawSubjectResolution>;
+  fetchCard?(nativeId: string): Promise<RawSubjectCard>;
+}
+
+/** One labelled card fact, already masked. */
+export interface SubjectCardFact {
+  readonly label: string;
+  readonly field: MaskedField;
+}
+
+/** A subject card. Fetched live and never stored. */
+export interface SubjectCard {
+  readonly subject: SubjectRef;
+  readonly status: SubjectResolutionStatus;
+  readonly facts: readonly SubjectCardFact[];
+  /** When this tool fetched the card. */
+  readonly fetchedAt: string;
+  /** When the source says the facts were current; absent means it did not say. */
+  readonly sourceAsOf?: string;
+}
+
+/** Search for traces carrying one attribute value. */
+export interface ApmSearchQuery {
+  readonly attribute: string;
+  /** Goes into a backend URL: callers pass only `searchableSubjectValue` results. */
+  readonly value: string;
+  readonly service?: string;
+  readonly startEpochMs: number;
+  readonly endEpochMs: number;
+  readonly limit: number;
+}
+
+/** Raw trace summary. Names may carry personal data. */
+export interface ApmTraceSummary {
+  readonly traceId: string;
+  readonly entryName?: string;
+  readonly serviceName?: string;
+  readonly startTimeUnixNano?: string;
+  readonly durationMs?: number;
+}
+
+/** `unsupported` means the backend was not asked. A failed request throws. */
+export type ApmSearchResult =
+  | { readonly status: 'ok'; readonly traces: readonly ApmTraceSummary[] }
+  | { readonly status: 'unsupported'; readonly reason: string };
+
+/** Port: optional trace search on a telemetry backend. */
+export interface ApmSearch {
+  search(query: ApmSearchQuery): Promise<ApmSearchResult>;
+}
+
+/** Whether a past request can be played back without risking a mutation claim. */
+export const REPLAYABILITIES = ['read_only', 'not_replayable', 'cant_tell'] as const;
+
+/** Discriminated replayability of a history row. */
+export type Replayability = (typeof REPLAYABILITIES)[number];
+
+/** One past request of a subject, already masked. */
+export interface RequestHistoryRow {
+  readonly traceId: string;
+  readonly source: 'backend' | 'imported';
+  readonly entry: MaskedField;
+  readonly service: MaskedField;
+  readonly startTimeUnixNano?: string;
+  readonly durationMs?: number;
+  readonly replay: Replayability;
+}
+
+/** `not_found` means a source answered with nothing within what it covers. */
+export interface RequestHistoryResult {
+  readonly status: SubjectResolutionStatus;
+  readonly rows: readonly RequestHistoryRow[];
+  /** Limits on what the answer covers, and sources that did not answer. */
+  readonly warnings: readonly string[];
+}
+
+/** Query for a subject's past requests. */
+export interface RequestHistoryQuery {
+  readonly attribute: string;
+  /** Raw subject id. Held in memory only. */
+  readonly value: string;
+  readonly service?: string;
+}
+
+/** Port: lists a subject's past requests. */
+export interface RequestHistoryAdapter {
+  listRequests(query: RequestHistoryQuery): Promise<RequestHistoryResult>;
 }
 
 /** A loaded domain pack: its declarative manifest plus the adapter that answers for it. */
@@ -171,4 +309,25 @@ export function detectIdentifier(
   else if (exactCount === 0 && candidates.length === 1) status = 'likely';
   else status = 'ambiguous';
   return { status, candidates };
+}
+
+/**
+ * The only subject values allowed into a backend URL: the whole value has the
+ * exact format of the declared non-sensitive kind, matches no sensitive kind,
+ * and is not all digits. Anything else yields `undefined` (unsupported).
+ */
+export function searchableSubjectValue(
+  manifest: DomainPackManifest,
+  nativeId: string,
+): string | undefined {
+  const declared = manifest.identifierKinds.find(
+    (k) => k.kind === manifest.history?.identifierKind,
+  );
+  if (declared === undefined || declared.sensitive !== false) return undefined;
+  if (/^\d+$/.test(nativeId)) return undefined;
+  if (createPatternDetector(declared).detect(nativeId) !== 'exact') return undefined;
+  const looksSensitive = manifest.identifierKinds.some(
+    (k) => k.sensitive && createPatternDetector(k).detect(nativeId) !== null,
+  );
+  return looksSensitive ? undefined : nativeId;
 }

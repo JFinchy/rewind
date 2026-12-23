@@ -1,3 +1,4 @@
+import { FACT_DISCLOSURES } from './investigate.js';
 import {
   BRANCH_ARM_LABELS,
   CODE_NODE_KINDS,
@@ -674,6 +675,29 @@ const DOMAIN_PACK_MANIFEST_SCHEMA: JsonSchemaDocument = {
           exactPattern: ANCHORED_PATTERN_DEF,
           likelyPattern: ANCHORED_PATTERN_DEF,
         },
+      },
+    },
+    cardFacts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['key', 'label', 'disclosure'],
+        properties: {
+          key: { type: 'string', minLength: 1 },
+          label: { type: 'string', minLength: 1 },
+          disclosure: { type: 'string', enum: [...FACT_DISCLOSURES] },
+        },
+      },
+    },
+    history: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['attribute', 'identifierKind'],
+      properties: {
+        attribute: { type: 'string', pattern: '^[A-Za-z0-9_.-]+$' },
+        identifierKind: { type: 'string', minLength: 1 },
+        service: { type: 'string', minLength: 1 },
       },
     },
   },
