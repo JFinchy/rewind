@@ -18,3 +18,4 @@ export {
   type PrMetadata,
   type RawFirstParentCommit,
 } from './git-log.js';
+export { detectStaleSteps } from './stale.js';
