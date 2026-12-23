@@ -1,3 +1,4 @@
+import type { DeploysAdapter, IncidentAdapter } from '@rewind/core-model';
 import type { DomainPack } from '@rewind/core-model';
 import type http from 'node:http';
 import type {
@@ -233,6 +234,9 @@ export interface BuildRepoCaseOptions {
 
 /** Configuration options for constructing the local read-only workbench server. */
 export interface WorkbenchServerOptions {
+  /** Reads incidents; absent means the incident lens says it cannot answer. */
+  readonly incidentAdapter?: IncidentAdapter;
+  readonly deploysAdapter?: DeploysAdapter;
   readonly host?: string;
   readonly port?: number;
   readonly initialCases?: readonly WorkbenchCase[];

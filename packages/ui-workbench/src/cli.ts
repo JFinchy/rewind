@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createGitHubDeploysAdapter } from '@rewind/adapter-github-deployments';
+import { createPagerDutyIncidentAdapter } from '@rewind/adapter-pagerduty';
 import type { DomainPack } from '@rewind/core-model';
 import { createWorkbenchServer, validateTelemetryBaseUrl } from './server.js';
 import type { BuildRepoCaseOptions, WorkbenchServerOptions } from './types.js';
@@ -14,6 +16,9 @@ interface ParsedCliArgs {
   readonly loki?: string;
   readonly jaeger?: string;
   readonly pack?: string;
+  readonly incidentHost?: string;
+  readonly incidentApi?: string;
+  readonly deploysApi?: string;
   readonly otlp: readonly string[];
   readonly help: boolean;
 }
@@ -28,6 +33,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let loki: string | undefined;
   let jaeger: string | undefined;
   let pack: string | undefined;
+  let incidentHost: string | undefined;
+  let incidentApi: string | undefined;
+  let deploysApi: string | undefined;
   let help = false;
   const otlp: string[] = [];
 
@@ -96,6 +104,15 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case '--otlp':
         otlp.push(path.resolve(consumeNext()));
         break;
+      case '--incident-host':
+        incidentHost = consumeNext();
+        break;
+      case '--incident-api':
+        incidentApi = consumeNext();
+        break;
+      case '--deploys-api':
+        deploysApi = consumeNext();
+        break;
       case '--pack':
         pack = consumeNext();
         break;
@@ -114,6 +131,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ...(loki !== undefined ? { loki } : {}),
     ...(jaeger !== undefined ? { jaeger } : {}),
     ...(pack !== undefined ? { pack } : {}),
+    ...(incidentHost !== undefined ? { incidentHost } : {}),
+    ...(incidentApi !== undefined ? { incidentApi } : {}),
+    ...(deploysApi !== undefined ? { deploysApi } : {}),
     otlp,
     help,
   };
@@ -137,6 +157,9 @@ function printHelp(): void {
       '  --jaeger <url>    Optional local Jaeger Query API base URL',
       '  --pack <module>   Domain pack module to load (runs its code; trust it first)',
       '  --otlp <file>     Import an OTLP JSON/JSONL capture (repeatable)',
+      '  --incident-host <host>  Host of incident URLs; needs REWIND_INCIDENT_TOKEN',
+      '  --incident-api <url>    PagerDuty API base (default: https://api.pagerduty.com)',
+      '  --deploys-api <url>     GitHub API base; also on when REWIND_DEPLOYS_TOKEN is set',
       '  --help, -h        Show this help message',
     ].join('\n'),
   );
@@ -151,6 +174,13 @@ async function loadDomainPack(modulePath: string): Promise<DomainPack> {
     throw new Error(`--pack module "${modulePath}" does not export domainPack`);
   }
   return loaded.domainPack;
+}
+
+/** Read a credential once and drop it from the environment. */
+function takeEnv(name: string): string | undefined {
+  const value = process.env[name];
+  delete process.env[name];
+  return value === undefined || value === '' ? undefined : value;
 }
 
 /** CLI entrypoint launching the loopback Rewind workbench server. */
@@ -177,7 +207,30 @@ export async function runCli(argv: readonly string[]): Promise<void> {
   const domainPack =
     args.pack !== undefined ? await loadDomainPack(args.pack) : undefined;
 
+  const incidentToken = takeEnv('REWIND_INCIDENT_TOKEN');
+  const deploysToken = takeEnv('REWIND_DEPLOYS_TOKEN');
+  if (args.incidentHost !== undefined && incidentToken === undefined) {
+    throw new Error('--incident-host needs REWIND_INCIDENT_TOKEN to be set');
+  }
+  const incidentAdapter =
+    args.incidentHost !== undefined && incidentToken !== undefined
+      ? createPagerDutyIncidentAdapter({
+          token: incidentToken,
+          incidentHost: args.incidentHost,
+          ...(args.incidentApi !== undefined ? { apiBaseUrl: args.incidentApi } : {}),
+        })
+      : undefined;
+  const deploysAdapter =
+    deploysToken !== undefined || args.deploysApi !== undefined
+      ? createGitHubDeploysAdapter({
+          ...(deploysToken !== undefined ? { token: deploysToken } : {}),
+          ...(args.deploysApi !== undefined ? { apiBaseUrl: args.deploysApi } : {}),
+        })
+      : undefined;
+
   const serverOptions: WorkbenchServerOptions = {
+    ...(incidentAdapter !== undefined ? { incidentAdapter } : {}),
+    ...(deploysAdapter !== undefined ? { deploysAdapter } : {}),
     ...(args.otlp.length > 0 ? { otlpFiles: args.otlp } : {}),
     ...(domainPack !== undefined ? { domainPack } : {}),
     host: '127.0.0.1',

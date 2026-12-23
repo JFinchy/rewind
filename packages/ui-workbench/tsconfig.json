@@ -15,6 +15,8 @@
     { "path": "../../adapters/languages/tauri-rust" },
     { "path": "../../adapters/languages/go" },
     { "path": "../../adapters/apm/tempo" },
+    { "path": "../../adapters/incident/pagerduty" },
+    { "path": "../../adapters/deploys/github" },
     { "path": "../../adapters/apm/jaeger" },
     { "path": "../../adapters/logs/loki" },
     { "path": "../../adapters/apm/otlp-file" },
