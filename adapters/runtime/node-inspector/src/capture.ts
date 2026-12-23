@@ -183,7 +183,10 @@ function repoPathOf(url: string, roots: readonly string[]): string | undefined {
 interface Coverage {
   readonly result: readonly {
     scriptId: string;
-    functions: { ranges: { startOffset: number; endOffset: number; count: number }[] }[];
+    functions: {
+      isBlockCoverage: boolean;
+      ranges: { startOffset: number; endOffset: number; count: number }[];
+    }[];
   }[];
 }
 
@@ -191,6 +194,7 @@ interface Coverage {
 function executedIn(coverage: Coverage, scriptId: string): readonly ExecutedFunction[] {
   const script = coverage.result.find((c) => c.scriptId === scriptId);
   return (script?.functions ?? []).map((f) => ({
+    blockCounts: f.isBlockCoverage === true,
     ranges: f.ranges.map((r) => ({ start: r.startOffset, end: r.endOffset, count: r.count })),
   }));
 }
@@ -370,6 +374,11 @@ async function capture(session: InspectorSession, options: CaptureOptions): Prom
       if (script === undefined) continue;
       const reported = executedIn(coverage, script.scriptId);
       const sites = analyzeSource(file, script.content);
+      if (reported.some((f) => !f.blockCounts && f.ranges.some((r) => r.count > 0))) {
+        warnings.add(
+          `${file}: branches of code that ran before the capture are not counted. Restart the sandbox and record its first run to see them`,
+        );
+      }
       for (const node of map.nodes) {
         if (node.location.file !== file) continue;
         const certainty = evaluateExactRun({

@@ -65,6 +65,16 @@ describe('exact runs', () => {
     expect(has('gen', 'export function* gen')).toBe(false);
   });
 
+  it('claims no arm of a function that had already run', async () => {
+    const sandbox = await start();
+    await sandbox.ask('go', 'done');
+    const recording = await capture(sandbox);
+    const got = entered(recording);
+    expect(got).toContain(`pick@${String(repo.line('export function pick'))}`);
+    expect(got.filter((g) => /^(then|else|case|default|catch)@/.test(g))).toEqual([]);
+    expect(recording.warnings.join(' ')).toContain('ran before the capture');
+  });
+
   it('claims nothing about a file that differs from the commit', async () => {
     const file = path.join(repo.dir, 'app.ts');
     const committed = fs.readFileSync(file, 'utf8');

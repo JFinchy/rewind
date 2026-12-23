@@ -18,6 +18,11 @@ export interface ExecutedRange {
 
 /** A function the runtime reported: its own range first, then its blocks. */
 export interface ExecutedFunction {
+  /**
+   * The runtime counted this function's blocks. It does not for code that had
+   * already run when counting began, and then only says the function ran.
+   */
+  readonly blockCounts: boolean;
   readonly ranges: readonly ExecutedRange[];
 }
 
@@ -49,6 +54,8 @@ export function evaluateExactRun(input: ExactRunInput): Certainty {
   if (functions.length !== site.functionsAtEnd) return "Can't tell";
   if (!functions.every((f) => f.ranges[0]!.count > 0)) return "Can't tell";
   if (site.kind === 'function') return 'Evidenced';
+  // Without block counters an arm that did not run looks like its function.
+  if (!functions.every((f) => f.blockCounts)) return "Can't tell";
   // The innermost block holding the arm decides: a block with no range of its
   // own was entered as often as the one around it.
   const holds = functions.every((f) => {

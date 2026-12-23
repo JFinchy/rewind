@@ -9,6 +9,7 @@ import {
 
 /** A function ending at 100 whose arm at 40 ran. */
 const ran: ExecutedFunction = {
+  blockCounts: true,
   ranges: [
     { start: 0, end: 100, count: 2 },
     { start: 38, end: 60, count: 1 },
@@ -21,6 +22,7 @@ const arm: ExactRunInput = {
 };
 const entered: ExactRunInput = { ...arm, site: { ...arm.site!, kind: 'function', position: 0 } };
 const counts = (fn: number, block: number): ExecutedFunction => ({
+  blockCounts: true,
   ranges: [
     { start: 0, end: 100, count: fn },
     { start: 38, end: 60, count: block },
@@ -32,13 +34,18 @@ describe('R9_EXACT_RUN', () => {
     expect(evaluateExactRun(arm)).toBe('Evidenced');
     expect(evaluateExactRun(entered)).toBe('Evidenced');
     // No block range of its own: as often as the function.
-    expect(evaluateExactRun({ ...arm, reported: [{ ranges: [ran.ranges[0]!] }] })).toBe('Evidenced');
+    expect(evaluateExactRun({ ...arm, reported: [{ ...ran, ranges: [ran.ranges[0]!] }] })).toBe('Evidenced');
+  });
+
+  it('still says a function ran when its blocks were not counted', () => {
+    expect(evaluateExactRun({ ...entered, reported: [{ ...ran, blockCounts: false }] })).toBe('Evidenced');
   });
 
   it.each([
     ['removal: no function reported', { ...arm, reported: [] }],
     ['removal: no site', { ...arm, site: undefined }],
-    ['removal: no ranges', { ...arm, reported: [{ ranges: [] }] }],
+    ['removal: no ranges', { ...arm, reported: [{ ...ran, ranges: [] }] }],
+    ['removal: no block counters', { ...arm, reported: [{ ...ran, blockCounts: false }] }],
     ['corruption: other source', { ...arm, sourceIdentical: false }],
     ['corruption: function count 0', { ...arm, reported: [counts(0, 1)] }],
     ['corruption: block count 0', { ...arm, reported: [counts(2, 0)] }],
