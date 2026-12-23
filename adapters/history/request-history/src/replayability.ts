@@ -49,7 +49,9 @@ function effects(span: TelemetrySpan): Replayability[] {
     const operation = read(span, key);
     if (operation === undefined) continue;
     operations += 1;
-    seen.push(classify(operation?.toLowerCase() ?? null, READ_DB, WRITE_DB));
+    const effect = classify(operation?.toLowerCase() ?? null, READ_DB, WRITE_DB);
+    // The newer name can block playback but is not taken as proof of a read.
+    seen.push(key === 'db.operation.name' && effect === 'read_only' ? 'cant_tell' : effect);
   }
   const keys = span.attributes.filter((a) => a.state !== 'absent').map((a) => a.key);
   // A database call with no readable operation (a statement alone) is unknown.

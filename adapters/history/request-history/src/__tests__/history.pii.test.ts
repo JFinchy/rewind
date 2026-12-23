@@ -79,6 +79,7 @@ describe('replayability', () => {
   it('refuses a recorded write anywhere in the trace', () => {
     expect(of({ 'http.method': 'POST' })).toBe('not_replayable');
     expect(of(get, { 'db.operation': 'UPDATE' })).toBe('not_replayable');
+    expect(of(get, { 'db.operation.name': 'UPDATE' })).toBe('not_replayable');
     expect(of(get, { 'http.request.method': 'DELETE' })).toBe('not_replayable');
   });
 });

@@ -31,6 +31,10 @@ export const DEFAULT_SAFE_ALLOWLIST: readonly string[] = [
   'flag.key',
   'flag.value',
   'error.type',
+  // Newer names for the above, shown only when wholly structural.
+  'code.function.name',
+  'db.operation.name',
+  'exception.type',
   'rewind.smoke',
   'severity',
   'log.prefix',

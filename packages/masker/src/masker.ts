@@ -332,10 +332,17 @@ export function createSessionMasker(
   // Keys are names, not values: only personal shapes are removed from them.
   const scrubKey = createTextScrubber(options?.sensitivePatterns, 'patterns');
 
+  // Whatever a pack's scrub mode, these must be wholly structural to be shown.
+  const structural = createTextScrubber(options?.sensitivePatterns, 'structural');
+  const wholeOnly = new Set(['code.function.name', 'db.operation.name', 'exception.type']);
+
   /** A cleartext field, or `masked` when scrubbing leaves nothing of it. */
   function allowedField(key: string, raw: string, fingerprint?: string): MaskedField {
     const display = scrub(raw);
     const rest = fingerprint !== undefined ? { fingerprint } : {};
+    if (wholeOnly.has(key.trim().toLowerCase()) && (display !== raw || structural(raw) !== raw)) {
+      return { key, state: 'masked', display: '[masked]', ...rest };
+    }
     return display !== raw && display.replaceAll('[masked]', '').trim() === ''
       ? { key, state: 'masked', display: '[masked]', ...rest }
       : { key, state: 'allowed', display, ...rest };
