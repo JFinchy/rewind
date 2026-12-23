@@ -156,3 +156,17 @@
   3. **Loopback OTel Collector & Multi-Backend Routing (`ops/otel-collector/`, `ops/jaeger/`):** Provide a loopback-bound `otel/opentelemetry-collector-contrib` configuration (`127.0.0.1:4317`, `4318`, `13133`) with `attributes/rewind_pii_scrub` pre-export deletion, local JSONL export (`.rewind/otlp/traces.jsonl`), local `otlp/local` forwarding, and `${env:...}`-parameterized vendor profiles—plus a loopback `jaegertracing/jaeger:2` Compose stack (`--jaeger <url>` in `ui-workbench`).
   4. **Composition-Root Wiring & Core Isolation:** Register `createGoAdapter` and `createJaegerAdapter` strictly in composition roots (`packages/ui-workbench`, `packages/mcp-server`), keeping `packages/core-*` and `packages/evidence-engine` 100% free of Go or APM vendor references.
 - **Consequences:** Rewind maps Go repositories deterministically without requiring `go` installed, connects to Tempo, Jaeger, OTLP files, Datadog, and OTel-compatible APMs uniformly, and preserves adapter isolation and zero-PII guarantees end-to-end.
+
+---
+
+### ADR-016: Investigate Lens P6 (Subjects, Domain Packs & Identifier Lookup)
+- **Status:** Accepted
+- **Context:** On-call engineers start from an arbitrary identifier, not a trace id. The core must stay free of company specifics, and many identifiers are personal data. The Investigate lens plan (sections 3 to 7) was not available when P6 was built, so these contracts were derived from the P6 build prompt and need reconciling against the plan.
+- **Decision:**
+  1. **Declarative identifier kinds.** A domain pack manifest declares `kind`, `label`, `sensitive` and anchored `exactPattern` / `likelyPattern` strings, validated before use. `detectIdentifier` in `core-model` is pure. Only a single `exact` match reaches the subject adapter unprompted; `likely` and `ambiguous` require a human choice.
+  2. **Opaque subject refs.** Adapters return native ids; the composition root converts each to a session-keyed HMAC (`SubjectRef`) before it leaves. `unsupported`, `not_found` and `error` are distinct, and adapter error text is discarded.
+  3. **GET-only lookup with the identifier in a header.** `/api/lookup` reads `x-rewind-identifier`, rejects any query parameter except `kind`, and requires a loopback `Host`. This keeps identifiers out of URLs without adding a POST route to a read-only server.
+  4. **No telemetry egress for claimed identifiers.** Trace/case matching is skipped for sensitive or exact candidates and for explicit kind choices, and trace-id prefix matching is off when any pack candidate exists.
+  5. **Packs load from a module path (`--pack`).** Company packs live in separate repos. This repo ships only `adapters/domain/example-bookshop`.
+  6. **Deferred:** allowed card facts and `SubjectCard` (P7), request history and `ApmSearch` (P7), journeys (P8), incidents, deploys and service maps (P9), verdicts (P10). No evidence or verdict rule was added, so there are no new twin pairs.
+- **Consequences:** A team adopts lookup by writing a pack module, which runs with the workbench's privileges and so must be trusted. Subject refs change on every restart. The older `/api/trace/lookup?id=` route remains for compatibility; the UI no longer calls it.

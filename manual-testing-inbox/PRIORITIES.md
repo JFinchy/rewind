@@ -4,6 +4,7 @@
 
 ## Important
 
+- [ ] P6 Identifier Lookup (Investigate lens) - see `p6-identifier-lookup.md`
 - [ ] P3 Local Workbench UI (`127.0.0.1`) - see `p3-ui-workbench.md`
 - [ ] P4 Synchronized Visual Stage & PR Review Mode - see `p4-visual-stage-pr-review.md`
 - [ ] P5 Sandbox Flag Fork Bars & Auth-Gated MCP Server - see `p5-sandbox-replay-mcp.md`
