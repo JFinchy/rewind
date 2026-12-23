@@ -14,6 +14,7 @@
     { "path": "adapters/apm/jaeger" },
     { "path": "adapters/apm/otlp-file" },
     { "path": "adapters/apm/datadog" },
+    { "path": "adapters/history/request-history" },
     { "path": "adapters/ui-capture/playwright" },
     { "path": "adapters/gateway/inline-capture" },
     { "path": "adapters/domain/example-bookshop" },
