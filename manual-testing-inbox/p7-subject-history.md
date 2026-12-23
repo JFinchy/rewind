@@ -40,5 +40,5 @@ After a lookup, the engineer can open a subject card and request history, then s
 - No request URL or the address bar contains the email or `CUS-0001`.
 - With a real backend: rows appear for spans tagged `bookshop.customer_id`, and opening one works (check ids that start with zeros).
 - Tables are readable in the lookup card.
-- With a real backend and `--loki`: a GET trace whose logs record `db.operation=DELETE` or `email.sent=true` is refused; with Loki stopped, playback says it can't tell.
+- With a real backend and `--loki`: a GET trace whose logs record `db.operation=DELETE` or `email.sent=true` is refused, including logs ingested over OTLP (trace id in structured metadata); with Loki stopped, or with no log line for the trace, playback says it can't tell.
 - A loaded live or imported trace shows its own operation (or "Can't tell which entry point this trace ran") and branch `unknown`, never a sample case's description.
