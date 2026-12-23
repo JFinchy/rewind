@@ -256,6 +256,48 @@ describe('playback is judged over logs as well as spans', () => {
   });
 });
 
+describe('playback and logs ingested over OTLP', () => {
+  async function replayAgainst(result: (query: string) => unknown[]) {
+    const jaeger = await backend();
+    const mock = http.createServer((req, res) => {
+      const query = new URL(req.url ?? '', 'http://x').searchParams.get('query') ?? '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ status: 'success', data: { result: result(query) } }));
+    });
+    await new Promise<void>((r) => mock.listen(0, '127.0.0.1', r));
+    cleanups.push(() => mock.close());
+    const address = mock.address();
+    const port = typeof address === 'object' && address !== null ? address.port : 0;
+    await boot({ jaegerUrl: jaeger.url, lokiUrl: `http://127.0.0.1:${port}` });
+    await get(`/api/subjects/${await hexRef(EMAIL)}/history`);
+    return get(`/api/traces/${READ_ID}/replay`);
+  }
+
+  it.each([{ db_operation: 'DELETE' }, { email_sent: 'true' }])(
+    'refuses a write recorded only in structured metadata %o',
+    async (metadata) => {
+      const res = await replayAgainst((query) =>
+        query.includes('| trace_id')
+          ? [
+              {
+                stream: { service_name: 'bookshop-web', trace_id: READ_ID, ...metadata },
+                values: [['1700000000000000000', 'done']],
+              },
+            ]
+          : [],
+      );
+      expect(res.status).toBe(403);
+      expect(res.body.error).toMatch(/Not replayable/);
+    },
+  );
+
+  it("can't tell when the log backend returns no line for the trace", async () => {
+    const res = await replayAgainst(() => []);
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/Can't tell/);
+  });
+});
+
 describe('a mapped trace describes only itself', () => {
   async function open(method: string, route?: string) {
     const trace = jaegerTrace(READ_ID, method);

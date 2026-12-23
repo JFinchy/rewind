@@ -697,6 +697,11 @@ export function createWorkbenchServer(
           });
       }
       const logsIncomplete = logsUnavailable || logsTruncated;
+      // No line at all does not show the query can find this trace's logs, so
+      // playback never reads that as "the logs record no write".
+      const logsUnproven =
+        logsIncomplete ||
+        (options?.lokiUrl !== undefined && source === 'live_otel' && lokiLogs.length === 0);
 
       const isLive = source === 'live_otel';
       const id = `${isLive ? 'live' : 'imported'}-${trace.traceId.slice(0, 12)}`;
@@ -732,7 +737,7 @@ export function createWorkbenchServer(
           hops,
           loadedCommits: [...cases.values()].filter((c) => !isTraceCase(c)).map((c) => c.commitSha),
         });
-        return registered(trace, lokiLogs, logsIncomplete, unmapped);
+        return registered(trace, lokiLogs, logsUnproven, unmapped);
       }
 
       const stepModel = stepThrough({
@@ -740,6 +745,7 @@ export function createWorkbenchServer(
         logs: lokiLogs,
         map: templateCase.codeMap,
         manifest: templateCase.codeMap.manifest,
+        logsIncomplete,
       });
 
       // A ledger describes one entry point; another one's history is not borrowed.
@@ -796,7 +802,7 @@ export function createWorkbenchServer(
         stepFrameBindings: {},
         prReview,
       };
-      return registered(trace, lokiLogs, logsIncomplete, liveCase);
+      return registered(trace, lokiLogs, logsUnproven, liveCase);
     } catch {
       return { status: 'error' };
     }
