@@ -15,3 +15,19 @@ export function lookupState(query, data) {
   const mustChoose = candidates.length > 0 && !data?.resolution && !data?.telemetry && !data?.caseMatch;
   return { lookupQuery, lookupResult: mustChoose ? { ...data, query } : data };
 }
+
+/**
+ * Toggles a history row for comparison within one subject's view, keeping at
+ * most two, so rows of different subjects are never compared by accident.
+ * @param {{ compareIds?: string[], comparison?: any }} view
+ * @param {string} traceId
+ * @returns {string[]} The selection after the change.
+ */
+export function toggleCompare(view, traceId) {
+  const ids = view.compareIds ?? [];
+  view.compareIds = ids.includes(traceId)
+    ? ids.filter((id) => id !== traceId)
+    : [...ids, traceId].slice(-2);
+  view.comparison = null;
+  return view.compareIds;
+}

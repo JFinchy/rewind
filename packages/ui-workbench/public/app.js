@@ -7,7 +7,7 @@ import {
   showToast,
   writeHashState,
 } from './lib/dom.js';
-import { lookupState } from './lib/lookup-state.js';
+import { lookupState, toggleCompare } from './lib/lookup-state.js';
 import { initHistoryView, renderHistoryView } from './lenses/history.js';
 import { initPrView, renderPrView } from './lenses/pr.js';
 import { initStageView, renderStageView } from './lenses/stage.js';
@@ -58,8 +58,6 @@ const state = {
   lookupQuery: '',
   lookupResult: null,
   subjectViews: {},
-  compareIds: [],
-  comparison: null,
 };
 
 let lookupSeq = 0;
@@ -294,8 +292,6 @@ function clearLookup() {
   state.lookupQuery = '';
   state.lookupResult = null;
   state.subjectViews = {};
-  state.compareIds = [];
-  state.comparison = null;
 }
 
 /**
@@ -477,8 +473,6 @@ function renderActiveLens() {
         lookupQuery: state.lookupQuery,
         lookupResult: state.lookupResult,
         subjectViews: state.subjectViews,
-        compareIds: state.compareIds,
-        comparison: state.comparison,
       });
     }
   } else if (state.lens === 'step') {
@@ -782,32 +776,30 @@ async function handleOpenRow(traceId, mode) {
 }
 
 /**
- * Selects a history row; the second selection compares the two.
+ * Selects a history row; the second selection for a subject compares the two.
+ * @param {string} ref
  * @param {string} traceId
  */
-async function handleCompare(traceId) {
-  state.compareIds = state.compareIds.includes(traceId)
-    ? state.compareIds.filter((id) => id !== traceId)
-    : [...state.compareIds, traceId].slice(-2);
-  state.comparison = null;
-  const [left, right] = state.compareIds;
+async function handleCompare(ref, traceId) {
+  const view = (state.subjectViews[ref] ??= {});
+  const [left, right] = toggleCompare(view, traceId);
   if (!right) {
     renderActiveLens();
     return;
   }
   const generation = lookupSeq;
   const request = { loading: true };
-  state.comparison = request;
+  view.comparison = request;
   renderActiveLens();
-  const stale = () => generation !== lookupSeq || state.comparison !== request;
+  const stale = () => generation !== lookupSeq || view.comparison !== request;
   try {
     const params = new URLSearchParams({ left, right });
     const data = await fetchJson(`/api/compare?${params.toString()}`);
     if (stale()) return;
-    state.comparison = { data: data.comparison };
+    view.comparison = { data: data.comparison };
   } catch (err) {
     if (stale()) return;
-    state.comparison = { error: err instanceof Error ? err.message : 'Comparison failed' };
+    view.comparison = { error: err instanceof Error ? err.message : 'Comparison failed' };
   }
   renderActiveLens();
 }
@@ -994,7 +986,7 @@ function bindEvents() {
       getLookupQuery: () => state.lookupResult?.query ?? '',
       onSubject: (ref, part) => void handleSubject(ref, part),
       onOpenRow: (traceId, mode) => void handleOpenRow(traceId, mode),
-      onCompare: (traceId) => void handleCompare(traceId),
+      onCompare: (ref, traceId) => void handleCompare(ref, traceId),
     });
   }
 

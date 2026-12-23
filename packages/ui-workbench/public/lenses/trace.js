@@ -231,8 +231,8 @@ export function initTraceView(container, callbacks) {
       callbacks.onOpenRow(traceId, 'case');
     } else if (action === 'row-replay' && traceId) {
       callbacks.onOpenRow(traceId, 'replay');
-    } else if (action === 'row-compare' && traceId) {
-      callbacks.onCompare(traceId);
+    } else if (action === 'row-compare' && traceId && ref) {
+      callbacks.onCompare(ref, traceId);
     } else if (action === 'choose-kind') {
       const query = callbacks.getLookupQuery();
       const kind = btn.getAttribute('data-kind') ?? undefined;
@@ -278,7 +278,7 @@ const RESOLUTION_TEXT = {
  * @param {any} result
  * @returns {string}
  */
-export function renderLookupResult(result, views = {}, compareIds = [], comparison = null) {
+export function renderLookupResult(result, views = {}) {
   if (!result?.detection) return '';
   const { status, candidates } = result.detection;
   const resolution = result.resolution;
@@ -316,7 +316,8 @@ export function renderLookupResult(result, views = {}, compareIds = [], comparis
           <button type="button" class="btn btn-sm" data-action="subject-history" data-ref="${ref}">Request history</button>
         </div>
         ${renderCard(view.card)}
-        ${renderHistory(view.history, compareIds)}`;
+        ${renderHistory(view.history, view.compareIds, s.ref)}
+        ${renderComparison(view.comparison)}`;
     })
     .join('');
   return `
@@ -325,7 +326,6 @@ export function renderLookupResult(result, views = {}, compareIds = [], comparis
       <div>${escapeHtml(summary)}</div>
       ${choices ? `<div class="op-fields-row">${choices}</div>` : ''}
       ${subjects}
-      ${renderComparison(comparison)}
     </div>
   `;
 }
@@ -337,7 +337,7 @@ export function renderLookupResult(result, views = {}, compareIds = [], comparis
  */
 export function renderTraceView(
   container,
-  { activeCase, lookupQuery = '', lookupResult = null, subjectViews = {}, compareIds = [], comparison = null }
+  { activeCase, lookupQuery = '', lookupResult = null, subjectViews = {} }
 ) {
   if (!activeCase) {
     container.innerHTML = '<div class="empty-state">Select a case to inspect its trace hops and correlated logs.</div>';
@@ -458,7 +458,7 @@ export function renderTraceView(
       </form>
     </div>
 
-    ${renderLookupResult(lookupResult, subjectViews, compareIds, comparison)}
+    ${renderLookupResult(lookupResult, subjectViews)}
 
     <div class="split-2col">
       <div class="pane-left">

@@ -46,7 +46,7 @@ export function renderCard(part) {
 }
 
 /** Renders past requests with their row actions. */
-export function renderHistory(part, compareIds = []) {
+export function renderHistory(part, compareIds = [], ref = '') {
   if (!part?.data) return pending(part);
   const { status, rows, warnings } = part.data;
   const body = rows
@@ -65,7 +65,7 @@ export function renderHistory(part, compareIds = []) {
           <td>
             <button type="button" class="btn btn-sm btn-primary" data-action="row-step" data-trace-id="${id}">Step through</button>
             <button type="button" class="btn btn-sm" data-action="row-replay" data-trace-id="${id}" ${blocked ? 'disabled title="The trace records a step that writes"' : ''}>${blocked ? 'Not replayable' : 'Replay'}</button>
-            <button type="button" class="btn btn-sm" data-action="row-compare" data-trace-id="${id}" aria-pressed="${compareIds.includes(row.traceId)}">${compareIds.includes(row.traceId) ? 'Selected' : 'Compare'}</button>
+            <button type="button" class="btn btn-sm" data-action="row-compare" data-ref="${escapeHtml(ref)}" data-trace-id="${id}" aria-pressed="${compareIds.includes(row.traceId)}">${compareIds.includes(row.traceId) ? 'Selected' : 'Compare'}</button>
           </td>
         </tr>`;
     })
@@ -79,7 +79,7 @@ export function renderHistory(part, compareIds = []) {
   `;
 }
 
-/** Renders a node-by-node comparison of two requests. */
+/** Renders a node-by-node comparison of two requests of one subject. */
 export function renderComparison(part) {
   if (!part?.data) return pending(part);
   const { status, reason, rows } = part.data;

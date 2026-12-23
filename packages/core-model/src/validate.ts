@@ -1597,10 +1597,12 @@ function checkCardFacts(value: unknown, errors: ValidationError[]): void {
       .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
       .toLowerCase()
       .split(/[._-]+/);
+    // Bounded by `_` so multi-word entries such as `date_of_birth` match too.
+    const joined = `_${words.join('_')}_`;
     if (
       disclosure === 'allowed' &&
-      (NEVER_ALLOWED_FACT_KEYS as readonly string[]).some(
-        (never) => words.includes(never) || key.toLowerCase() === never,
+      (NEVER_ALLOWED_FACT_KEYS as readonly string[]).some((never) =>
+        joined.includes(`_${never}_`),
       )
     ) {
       pushError(errors, `${path}.disclosure`, `Fact "${key}" can never be allowed`);

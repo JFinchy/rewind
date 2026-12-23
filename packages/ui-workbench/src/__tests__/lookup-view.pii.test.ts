@@ -38,6 +38,32 @@ describe('lookup card rendering', () => {
     expect(html).not.toContain('Subject found');
   });
 
+  it("keeps each subject's comparison selection to itself", async () => {
+    const { renderLookupResult } = await load('lenses/trace.js');
+    const { toggleCompare } = await load('lib/lookup-state.js');
+    const [a, b] = ['1', '2'].map((n) => ({
+      subjectType: 'customer',
+      ref: `hmac-sha256:${n.repeat(64)}`,
+    }));
+    const row = {
+      traceId: 'a'.repeat(32),
+      entry: { display: '[masked]' },
+      service: { display: 'shop' },
+      source: 'backend',
+      replay: 'cant_tell',
+    };
+    const history = () => ({ data: { status: 'found', rows: [row], warnings: [] } });
+    const views: Record<string, any> = { [a!.ref]: { history: history() }, [b!.ref]: { history: history() } };
+    toggleCompare(views[a!.ref], row.traceId);
+    expect(views[b!.ref].compareIds).toBeUndefined();
+    const html = renderLookupResult(
+      answer([], { resolution: { status: 'found', subjects: [a, b] } }),
+      views,
+    );
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(html).toContain(`data-action="row-compare" data-ref="${b!.ref}"`);
+  });
+
   it("says can't tell and offers import when history cannot be answered", async () => {
     const { renderHistory } = await load('lib/subject-view.js');
     for (const status of ['unsupported', 'error']) {

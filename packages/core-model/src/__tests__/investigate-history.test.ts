@@ -45,7 +45,21 @@ describe('manifest card and history declarations', () => {
   it('refuses to allow a personal fact', () => {
     expect(ok({ cardFacts: [{ key: 'contact.email', label: 'E', disclosure: 'allowed' }] })).toBe(false);
     expect(ok({ cardFacts: [{ key: 'contact.email', label: 'E', disclosure: 'masked' }] })).toBe(true);
-    for (const key of ['home_phone', 'homeAddress', 'full_name']) {
+    for (const key of [
+      'home_phone',
+      'homeAddress',
+      'full_name',
+      'surname',
+      'firstname',
+      'username',
+      'mobile',
+      'msisdn',
+      'dob',
+      'date_of_birth',
+      'customerDateOfBirth',
+      'emailaddress',
+      'phones',
+    ]) {
       expect(ok({ cardFacts: [{ key, label: 'x', disclosure: 'allowed' }] })).toBe(false);
     }
   });
