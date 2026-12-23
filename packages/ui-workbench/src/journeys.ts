@@ -11,7 +11,13 @@ import type {
   RequestHistoryResult,
   StepStaleness,
 } from '@rewind/core-model';
-import { observeRequest, runJourney, suggestJourneys } from '@rewind/evidence-engine';
+import {
+  observeRequest,
+  runJourney,
+  suggestJourneys,
+  entryConflictOf,
+  SEVERAL_REQUESTS,
+} from '@rewind/evidence-engine';
 import { detectStaleSteps } from '@rewind/history-differ';
 import { buildCodeMap } from '@rewind/map-builder';
 import type { BuildRepoCaseOptions, WorkbenchCase } from './types.js';
@@ -55,6 +61,7 @@ export async function buildJourneyReport(input: JourneyReportInput): Promise<Jou
     j.correlationAttribute === undefined ? [] : [j.correlationAttribute],
   );
   const requests: JourneyRequest[] = [];
+  let severalRequests = 0;
   for (const row of history.rows.slice(0, MAX_EXAMINED_REQUESTS)) {
     const loaded = await input.load(row.traceId);
     const observed =
@@ -66,6 +73,9 @@ export async function buildJourneyReport(input: JourneyReportInput): Promise<Jou
             correlationAttributes: attributes,
             replay: input.replayOf(row.traceId),
           });
+    if (loaded?.map !== undefined && entryConflictOf(loaded.trace, loaded.map) === SEVERAL_REQUESTS) {
+      severalRequests += 1;
+    }
     const start = observed?.startTimeUnixNano ?? row.startTimeUnixNano;
     requests.push({
       ...(observed ?? { traceId: row.traceId, outcome: 'unrecorded', replay: 'cant_tell' }),
@@ -95,6 +105,9 @@ export async function buildJourneyReport(input: JourneyReportInput): Promise<Jou
     warnings: [
       ...history.warnings,
       ...(historyComplete ? [] : ['History may be partial, so absence shows nothing.']),
+      ...(severalRequests > 0
+        ? [`${String(severalRequests)} trace(s) hold more than one request for the same entry point, so none is placed.`]
+        : []),
       ...(unexamined > 0
         ? [`Can't tell what ${String(unexamined)} request(s) served: no code map or no single entry point.`]
         : []),

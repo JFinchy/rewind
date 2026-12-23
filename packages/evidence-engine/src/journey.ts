@@ -15,7 +15,7 @@ import type {
   TelemetrySpan,
 } from '@rewind/core-model';
 import { compareUtf16, evaluateEntrySpanMatch } from './rules.js';
-import { entryServicesConflict } from './ownership.js';
+import { entryConflict } from './ownership.js';
 
 const HTTP_STATUS_KEYS = ['http.response.status_code', 'http.status_code'];
 const MAX_SUGGESTIONS = 5;
@@ -86,13 +86,27 @@ export function matchEntryPoint(trace: NormalizedTrace, map: CodeMap): EntryPoin
   ) {
     return undefined;
   }
+  const [entry, spans] = singleEntry(trace, map);
+  return entry === undefined || entryConflict(trace, spans) !== undefined ? undefined : entry;
+}
+
+/** The one entry point the trace matches, with the spans that match it. */
+function singleEntry(
+  trace: NormalizedTrace,
+  map: CodeMap,
+): readonly [EntryPoint | undefined, readonly TelemetrySpan[]] {
   const matched = map.entryPoints.filter((ep) => evaluateEntrySpanMatch(ep, trace).matched);
   const [entry] = matched;
-  if (entry === undefined || matched.length > 1) return undefined;
-  const spans = trace.spans.filter(
-    (span) => evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }).matched,
-  );
-  return entryServicesConflict(spans) ? undefined : entry;
+  if (entry === undefined || matched.length > 1) return [undefined, []];
+  return [
+    entry,
+    trace.spans.filter((span) => evaluateEntrySpanMatch(entry, { ...trace, spans: [span] }).matched),
+  ];
+}
+
+/** Why the trace's matching spans do not show one request, when that is the reason. */
+export function entryConflictOf(trace: NormalizedTrace, map: CodeMap): string | undefined {
+  return entryConflict(trace, singleEntry(trace, map)[1]);
 }
 
 /** Observe what one request served, by the entry point it is shown to have run. */

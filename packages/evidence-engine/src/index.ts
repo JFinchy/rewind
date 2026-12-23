@@ -14,6 +14,7 @@ export {
 } from './rules.js';
 export { stepThrough } from './step-through.js';
 export {
+  entryConflictOf,
   matchEntryPoint,
   observeRequest,
   runJourney,
@@ -28,3 +29,4 @@ export {
   type DeployWindowResult,
 } from './deploy-window.js';
 export { verdict, type VerdictInput } from './verdict.js';
+export { SERVICES_CONFLICT, SEVERAL_REQUESTS } from './ownership.js';

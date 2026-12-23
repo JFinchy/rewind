@@ -14,7 +14,12 @@ import {
   type VerdictCategory,
   type VerdictCitation,
 } from '@rewind/core-model';
-import { matchEntryPoint, spanOutcome, spanStatusCodes } from './journey.js';
+import {
+  entryConflictOf,
+  matchEntryPoint,
+  spanOutcome,
+  spanStatusCodes,
+} from './journey.js';
 import { requestRecords } from './ownership.js';
 import {
   compareUtf16,
@@ -64,7 +69,10 @@ export function verdict(input: VerdictInput): Verdict {
   if (map === undefined) return cantTell("Can't tell which code produced this trace.");
   const entry = matchEntryPoint(trace, map);
   if (entry === undefined) {
-    return cantTell("Can't tell which single entry point this trace ran.");
+    const conflict = entryConflictOf(trace, map);
+    return conflict === undefined
+      ? cantTell("Can't tell which single entry point this trace ran.")
+      : cantTell(conflict, { warnings: [conflict] });
   }
   const proven = { entryPointId: entry.id };
 

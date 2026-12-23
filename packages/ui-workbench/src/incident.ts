@@ -16,7 +16,11 @@ import {
   type MaskedField,
   type RawIncident,
 } from '@rewind/core-model';
-import { evaluateDeployWindow, type DeployWindowResult } from '@rewind/evidence-engine';
+import {
+  evaluateDeployWindow,
+  type DeployWindowResult,
+  SEVERAL_REQUESTS,
+} from '@rewind/evidence-engine';
 import { createSessionMasker } from '@rewind/masker';
 import type { WorkbenchCase } from './types.js';
 
@@ -415,6 +419,10 @@ export function createIncidentService(options: IncidentServiceOptions) {
     ];
     if (capped) warnings.push('The incident is unresolved; only the first six hours were searched.');
     if (truncated) warnings.push('Not every trace may have been read, so counts are lower bounds.');
+    const several = failed.filter((f) => f.case.stepModel.warnings.includes(SEVERAL_REQUESTS)).length;
+    if (several > 0) {
+      warnings.push(`${String(several)} failed trace(s) hold more than one request for the same entry point, so none is grouped.`);
+    }
     if (healthy > 0) warnings.push(`${String(healthy)} trace(s) with no error span are left out.`);
     if (unloaded > 0) warnings.push(`${String(unloaded)} trace(s) could not be loaded; can't tell whether they failed.`);
     if (release.status === 'ok' && release.candidate.status === 'candidate' && failed.length > 0) {

@@ -3,6 +3,7 @@ import { SCHEMA_VERSION, type CodeMap, type NormalizedTrace, type RawIncident } 
 import { matchEntryPoint, stepThrough } from '@rewind/evidence-engine';
 import { domainPack } from '../../../../adapters/domain/example-bookshop/src/index.js';
 import { createIncidentService } from '../incident.js';
+import { buildJourneyReport } from '../journeys.js';
 import type { WorkbenchCase } from '../types.js';
 
 const SHA = 'a'.repeat(40);
@@ -48,9 +49,9 @@ const map = {
   ],
 } as CodeMap;
 
-async function radius(route: string | undefined) {
+async function radius(route: string | undefined, requests = 1) {
   const field = (key: string, display: string) => ({ key, state: 'allowed' as const, display });
-  const trace: NormalizedTrace = {
+  const first: NormalizedTrace = {
     traceId: TRACE,
     commitSha: SHA,
     spans: [
@@ -70,6 +71,10 @@ async function radius(route: string | undefined) {
     ],
     logs: [],
     payloadMeta: { revealed: false, readOnly: true, source: 'live_trace' },
+  };
+  const trace: NormalizedTrace = {
+    ...first,
+    spans: Array.from({ length: requests }, (_, i) => ({ ...first.spans[0]!, spanId: 'cd'[i]!.repeat(16) })),
   };
   const stepModel = stepThrough({ trace, logs: [], map, manifest: map.manifest });
   const entry = matchEntryPoint(trace, map);
@@ -104,6 +109,7 @@ async function radius(route: string | undefined) {
     groups: answer.groups.length,
     unexplained: answer.unexplainedTraceIds.length,
     journeys: answer.journeys.length,
+    severalWarned: answer.warnings.some((w) => w.includes('more than one request')),
   };
 }
 
@@ -116,5 +122,56 @@ describe('blast radius needs a proven entry point', () => {
     const got = await radius(route);
     expect(got.evidencedSteps).toBe(0);
     expect(got).toMatchObject({ groups: 0, unexplained: 1, journeys: 0 });
+  });
+});
+
+describe('blast radius and a trace holding two requests', () => {
+  it('leaves it unexplained and says why', async () => {
+    expect(await radius('/api/checkout', 2)).toMatchObject({
+      groups: 0,
+      unexplained: 1,
+      journeys: 0,
+      severalWarned: true,
+    });
+    expect((await radius('/api/checkout')).severalWarned).toBe(false);
+  });
+});
+
+describe('journey report and a trace holding two requests', () => {
+  it('does not place it, and says why', async () => {
+    const span = (spanId: string) => ({
+      spanId,
+      traceId: TRACE,
+      name: 'request',
+      startTimeUnixNano: '1000',
+      endTimeUnixNano: '2000',
+      statusCode: 'ok' as const,
+      attributes: [
+        { key: 'http.method', state: 'allowed' as const, display: 'POST' },
+        { key: 'http.route', state: 'allowed' as const, display: '/api/checkout' },
+      ],
+    });
+    const warnings = async (spans: string[]) =>
+      (
+        await buildJourneyReport({
+          journeys: [],
+          history: { status: 'ok', rows: [{ traceId: TRACE }], warnings: [], completeness: 'partial' } as never,
+          load: async () => ({
+            trace: {
+              traceId: TRACE,
+              commitSha: SHA,
+              spans: spans.map((c) => span(c.repeat(16))),
+              logs: [],
+              payloadMeta: { revealed: false, readOnly: true, source: 'live_trace' },
+            },
+            map,
+          }),
+          replayOf: () => 'cant_tell',
+          headMaps: [],
+          olderMaps: async () => [],
+        })
+      ).warnings.join(' ');
+    expect(await warnings(['c', 'd'])).toContain('more than one request');
+    expect(await warnings(['c'])).not.toContain('more than one request');
   });
 });

@@ -23,7 +23,7 @@ import {
   mergeAndDeduplicateLogs,
   type RuleEvaluationResult,
 } from './rules.js';
-import { entryServicesConflict, requestRecords } from './ownership.js';
+import { entryConflict, requestRecords } from './ownership.js';
 
 interface BranchArmContext {
   readonly certainty: Certainty;
@@ -369,11 +369,9 @@ export function stepThrough(input: StepThroughInput): StepModel {
     : input.trace.spans.filter(
         (span) => evaluateEntrySpanMatch(entryPoint, { ...bare, spans: [span] }).matched,
       );
-  const servicesConflict = entryServicesConflict(matchedEntrySpans);
-  if (servicesConflict) {
-    warnings.push('The entry spans record more than one service, so no single request is proven');
-  }
-  const entrySpans = servicesConflict ? [] : matchedEntrySpans;
+  const conflict = entryConflict(input.trace, matchedEntrySpans);
+  if (conflict !== undefined) warnings.push(conflict);
+  const entrySpans = conflict === undefined ? matchedEntrySpans : [];
   const records = requestRecords(input.trace, mergedLogs, entrySpans);
   const ownLogs = records.logs;
   const setAside = records.foreign + records.unattributed;
@@ -427,11 +425,11 @@ export function stepThrough(input: StepThroughInput): StepModel {
         ruleId: 'R1_ENTRY_SPAN_MATCH',
         reason: `Multiple entryPoints matched trace spans for "${entryPoint.label}"; entry match is ambiguous ("Can't tell")`,
       }
-    : servicesConflict
+    : conflict !== undefined
       ? {
           matched: false,
           ruleId: 'R1_ENTRY_SPAN_MATCH',
-          reason: "The entry spans record more than one service (\"Can't tell\")",
+          reason: `${conflict} ("Can't tell")`,
         }
       : evaluateEntrySpanMatch(entryPoint, bare, {
           commitMismatch,

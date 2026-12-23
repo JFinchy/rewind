@@ -32,11 +32,44 @@ function differs(name: ServiceName, entry: ServiceName): boolean {
   return name.split(':')[0] === entry.split(':')[0] && name !== entry;
 }
 
-/** Entry spans that do not all record one service prove no single request. */
-export function entryServicesConflict(entrySpans: readonly TelemetrySpan[]): boolean {
-  if (entrySpans.length < 2) return false;
+export const SERVICES_CONFLICT =
+  'The entry spans record more than one service, so no single request is proven';
+export const SEVERAL_REQUESTS =
+  'This trace holds more than one request matching the entry point, so it does not identify one request';
+
+/**
+ * Why the spans matching one entry point do not show one request, if they do
+ * not. Spans that descend from another of them, through spans of the same
+ * service, instrument the same request; anything else is a further one.
+ */
+export function entryConflict(
+  trace: NormalizedTrace,
+  entrySpans: readonly TelemetrySpan[],
+): typeof SERVICES_CONFLICT | typeof SEVERAL_REQUESTS | undefined {
+  const entryIds = new Set(entrySpans.map((s) => s.spanId));
+  if (entryIds.size === 0) return undefined;
   const names = entrySpans.map((s) => serviceOf(s.attributes));
-  return names.includes(null) || new Set(names).size > 1;
+  if (entryIds.size > 1 && (names.includes(null) || new Set(names).size > 1)) {
+    return SERVICES_CONFLICT;
+  }
+  const spanById = new Map(
+    trace.spans.filter((s) => s.traceId === trace.traceId).map((s) => [s.spanId, s]),
+  );
+  const nested = (start: TelemetrySpan): boolean => {
+    const seen = new Set([start.spanId]);
+    let span = spanById.get(start.parentSpanId ?? '');
+    while (span !== undefined && !seen.has(span.spanId)) {
+      if (entryIds.has(span.spanId)) return true;
+      const name = serviceOf(span.attributes);
+      if (name !== undefined && !same(name, names[0])) return false;
+      seen.add(span.spanId);
+      span = spanById.get(span.parentSpanId ?? '');
+    }
+    return false;
+  };
+  const outermost = new Set(entrySpans.filter((s) => !nested(s)).map((s) => s.spanId));
+  // None at all means they name each other as parents.
+  return outermost.size === 1 ? undefined : SEVERAL_REQUESTS;
 }
 
 export interface RequestRecords {
