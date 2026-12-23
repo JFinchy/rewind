@@ -8,6 +8,7 @@ import type {
   StepStaleness,
   TelemetrySpan,
 } from '@rewind/core-model';
+import { createSessionMasker } from '../../../masker/src/index.js';
 import { observeRequest, runJourney, suggestJourneys } from '../journey.js';
 
 const SHA = 'a'.repeat(40);
@@ -133,6 +134,50 @@ describe('observing the entry point of a request', () => {
       'unrecorded',
     );
   });
+});
+
+describe('grouping by a recorded key', () => {
+  const masker = createSessionMasker();
+  /** Two visitors' requests as they arrive from ingestion, masker and all. */
+  const grouped = (first?: string, second = first) => {
+    const requests = [first, second].map((value, i) => {
+      const raw = span(i === 0 ? 'GET /books' : 'POST /cart');
+      const masked = masker.maskTrace({
+        traceId: String(i),
+        commitSha: SHA,
+        logs: [],
+        payloadMeta: { revealed: false, readOnly: true, source: 'live_trace' },
+        spans: [
+          {
+            ...raw,
+            traceId: String(i),
+            startTimeUnixNano: String((i + 1) * 90_000_000_000),
+            attributes: {
+              'http.method': raw.attributes[0]!.display,
+              'http.route': raw.attributes[1]!.display,
+              ...(value === undefined ? {} : { 'shop.cart': value }),
+            },
+          },
+        ],
+      });
+      return observe(masked);
+    });
+    return run(requests, { definition: keyed }).map((r) => r.groupedBy);
+  };
+
+  it('joins requests that record the same key', () => {
+    expect(grouped('cart-77')).toEqual(['correlation_key']);
+  });
+
+  it('removal twin: without the key nothing joins them', () => {
+    expect(grouped(undefined)).toEqual(['time_gap', 'time_gap']);
+  });
+
+  for (const value of ['****', 'xxxx', 'REDACTED', '<redacted>', '[FILTERED]', 'null', 'None', 'undefined', 'N/A', '-', '00000000-0000-0000-0000-000000000000']) {
+    it(`corruption twin: the placeholder ${value} is no key`, () => {
+      expect(grouped(value)).toEqual(['time_gap', 'time_gap']);
+    });
+  }
 });
 
 describe('reached and failed', () => {

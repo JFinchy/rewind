@@ -455,3 +455,17 @@ describe('SessionMasker PII scrubbing and HMAC fingerprinting', () => {
     expect(fpRegex).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
   });
 });
+
+describe('placeholder values', () => {
+  it('get no fingerprint, so unrelated records never compare equal', () => {
+    const masker = createSessionMasker();
+    for (const value of ['****', 'REDACTED', '<redacted>', 'null', '00000000']) {
+      expect(masker.fingerprintValue('k', value)).toBeUndefined();
+      expect(masker.maskField('k', value)).not.toHaveProperty('fingerprint');
+      expect(masker.maskField('k', value).state).toBe('masked');
+    }
+    for (const value of ['0', 'x1', 'cart-77']) {
+      expect(masker.fingerprintValue('k', value)).toBeDefined();
+    }
+  });
+});
