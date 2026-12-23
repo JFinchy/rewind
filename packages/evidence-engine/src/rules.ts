@@ -338,6 +338,10 @@ export function evaluateEntrySpanMatch(
         fnField !== undefined &&
         (fnField.display === ep.symbol || fnField.display === ep.label);
       const nameMatches = span.name === ep.symbol || span.name === ep.label;
+      // A function that names something else outweighs the span name.
+      if (fnField !== undefined && !fnMatches && !actionMatches) {
+        continue;
+      }
 
       if (actionMatches && actionField !== undefined) {
         matchedFields.push(actionField);
@@ -440,6 +444,14 @@ function evaluateLogPrefixBranch(
     const prefixMatches =
       prefixField !== undefined &&
       matchesLogPrefixBoundary(prefixField.display, edge.staticKey);
+    // A recorded prefix that names something else outweighs the body.
+    if (
+      prefixField !== undefined &&
+      !prefixField.display.startsWith(edge.staticKey) &&
+      !edge.staticKey.startsWith(prefixField.display)
+    ) {
+      continue;
+    }
 
     if (bodyMatches || prefixMatches) {
       const matchedFields: MaskedField[] = [];
@@ -506,7 +518,16 @@ function evaluateHttpEgressSpan(
     if (urlField !== undefined && urlField.display === expected) {
       matchedFields.push(urlField);
     }
-    const nameMatches = span.name === expected;
+    // A URL, route or provider that is recorded must agree before the name counts.
+    const sameKind = expected.includes('://')
+      ? 'http.url'
+      : expected.startsWith('/')
+        ? 'http.route'
+        : 'egress.provider';
+    const contradicted =
+      matchedFields.length === 0 &&
+      span.attributes.some((a) => a.key === sameKind && a.state !== 'absent');
+    const nameMatches = span.name === expected && !contradicted;
 
     if (matchedFields.length > 0 || nameMatches) {
       const durationMs = computeSpanDurationMs(span);
@@ -533,6 +554,20 @@ function evaluateHttpEgressSpan(
     ruleId,
     `No span with matching traceId matched HTTP egress "${expected}"`,
   );
+}
+
+const DB_VERB_RE = /^\s*(select|insert|update|delete|upsert)\b/i;
+
+/** The expected statement is a verb and the span records another, or hides its own. */
+function operationContradicts(attributes: readonly MaskedField[], expected: string): boolean {
+  const wanted = DB_VERB_RE.exec(expected)?.[1]?.toLowerCase();
+  if (wanted === undefined) return false;
+  return attributes.some((a) => {
+    if (a.key !== 'db.operation' || a.state === 'absent') return false;
+    if (isUnreadable(a)) return true;
+    const found = DB_VERB_RE.exec(a.display)?.[1]?.toLowerCase();
+    return found !== undefined && found !== wanted;
+  });
 }
 
 function evaluateDbQuerySpan(
@@ -564,6 +599,7 @@ function evaluateDbQuerySpan(
     if (sysField !== undefined && sysField.display === expected) {
       matchedFields.push(sysField);
     }
+    if (operationContradicts(span.attributes, expected)) continue;
     const nameMatches = span.name === expected;
 
     if (matchedFields.length > 0 || nameMatches) {
@@ -613,6 +649,8 @@ function evaluateIpcInvokeSpan(
     const cmdField = getAllowedField(span.attributes, 'command');
     const cmdMatches =
       cmdField !== undefined && cmdField.display === edge.staticKey;
+    // A command that names something else outweighs the span name.
+    if (cmdField !== undefined && !cmdMatches) continue;
     const nameMatches =
       span.name === edge.staticKey ||
       span.name.endsWith(`.${edge.staticKey}`);
@@ -783,6 +821,19 @@ function evaluateFeatureFlagEval(
   };
 }
 
+const CLASS_NAME_RE = /^[A-Z]\w*$/;
+const ERROR_CLASS_RE = /^(?:[\w$]+\.)*[A-Z]\w*(?:Error|Exception)$/;
+
+/** The thrown class is named and the record names another, or hides its own. */
+function errorTypeContradicts(attributes: readonly MaskedField[], expected: string): boolean {
+  if (!CLASS_NAME_RE.test(expected)) return false;
+  return attributes.some((a) => {
+    if (a.key !== 'error.type' || a.state === 'absent') return false;
+    if (isUnreadable(a)) return true;
+    return ERROR_CLASS_RE.test(a.display) && a.display.split('.').pop() !== expected;
+  });
+}
+
 function evaluateThrowErrorEvent(
   edge: BoundaryEdge,
   trace: NormalizedTrace,
@@ -800,6 +851,7 @@ function evaluateThrowErrorEvent(
     if (span.traceId !== trace.traceId || span.statusCode !== 'error') {
       continue;
     }
+    if (errorTypeContradicts(span.attributes, edge.staticKey)) continue;
 
     const errorTypeField = getAllowedField(span.attributes, 'error.type');
     const typeMatches =
@@ -840,6 +892,7 @@ function evaluateThrowErrorEvent(
     if (log.traceId !== trace.traceId || log.severity !== 'error') {
       continue;
     }
+    if (errorTypeContradicts(log.attributes, edge.staticKey)) continue;
 
     const errorTypeField = getAllowedField(log.attributes, 'error.type');
     const prefixField = getAllowedField(log.attributes, 'log.prefix');
