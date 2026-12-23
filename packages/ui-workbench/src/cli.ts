@@ -14,6 +14,7 @@ interface ParsedCliArgs {
   readonly loki?: string;
   readonly jaeger?: string;
   readonly pack?: string;
+  readonly otlp: readonly string[];
   readonly help: boolean;
 }
 
@@ -28,6 +29,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let jaeger: string | undefined;
   let pack: string | undefined;
   let help = false;
+  const otlp: string[] = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -91,6 +93,9 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       case '--jaeger':
         jaeger = validateTelemetryBaseUrl(consumeNext(), '--jaeger');
         break;
+      case '--otlp':
+        otlp.push(path.resolve(consumeNext()));
+        break;
       case '--pack':
         pack = consumeNext();
         break;
@@ -109,6 +114,7 @@ function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     ...(loki !== undefined ? { loki } : {}),
     ...(jaeger !== undefined ? { jaeger } : {}),
     ...(pack !== undefined ? { pack } : {}),
+    otlp,
     help,
   };
 }
@@ -130,6 +136,7 @@ function printHelp(): void {
       '  --loki <url>      Optional local Loki base URL',
       '  --jaeger <url>    Optional local Jaeger Query API base URL',
       '  --pack <module>   Domain pack module to load (runs its code; trust it first)',
+      '  --otlp <file>     Import an OTLP JSON/JSONL capture (repeatable)',
       '  --help, -h        Show this help message',
     ].join('\n'),
   );
@@ -171,6 +178,7 @@ export async function runCli(argv: readonly string[]): Promise<void> {
     args.pack !== undefined ? await loadDomainPack(args.pack) : undefined;
 
   const serverOptions: WorkbenchServerOptions = {
+    ...(args.otlp.length > 0 ? { otlpFiles: args.otlp } : {}),
     ...(domainPack !== undefined ? { domainPack } : {}),
     host: '127.0.0.1',
     ...(args.port !== undefined ? { port: args.port } : {}),

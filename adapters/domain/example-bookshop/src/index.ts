@@ -2,6 +2,7 @@ import {
   SCHEMA_VERSION,
   type DomainPack,
   type DomainPackManifest,
+  type RawSubjectCard,
   type RawSubjectResolution,
   type SubjectAdapter,
   type SubjectQuery,
@@ -40,6 +41,32 @@ export const BOOKSHOP_MANIFEST: DomainPackManifest = {
       exactPattern: '^GC-\\d{4}-\\d{4}$',
     },
   ],
+  cardFacts: [
+    { key: 'membership_tier', label: 'Membership tier', disclosure: 'allowed' },
+    { key: 'member_since', label: 'Member since', disclosure: 'allowed' },
+    { key: 'email', label: 'Email', disclosure: 'masked' },
+    { key: 'loyalty_points', label: 'Loyalty points', disclosure: 'allowed' },
+  ],
+  history: {
+    attribute: 'bookshop.customer_id',
+    identifierKind: 'customer_id',
+    service: 'bookshop-web',
+  },
+};
+
+/** Synthetic card rows. `loyalty_points` is deliberately missing for one. */
+const CARDS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  'CUS-0001': {
+    membership_tier: 'gold',
+    member_since: '2024-03-01',
+    email: 'ada.reader@example.com',
+  },
+  'CUS-0002': {
+    membership_tier: 'standard',
+    member_since: '2025-07-15',
+    email: 'shared.household@example.com',
+    loyalty_points: 40,
+  },
 };
 
 /** Synthetic fixture rows: identifier value to fixture customer ids. */
@@ -62,6 +89,10 @@ export function createBookshopSubjectAdapter(): SubjectAdapter {
         query.kind === 'customer_email' ? query.value.toLowerCase() : query.value;
       if (!Object.hasOwn(rows, key)) return { status: 'not_found' };
       return { status: 'found', nativeIds: rows[key]! };
+    },
+    async fetchCard(nativeId: string): Promise<RawSubjectCard> {
+      if (!Object.hasOwn(CARDS, nativeId)) return { status: 'not_found' };
+      return { status: 'found', facts: CARDS[nativeId]!, asOf: '2026-01-15T09:00:00Z' };
     },
   };
 }

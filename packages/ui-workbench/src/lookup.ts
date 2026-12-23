@@ -51,6 +51,8 @@ export function isLoopbackHostHeader(host: string | undefined): boolean {
  */
 export function createIdentifierLookup(
   pack: DomainPack | undefined,
+  /** Told each ref handed out, so later requests can name a subject by ref. */
+  onSubject?: (subject: SubjectRef, nativeId: string) => void,
 ): (
   input: string,
   chosenKind?: string,
@@ -97,6 +99,7 @@ export function createIdentifierLookup(
         const ref = masker.fingerprintValue(`subject.${subjectType}`, nativeId);
         if (ref === undefined) return failed;
         subjects.push({ subjectType, ref });
+        onSubject?.({ subjectType, ref }, nativeId);
       }
       return {
         detection,

@@ -17,6 +17,8 @@
     { "path": "../../adapters/apm/tempo" },
     { "path": "../../adapters/apm/jaeger" },
     { "path": "../../adapters/logs/loki" },
+    { "path": "../../adapters/apm/otlp-file" },
+    { "path": "../../adapters/history/request-history" },
     { "path": "../../adapters/ui-capture/playwright" },
     { "path": "../../adapters/gateway/inline-capture" }
   ],

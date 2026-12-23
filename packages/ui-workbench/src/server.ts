@@ -3,19 +3,30 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertReadOnlyReplayRequest,
   ReplayRefusalError,
   runSandboxFlagFork,
 } from '@rewind/adapter-inline-capture';
 import { createJaegerAdapter } from '@rewind/adapter-jaeger';
 import { createLokiAdapter } from '@rewind/adapter-loki';
+import { createOtlpFileAdapter } from '@rewind/adapter-otlp-file';
+import {
+  classifyReplayability,
+  combineHistory,
+  createApmHistoryAdapter,
+  createImportedHistoryAdapter,
+} from '@rewind/adapter-request-history';
 import { createTempoAdapter } from '@rewind/adapter-tempo';
 import {
+  searchableSubjectValue,
   validateCodeMap,
   validateHistoryLedger,
   validateStepModel,
   validateVisualStage,
   type MaskedField,
   type NormalizedTrace,
+  type Replayability,
+  type RequestHistoryResult,
   type SafetyProperty,
   type StepModel,
   type TelemetryLog,
@@ -39,6 +50,13 @@ import {
   readIdentifierHeader,
 } from './lookup.js';
 import { buildPrReviewModel } from './pr-review.js';
+import {
+  compareCases,
+  createCardBuilder,
+  createSubjectDirectory,
+  rootRequestMethod,
+  type RememberedSubject,
+} from './subjects.js';
 import type {
   PrReviewResponse,
   SandboxCaseConfig,
@@ -65,6 +83,9 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 4310;
 const MAX_CACHED_LIVE_CASES = 20;
+const MAX_REMEMBERED_TRACE_IDS = 2000;
+const SUBJECT_ROUTE_RE = /^\/api\/subjects\/([0-9a-f]{64})\/(card|history)$/;
+const TRACE_ROUTE_RE = /^\/api\/traces\/([0-9a-f]{16}|[0-9a-f]{32})\/(case|replay)$/;
 const BACKEND_TRACE_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
 const MIN_TRACE_PREFIX_LENGTH = 8;
 const REVEALED_QUERY_RE = /(?:^|[?&])(?:revealed|unmasked)=true(?:&|$)/i;
@@ -386,47 +407,39 @@ function toCaseSummary(item: WorkbenchCase): WorkbenchCaseSummary {
   };
 }
 
+/** A query that names several cases is never resolved by picking one. */
+type LocalMatch =
+  | { readonly status: 'one'; readonly case: WorkbenchCase }
+  | { readonly status: 'ambiguous'; readonly count: number }
+  | { readonly status: 'none' };
+
 function findMatchingLocalCase(
   cases: ReadonlyMap<string, WorkbenchCase>,
   query: string,
   allowPrefix = true,
-): WorkbenchCase | undefined {
+): LocalMatch {
   const qLower = query.trim().toLowerCase();
-  if (qLower.length === 0) {
-    return undefined;
-  }
+  if (qLower.length === 0) return { status: 'none' };
 
-  for (const item of cases.values()) {
-    if (item.traceId.toLowerCase() === qLower) {
-      return item;
-    }
-  }
-  // A fragment is only trusted when it is long and names exactly one trace.
-  if (allowPrefix && qLower.length >= MIN_TRACE_PREFIX_LENGTH) {
-    const prefixed = [...cases.values()].filter((item) =>
+  const tiers: ((item: WorkbenchCase) => boolean)[] = [
+    (item) => item.traceId.toLowerCase() === qLower,
+    // A fragment is only trusted when it is long.
+    (item) =>
+      allowPrefix &&
+      qLower.length >= MIN_TRACE_PREFIX_LENGTH &&
       item.traceId.toLowerCase().startsWith(qLower),
-    );
-    if (prefixed.length === 1) {
-      return prefixed[0];
-    }
+    (item) => item.id.toLowerCase() === qLower,
+    (item) =>
+      item.codeMap.entryPoints.some((ep) =>
+        [ep.symbol, ep.label, ep.id].some((name) => name.toLowerCase() === qLower),
+      ),
+  ];
+  for (const matches of tiers) {
+    const found = [...cases.values()].filter(matches);
+    if (found.length === 1) return { status: 'one', case: found[0]! };
+    if (found.length > 1) return { status: 'ambiguous', count: found.length };
   }
-  for (const item of cases.values()) {
-    if (item.id.toLowerCase() === qLower) {
-      return item;
-    }
-  }
-  for (const item of cases.values()) {
-    const epMatch = item.codeMap.entryPoints.some(
-      (ep) =>
-        ep.symbol.toLowerCase() === qLower ||
-        ep.label.toLowerCase() === qLower ||
-        ep.id.toLowerCase() === qLower,
-    );
-    if (epMatch) {
-      return item;
-    }
-  }
-  return undefined;
+  return { status: 'none' };
 }
 
 function isAllowedStaticRelPath(relPath: string): boolean {
@@ -497,7 +510,22 @@ export function createWorkbenchServer(
   const cases = new Map<string, WorkbenchCase>();
   const sandboxConfigs = new Map<string, SandboxCaseConfig>();
   const explainCache = createExplainCache();
-  const identifierLookup = createIdentifierLookup(options?.domainPack);
+  const subjects = createSubjectDirectory();
+  const identifierLookup = createIdentifierLookup(options?.domainPack, subjects.remember);
+  const buildCard = createCardBuilder(options?.domainPack);
+  // One masker for imports, so history can match on its fingerprints.
+  const importMasker = createSessionMasker();
+  const imported = new Map<string, NormalizedTrace>();
+  const replayability = new Map<string, { verdict: Replayability; method?: string }>();
+  const historyTraceIds = new Set<string>();
+
+  function knownEntryNames(): ReadonlySet<string> {
+    return new Set(
+      [...cases.values()].flatMap((c) =>
+        c.codeMap.entryPoints.flatMap((ep) => [ep.symbol, ep.label]),
+      ),
+    );
+  }
   let initializedExternalSources = false;
 
   if (options?.sandboxConfigs !== undefined) {
@@ -514,13 +542,15 @@ export function createWorkbenchServer(
 
   function registerCase(workbenchCase: WorkbenchCase): void {
     validateRegisteredCase(workbenchCase);
-    if (workbenchCase.source === 'live_otel') {
+    const isTraceCase = (item: WorkbenchCase): boolean =>
+      item.source === 'live_otel' || item.source === 'imported_capture';
+    if (isTraceCase(workbenchCase)) {
       if (cases.has(workbenchCase.id)) {
         cases.delete(workbenchCase.id);
       }
       const liveIds: string[] = [];
       for (const [id, item] of cases.entries()) {
-        if (item.source === 'live_otel') {
+        if (isTraceCase(item)) {
           liveIds.push(id);
         }
       }
@@ -587,10 +617,19 @@ export function createWorkbenchServer(
       return { status: failed ? 'error' : 'not_found' };
     }
 
+    return buildTraceCase(trace, query, masker);
+  }
+
+  async function buildTraceCase(
+    trace: NormalizedTrace,
+    query: string,
+    masker: ReturnType<typeof createSessionMasker>,
+    source: 'live_otel' | 'imported_capture' = 'live_otel',
+  ): Promise<LiveLookup> {
     try {
       let lokiLogs: readonly TelemetryLog[] = [];
       let logsUnavailable = false;
-      if (options.lokiUrl !== undefined) {
+      if (options?.lokiUrl !== undefined && source === 'live_otel') {
         const loki = createLokiAdapter({
           baseUrl: options.lokiUrl,
           masker,
@@ -601,12 +640,10 @@ export function createWorkbenchServer(
         });
       }
 
-      const templateCase =
-        [...cases.values()].find(
-          (c) =>
-            trace.commitSha !== undefined &&
-            c.commitSha === trace.commitSha,
-        ) ?? [...cases.values()][0];
+      const sameCommit = [...cases.values()].find(
+        (c) => trace.commitSha !== undefined && c.commitSha === trace.commitSha,
+      );
+      const templateCase = sameCommit ?? [...cases.values()][0];
 
       if (templateCase === undefined) {
         return { status: 'error' };
@@ -633,17 +670,21 @@ export function createWorkbenchServer(
       const { totalDurationMs, hops } = deriveLiveTraceDurationAndHops(trace);
       const { sandboxFlags: _omittedSandboxFlags, ...templateWithoutSandbox } =
         templateCase;
+      const isLive = source === 'live_otel';
+      const origin = isLive ? 'Live OTel' : 'Imported capture';
       const liveCase: WorkbenchCase = {
         ...templateWithoutSandbox,
-        id: `live-${trace.traceId.slice(0, 12)}`,
-        title: `${templateCase.appId} — Live Trace ${trace.traceId.slice(0, 8)}`,
-        source: 'live_otel',
+        id: `${isLive ? 'live' : 'imported'}-${trace.traceId.slice(0, 12)}`,
+        title: `${templateCase.appId} — ${isLive ? 'Live' : 'Imported'} Trace ${trace.traceId.slice(0, 8)}`,
+        source,
+        mapCommitVerified: sameCommit !== undefined,
         traceId: trace.traceId,
-        statusLabel: `${
-          trace.spans.some((s) => s.statusCode === 'error')
-            ? 'Live OTel · Error · Masked'
-            : 'Live OTel · Masked'
-        }${logsUnavailable ? ' · Logs unavailable' : ''}`,
+        statusLabel: [
+          origin,
+          ...(trace.spans.some((s) => s.statusCode === 'error') ? ['Error'] : []),
+          'Masked',
+          ...(logsUnavailable ? ['Logs unavailable'] : []),
+        ].join(' · '),
         totalDurationMs,
         hops,
         stepModel,
@@ -653,10 +694,165 @@ export function createWorkbenchServer(
         prReview,
       };
       validateRegisteredCase(liveCase);
+      const method = rootRequestMethod(trace);
+      replayability.set(trace.traceId, {
+        verdict: classifyReplayability(trace),
+        ...(method !== undefined ? { method } : {}),
+      });
       return { status: 'found', case: liveCase };
     } catch {
       return { status: 'error' };
     }
+  }
+
+  /** An imported capture answers first; only then are backends asked. */
+  async function lookupTrace(query: string): Promise<LiveLookup> {
+    const capture = imported.get(query.toLowerCase());
+    const answer =
+      capture !== undefined
+        ? await buildTraceCase(capture, query, importMasker, 'imported_capture')
+        : await tryLiveTraceLookup(query);
+    if (answer.status === 'found') registerCase(answer.case);
+    return answer;
+  }
+
+  /** Load the case for a trace that a history answer listed. */
+  async function openHistoryTrace(traceId: string): Promise<LiveLookup | { status: 'ambiguous' }> {
+    const local = findMatchingLocalCase(cases, traceId, false);
+    if (local.status === 'ambiguous') return { status: 'ambiguous' };
+    return local.status === 'one' ? { status: 'found', case: local.case } : lookupTrace(traceId);
+  }
+
+  async function subjectHistory(
+    remembered: RememberedSubject,
+  ): Promise<RequestHistoryResult> {
+    const pack = options?.domainPack;
+    const declared = pack?.manifest.history;
+    if (pack === undefined || declared === undefined) {
+      return {
+        status: 'unsupported',
+        rows: [],
+        warnings: ['The domain pack does not declare how its subjects appear in telemetry.'],
+      };
+    }
+    const query = {
+      attribute: declared.attribute,
+      value: remembered.nativeId,
+      ...(declared.service !== undefined ? { service: declared.service } : {}),
+    };
+    const searchMasker = createSessionMasker();
+    const backends = [
+      ...(options?.tempoUrl !== undefined
+        ? [createTempoAdapter({ baseUrl: options.tempoUrl, masker: searchMasker })]
+        : []),
+      ...(options?.jaegerUrl !== undefined
+        ? [createJaegerAdapter({ baseUrl: options.jaegerUrl, masker: searchMasker })]
+        : []),
+    ];
+    const sources = [
+      createImportedHistoryAdapter({
+        traces: [...imported.values()],
+        masker: importMasker,
+        knownEntryNames,
+      }),
+      createApmHistoryAdapter({
+        backends,
+        knownEntryNames,
+        mayPutInUrl: (value) => searchableSubjectValue(pack.manifest, value) === value,
+      }),
+    ];
+    const result = combineHistory(
+      await Promise.all(sources.map((source) => source.listRequests(query))),
+    );
+    for (const row of result.rows) {
+      historyTraceIds.add(row.traceId);
+      if (historyTraceIds.size > MAX_REMEMBERED_TRACE_IDS) {
+        historyTraceIds.delete(historyTraceIds.values().next().value!);
+      }
+    }
+    return result;
+  }
+
+  /** Why playback is refused, or `undefined` when it is allowed. */
+  function replayRefusal(traceId: string): string | undefined {
+    const known = replayability.get(traceId);
+    if (known?.verdict === 'not_replayable') {
+      return 'Not replayable: the trace records a step that writes.';
+    }
+    if (known?.verdict !== 'read_only' || known.method === undefined) {
+      return "Can't tell whether this request only reads, so it is not replayable.";
+    }
+    try {
+      assertReadOnlyReplayRequest({
+        method: known.method,
+        url: 'http://127.0.0.1/',
+        readOnly: true,
+      });
+      return undefined;
+    } catch (err: unknown) {
+      if (err instanceof ReplayRefusalError) return `Not replayable: ${err.message}`;
+      throw err;
+    }
+  }
+
+  /** Card, history, per-trace and comparison routes. Returns false if unmatched. */
+  async function handleInvestigateRoute(
+    url: URL,
+    res: http.ServerResponse,
+    headOnly: boolean,
+  ): Promise<boolean> {
+    const subjectRoute = SUBJECT_ROUTE_RE.exec(url.pathname);
+    if (subjectRoute !== null) {
+      const remembered = subjects.find(subjectRoute[1]!);
+      if (remembered === undefined) {
+        sendJson(res, 404, { error: 'Unknown subject. Look it up again.' }, headOnly);
+      } else if (subjectRoute[2] === 'card') {
+        sendJson(res, 200, { card: await buildCard(remembered) }, headOnly);
+      } else {
+        sendJson(res, 200, { history: await subjectHistory(remembered) }, headOnly);
+      }
+      return true;
+    }
+
+    const traceRoute = TRACE_ROUTE_RE.exec(url.pathname);
+    const comparing = url.pathname === '/api/compare';
+    if (traceRoute === null && !comparing) return false;
+    const ids = comparing
+      ? [url.searchParams.get('left') ?? '', url.searchParams.get('right') ?? '']
+      : [traceRoute![1]!];
+    // Only ids a history answer listed: nothing typed by hand reaches a backend.
+    if (!ids.every((id) => historyTraceIds.has(id))) {
+      sendJson(res, 404, { error: 'Unknown request. Load the history again.' }, headOnly);
+      return true;
+    }
+    const found: WorkbenchCase[] = [];
+    for (const id of ids) {
+      const answer = await openHistoryTrace(id);
+      if (answer.status !== 'found') {
+        const [status, error] =
+          answer.status === 'not_found'
+            ? [404, 'The backend no longer has this trace.']
+            : answer.status === 'ambiguous'
+              ? [409, "Can't tell: several cases hold this trace."]
+              : [502, "Can't tell: this trace could not be loaded or mapped."];
+        sendJson(res, status as number, { error }, headOnly);
+        return true;
+      }
+      found.push(answer.case);
+    }
+    if (comparing) {
+      sendJson(res, 200, { comparison: compareCases(found[0]!, found[1]!) }, headOnly);
+      return true;
+    }
+    if (traceRoute![2] === 'replay') {
+      const refusal = replayRefusal(ids[0]!);
+      if (refusal !== undefined) {
+        sendJson(res, 403, { error: refusal }, headOnly);
+        return true;
+      }
+    }
+    sendJson(res, 200, { case: found[0] }, headOnly);
+    return true;
   }
 
   async function handleRequest(
@@ -895,6 +1091,8 @@ export function createWorkbenchServer(
       return;
     }
 
+    if (await handleInvestigateRoute(parsedUrl, res, headOnly)) return;
+
     if (pathname === '/api/trace/lookup') {
       const idQuery = parsedUrl.searchParams.get('id')?.trim() ?? '';
       if (idQuery.length === 0) {
@@ -908,15 +1106,23 @@ export function createWorkbenchServer(
       }
 
       const localMatch = findMatchingLocalCase(cases, idQuery);
-      if (localMatch !== undefined) {
-        sendJson(res, 200, { case: localMatch, matchedBy: 'local_index' }, headOnly);
+      if (localMatch.status === 'one') {
+        sendJson(res, 200, { case: localMatch.case, matchedBy: 'local_index' }, headOnly);
+        return;
+      }
+      if (localMatch.status === 'ambiguous') {
+        sendJson(
+          res,
+          409,
+          { error: `Can't tell: ${String(localMatch.count)} cases match` },
+          headOnly,
+        );
         return;
       }
 
-      const live = await tryLiveTraceLookup(idQuery);
+      const live = await lookupTrace(idQuery);
       if (live.status === 'found') {
-        registerCase(live.case);
-        sendJson(res, 200, { case: live.case, matchedBy: 'live_otel' }, headOnly);
+        sendJson(res, 200, { case: live.case, matchedBy: live.case.source }, headOnly);
         return;
       }
       if (live.status === 'error') {
@@ -966,14 +1172,17 @@ export function createWorkbenchServer(
         !candidates.some((c) => c.sensitive || c.confidence === 'exact');
       if (mayBeCase) {
         const local = findMatchingLocalCase(cases, identifier, candidates.length === 0);
-        if (local !== undefined) {
-          sendJson(res, 200, { ...result, case: local, matchedBy: 'local_index' }, headOnly);
+        if (local.status === 'one') {
+          sendJson(res, 200, { ...result, case: local.case, matchedBy: 'local_index' }, headOnly);
           return;
         }
-        const live = await tryLiveTraceLookup(identifier);
+        if (local.status === 'ambiguous') {
+          sendJson(res, 200, { ...result, caseMatch: local }, headOnly);
+          return;
+        }
+        const live = await lookupTrace(identifier);
         if (live.status === 'found') {
-          registerCase(live.case);
-          sendJson(res, 200, { ...result, case: live.case, matchedBy: 'live_otel' }, headOnly);
+          sendJson(res, 200, { ...result, case: live.case, matchedBy: live.case.source }, headOnly);
           return;
         }
         if (live.status === 'error') {
@@ -1135,6 +1344,15 @@ export function createWorkbenchServer(
   async function start(): Promise<void> {
     if (!initializedExternalSources) {
       initializedExternalSources = true;
+      const reader = createOtlpFileAdapter({ masker: importMasker });
+      for (const file of options?.otlpFiles ?? []) {
+        for (const trace of (await reader.loadFile(file)).traces) {
+          if (imported.has(trace.traceId)) {
+            throw new Error('Refused import: one trace appears in two capture files');
+          }
+          imported.set(trace.traceId, trace);
+        }
+      }
       if (options?.repoConfigs !== undefined) {
         for (const repoConfig of options.repoConfigs) {
           const builtCase = await buildCaseFromGitRepo(repoConfig);

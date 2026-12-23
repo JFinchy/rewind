@@ -58,7 +58,8 @@ export interface WorkbenchOperationField {
 export type WorkbenchCaseSource =
   | 'real_codemap'
   | 'builtin_sample'
-  | 'live_otel';
+  | 'live_otel'
+  | 'imported_capture';
 
 /** Single behavioral diff row in PR Review mode. */
 export interface PrReviewRow {
@@ -130,6 +131,8 @@ export interface WorkbenchCase {
   readonly commitSha: string;
   readonly branchLabel: string;
   readonly source: WorkbenchCaseSource;
+  /** `false` when the trace records no commit, so the map may not match it. */
+  readonly mapCommitVerified?: boolean;
   readonly traceId: string;
   readonly statusLabel: string;
   readonly totalDurationMs: number;
@@ -242,6 +245,8 @@ export interface WorkbenchServerOptions {
     | Readonly<Record<string, SandboxCaseConfig>>;
   /** Optional domain pack enabling subject lookup. */
   readonly domainPack?: DomainPack;
+  /** OTLP JSON or JSONL captures imported at startup. */
+  readonly otlpFiles?: readonly string[];
 }
 
 /** Running or ready local HTTP workbench server instance. */
@@ -251,4 +256,25 @@ export interface WorkbenchServer {
   stop(): Promise<void>;
   url(): string;
   registerCase(workbenchCase: WorkbenchCase): void;
+}
+
+/** One side of a comparison. */
+export interface TraceComparisonSide {
+  readonly caseId: string;
+  readonly traceId: string;
+}
+
+/** Node-by-node comparison of two requests. */
+export interface TraceComparison {
+  readonly left: TraceComparisonSide;
+  readonly right: TraceComparisonSide;
+  readonly status: 'compared' | 'cant_tell';
+  readonly reason?: string;
+  readonly rows: readonly {
+    readonly nodeId: string;
+    readonly symbol: string;
+    readonly left: string;
+    readonly right: string;
+    readonly result: 'both_evidenced' | 'differs' | 'cant_tell';
+  }[];
 }
