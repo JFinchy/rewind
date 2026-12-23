@@ -491,14 +491,24 @@ export function createSessionMasker(
     };
   }
 
+  /**
+   * Log sources may take ids from free text. Ids are kept exactly, so logs
+   * still correlate with spans, only when they have an id's shape and carry
+   * nothing that looks personal.
+   */
+  function safeId(id: string): string {
+    if (/^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i.test(id)) return id;
+    return /^[A-Za-z0-9_.:-]{1,64}$/.test(id) && scrubKey(id) === id ? id : '[masked]';
+  }
+
   function maskLog(raw: RawTelemetryLog): TelemetryLog {
     const body = maskField('body', raw.body);
     const attributes = maskRecord(raw.attributes ?? {});
 
     return {
       logId: raw.logId,
-      ...(raw.traceId !== undefined ? { traceId: raw.traceId } : {}),
-      ...(raw.spanId !== undefined ? { spanId: raw.spanId } : {}),
+      ...(raw.traceId !== undefined ? { traceId: safeId(raw.traceId) } : {}),
+      ...(raw.spanId !== undefined ? { spanId: safeId(raw.spanId) } : {}),
       timestampUnixNano: raw.timestampUnixNano,
       severity: raw.severity,
       body,

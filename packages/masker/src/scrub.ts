@@ -17,6 +17,8 @@ const MASKED = '[masked]';
 const MAX_DECODE_ROUNDS = 5;
 const MAX_WORD_LENGTH = 40;
 const MAX_IDENTIFIER_DIGITS = 4;
+/** Longer text is dropped whole: nothing structural is this long. */
+const MAX_TEXT_LENGTH = 2048;
 
 /** Personal shapes that are removed wherever they appear. */
 const BUILTIN_PATTERNS: readonly string[] = [
@@ -24,6 +26,7 @@ const BUILTIN_PATTERNS: readonly string[] = [
   String.raw`\d{8,}`,
   String.raw`\+\d[\d ().-]{7,}\d`,
   String.raw`\b\d{3}[-. ]\d{3}[-. ]\d{4}\b`,
+  String.raw`\b\d{3}[- ]\d{2}[- ]\d{4}\b`,
 ];
 
 /** Separators are kept; the text between them is judged segment by segment. */
@@ -90,6 +93,7 @@ export function createTextScrubber(
     (source) => new RegExp(source, 'g'),
   );
   return (text) => {
+    if (text.length > MAX_TEXT_LENGTH) return MASKED;
     let out = decodeRepeatedly(text);
     for (const pattern of patterns) {
       out = out.replace(pattern, (match) => (match === '' ? match : MASKED));

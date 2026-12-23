@@ -14,6 +14,7 @@ const LEAKS = [
   'call +1-555-010-9999',
   '/acct/4111111111111111/x',
   '/o/CUS-0001',
+  'ssn 555 12 4111',
 ];
 const SECRET = /GC-1234|ada(?:@|%)|555|4111|0001/;
 
@@ -49,6 +50,10 @@ describe('text scrubbing', () => {
   it('keeps structural names so code matching still works', () => {
     const scrub = createTextScrubber([GIFT]);
     for (const text of STRUCTURAL) expect(scrub(text), text).toBe(text);
+  });
+
+  it('drops very long text whole', () => {
+    expect(createTextScrubber()('a '.repeat(2000))).toBe('[masked]');
   });
 
   it('keeps dates in patterns mode but still removes sensitive identifiers', () => {
@@ -94,6 +99,15 @@ describe('masker applies scrubbing on every cleartext path', () => {
     });
     expect(JSON.stringify(trace)).not.toMatch(SECRET);
     expect(trace.spans[0]!.attributes.find((a) => a.key === 'action.name')?.state).toBe('masked');
+  });
+
+  it('scrubs log ids that carry free text, and keeps real ids', () => {
+    const log = (spanId: string) =>
+      masker.maskLog({ logId: 'l', spanId, timestampUnixNano: '1', severity: 'info', body: 'x' });
+    expect(log('ada@example.com').spanId).toBe('[masked]');
+    expect(log('GC-1234-5678').spanId).toBe('[masked]');
+    expect(log('1234567812345678').spanId).toBe('1234567812345678');
+    expect(log('span-replay-http-1').spanId).toBe('span-replay-http-1');
   });
 
   it('re-scrubs a field that arrives already shaped', () => {
