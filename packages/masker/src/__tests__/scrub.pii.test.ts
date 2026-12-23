@@ -97,7 +97,9 @@ describe('masker applies scrubbing on every cleartext path', () => {
         },
       ],
     });
-    expect(JSON.stringify(trace)).not.toMatch(SECRET);
+    // Fingerprints are random hex and can contain any digit run by chance.
+    const shown = JSON.stringify(trace, (key, value) => (key === 'fingerprint' ? undefined : value));
+    expect(shown).not.toMatch(SECRET);
     expect(trace.spans[0]!.attributes.find((a) => a.key === 'action.name')?.state).toBe('masked');
   });
 
