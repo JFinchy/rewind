@@ -23,13 +23,17 @@ describe('card values are cleartext only when safe to show', () => {
     ['primary_buyer', 'Ada Lovelace'],
     ['favourite', 'Ada'],
     ['nominee', 'Lovelace'],
+    ['born_on', '1987-03-01'],
+    ['account_status', 'ada lovelace'],
+    ['health_status', 'diabetic'],
+    ['username', 'alovelace'],
     ['membership_tier', 'ada.reader@example.com'],
     ['membership_tier', { holder: 'Ada' }],
     ['membership_tier', ['Ada']],
   ])('masks %s', async (key, value) => {
     const field = await card(key, value);
     expect(field.state).toBe('masked');
-    expect(JSON.stringify(field)).not.toMatch(/Ada|Lovelace/);
+    expect(JSON.stringify(field)).not.toMatch(/ada|lovelace|diabetic|1987/i);
   });
 
   it('keeps the example pack’s cards readable', async () => {

@@ -1498,7 +1498,8 @@ const JOURNEY_KEYS: ReadonlySet<string> = new Set([
 
 const JOURNEY_STEP_KEYS: ReadonlySet<string> = new Set(['id', 'label', 'entryKind', 'entry']);
 
-const CARD_FACT_KEYS: ReadonlySet<string> = new Set(['key', 'label', 'disclosure']);
+const CARD_FACT_KEYS: ReadonlySet<string> = new Set(['key', 'label', 'disclosure', 'values']);
+const FACT_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,31}$/;
 
 const HISTORY_KEYS: ReadonlySet<string> = new Set([
   'attribute',
@@ -1684,6 +1685,15 @@ function checkCardFacts(value: unknown, errors: ValidationError[]): void {
     const disclosure = item['disclosure'];
     if (!(FACT_DISCLOSURES as readonly unknown[]).includes(disclosure)) {
       pushError(errors, `${path}.disclosure`, 'Must be "allowed" or "masked"');
+    }
+    const values = item['values'];
+    if (
+      values !== undefined &&
+      (!Array.isArray(values) ||
+        values.length === 0 ||
+        !values.every((v: unknown) => typeof v === 'string' && FACT_VALUE_RE.test(v)))
+    ) {
+      pushError(errors, `${path}.values`, 'Must be a non-empty list of plain words');
     }
     if (key === undefined) continue;
     if (seen.has(key)) pushError(errors, `${path}.key`, `Duplicate fact "${key}"`);

@@ -70,12 +70,16 @@ export function createCardBuilder(
    * Cleartext is denied by default. A value the scrubber had to touch, with an
    * `@`, or not of a showable shape for its key is not shown at all.
    */
-  function guard(field: MaskedField, value: unknown): MaskedField {
+  function guard(
+    field: MaskedField,
+    value: unknown,
+    values: readonly string[] | undefined,
+  ): MaskedField {
     if (field.state !== 'allowed') return field;
     const shown =
       !field.display.includes('@') &&
       !field.display.includes('[masked]') &&
-      mayShowFactValue(field.key, value, structural(String(value)) === String(value));
+      mayShowFactValue(field.key, value, structural(String(value)) === String(value), values);
     return shown ? field : { key: field.key, state: 'masked', display: '[masked]' };
   }
 
@@ -94,9 +98,9 @@ export function createCardBuilder(
     try {
       const raw = await adapter.fetchCard(nativeId);
       if (raw.status !== 'found') return empty(raw.status);
-      const facts = declared.map(({ key, label }) => {
+      const facts = declared.map(({ key, label, values }) => {
         const value = Object.hasOwn(raw.facts, key) ? raw.facts[key] : undefined;
-        return { label, field: guard(masker.maskField(key, value), value) };
+        return { label, field: guard(masker.maskField(key, value), value, values) };
       });
       const asOf =
         raw.asOf !== undefined && ISO_TIME_RE.test(raw.asOf) && !Number.isNaN(Date.parse(raw.asOf))

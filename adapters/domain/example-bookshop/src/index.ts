@@ -42,7 +42,12 @@ export const BOOKSHOP_MANIFEST: DomainPackManifest = {
     },
   ],
   cardFacts: [
-    { key: 'membership_tier', label: 'Membership tier', disclosure: 'allowed' },
+    {
+      key: 'membership_tier',
+      label: 'Membership tier',
+      disclosure: 'allowed',
+      values: ['standard', 'gold'],
+    },
     { key: 'member_since', label: 'Member since', disclosure: 'allowed' },
     { key: 'email', label: 'Email', disclosure: 'masked' },
     { key: 'loyalty_points', label: 'Loyalty points', disclosure: 'allowed' },

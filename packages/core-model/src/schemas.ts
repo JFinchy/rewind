@@ -687,6 +687,11 @@ const DOMAIN_PACK_MANIFEST_SCHEMA: JsonSchemaDocument = {
           key: { type: 'string', minLength: 1 },
           label: { type: 'string', minLength: 1 },
           disclosure: { type: 'string', enum: [...FACT_DISCLOSURES] },
+          values: {
+            type: 'array',
+            minItems: 1,
+            items: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9 _-]{0,31}$' },
+          },
         },
       },
     },

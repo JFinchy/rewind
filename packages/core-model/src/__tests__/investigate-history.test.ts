@@ -141,15 +141,52 @@ describe('declared app services', () => {
 });
 
 describe('cleartext card values', () => {
+  const tiers = ['gold', 'standard'];
+
   it.each([
-    ['membership_tier', 'gold', true],
-    ['member_since', '2024-03-01', true],
-    ['loyalty_points', 1500, true],
-    ['newsletter', true, true],
-    ['joined', '2024-03-01', true],
-    ['rating', 4, true],
-  ])('shows %s = %s', (key, value, structural) => {
-    expect(mayShowFactValue(key, value, structural)).toBe(true);
+    ['membership_tier', 'gold', tiers],
+    ['member_since', '2024-03-01', undefined],
+    ['created_at', '2024-03-01T10:00:00Z', undefined],
+    ['loyalty_points', 1500, undefined],
+    ['order_count', '4', undefined],
+    ['newsletter', true, undefined],
+    ['newsletter', 'false', undefined],
+  ])('shows %s = %s', (key, value, values) => {
+    expect(mayShowFactValue(key, value, true, values)).toBe(true);
+  });
+
+  it.each([
+    ['born_on', '1987-03-01', undefined],
+    ['joined', '2024-03-01', undefined],
+    ['diagnosed_since', '2024-03-01', undefined],
+    ['born_year', 1987, undefined],
+    ['rating', 4, undefined],
+    ['hiv_status', 1, undefined],
+    ['glucose_level', 180, undefined],
+    ['account_status', 'ada', undefined],
+    ['health_status', 'diabetic', undefined],
+    ['health_status', 'diabetic', tiers],
+    ['username', 'alovelace', undefined],
+    ['membership_tier', 'gold', undefined],
+    ['membership_tier', 'Gold', tiers],
+    ['favourite', 'gold', tiers],
+  ])('does not show %s = %s', (key, value, values) => {
+    expect(mayShowFactValue(key, value, true, values)).toBe(false);
+  });
+
+  it.each([
+    ['not a list', 'gold'],
+    ['empty', []],
+    ['not text', [1]],
+    ['a pattern', ['gold*']],
+    ['an address', ['a@example.com']],
+  ])('rejects values that are %s', (_name, values) => {
+    expect(ok({ cardFacts: [{ key: 'tier', label: 'Tier', disclosure: 'allowed', values }] })).toBe(false);
+  });
+
+  it('accepts a list of plain words', () => {
+    const fact = { key: 'tier', label: 'Tier', disclosure: 'allowed', values: ['gold', 'plus tier-2'] };
+    expect(ok({ cardFacts: [fact] })).toBe(true);
   });
 
   it.each([
@@ -161,11 +198,11 @@ describe('cleartext card values', () => {
     ['membership_tier_owner', 'Ada'],
     ['membership_tier', { name: 'Ada' }],
   ])('does not show %s = %s', (key, value) => {
-    expect(mayShowFactValue(key, value, true)).toBe(false);
+    expect(mayShowFactValue(key, value, true, ['ada', 'Ada', 'alovelace', 'Ada Lovelace'])).toBe(false);
   });
 
   it('does not show a safe key’s value that is not structural', () => {
-    expect(mayShowFactValue('membership_tier', 'CUS-0001-x9911', false)).toBe(false);
+    expect(mayShowFactValue('membership_tier', 'CUS-0001-x9911', false, ['CUS-0001-x9911'])).toBe(false);
   });
 
   it('can never allow contact, handle or login', () => {

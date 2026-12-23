@@ -113,50 +113,52 @@ export function isNeverAllowedFactKey(key: string): boolean {
   );
 }
 
-/** Last words of a key that name a category, a count or a start, not a person. */
-const SAFE_KEY_ENDINGS = [
-  'active',
-  'category',
-  'count',
-  'enabled',
-  'level',
-  'plan',
-  'points',
-  'since',
-  'status',
-  'tier',
-  'total',
-  'type',
+/** Last words of a key under which a declared word may be shown. */
+const WORD_KEY_ENDINGS = ['category', 'level', 'plan', 'status', 'tier', 'type'];
+/** Last words of a key that holds a tally, not a year or a code. */
+const NUMBER_KEY_ENDINGS = ['count', 'points', 'total'];
+/** The only keys under which a date is shown: a date can name a birth or a diagnosis. */
+const DATE_KEYS = [
+  'created_at',
+  'created_on',
+  'customer_since',
+  'expires_at',
+  'expires_on',
+  'member_since',
+  'renews_at',
+  'renews_on',
+  'updated_at',
+  'updated_on',
 ];
 
 const ISO_DATE_RE =
   /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
 
 /**
- * Whether an allowed fact's value may be shown in cleartext. Words are shown
- * only under a key of a clearly non-personal form, and only when `structural`
- * (the value passes the structural scrubber), because a person's name passes
- * that too. Under any other key only booleans, dates and short numbers are.
+ * Whether an allowed fact's value may be shown in cleartext. Booleans are;
+ * dates only under {@link DATE_KEYS}; numbers only under a tally key; a word
+ * only when the pack lists it in `values`, its key is of a non-personal form
+ * and `structural` (it passes the structural scrubber).
  */
-export function mayShowFactValue(key: string, value: unknown, structural: boolean): boolean {
-  if (typeof value === 'boolean') return true;
-  if (typeof value === 'number') {
-    return Number.isFinite(value) && (structural || isSafeFactKey(key));
-  }
-  if (typeof value !== 'string') return false;
-  if (ISO_DATE_RE.test(value)) return true;
-  if (/^\d+(?:\.\d+)?$/.test(value)) return structural || isSafeFactKey(key);
-  return structural && isSafeFactKey(key);
-}
-
-function isSafeFactKey(key: string): boolean {
-  const last = key
+export function mayShowFactValue(
+  key: string,
+  value: unknown,
+  structural: boolean,
+  values: readonly string[] = [],
+): boolean {
+  if (typeof value === 'boolean' || value === 'true' || value === 'false') return true;
+  if (isNeverAllowedFactKey(key)) return false;
+  const words = key
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((word) => word !== '')
-    .at(-1);
-  return !isNeverAllowedFactKey(key) && last !== undefined && SAFE_KEY_ENDINGS.includes(last);
+    .filter((word) => word !== '');
+  const endsWith = (endings: readonly string[]) => endings.includes(words.at(-1) ?? '');
+  if (typeof value === 'number') return Number.isFinite(value) && endsWith(NUMBER_KEY_ENDINGS);
+  if (typeof value !== 'string') return false;
+  if (ISO_DATE_RE.test(value)) return DATE_KEYS.includes(words.join('_'));
+  if (/^\d+(?:\.\d+)?$/.test(value)) return endsWith(NUMBER_KEY_ENDINGS);
+  return structural && values.includes(value) && endsWith(WORD_KEY_ENDINGS);
 }
 
 /** One fact a pack may put on a subject card. Undeclared facts are dropped. */
@@ -164,6 +166,8 @@ export interface CardFactDefinition {
   readonly key: string;
   readonly label: string;
   readonly disclosure: FactDisclosure;
+  /** The words this fact may show. Without them, no word is shown. */
+  readonly values?: readonly string[];
 }
 
 /** How a pack's subjects are found in telemetry. */
