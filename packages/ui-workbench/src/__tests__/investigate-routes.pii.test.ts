@@ -396,6 +396,26 @@ describe('request history from an imported capture', () => {
     return file;
   }
 
+  it('asks Loki about an imported trace and keeps the captured events', async () => {
+    const file = capture();
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    data.resourceSpans[0].scopeSpans[0].spans[0].events = [
+      { name: 'captured', timeUnixNano: '1500', attributes: [{ key: 'flag.key', value: { stringValue: 'x' } }] },
+    ];
+    fs.writeFileSync(file, JSON.stringify(data));
+    const loki = await lokiBackend(200, lokiLines({ attributes: { 'db.operation': 'DELETE' } }));
+    await boot({ otlpFiles: [file], lokiUrl: loki.url });
+    await get(`/api/subjects/${await hexRef(EMAIL)}/history`);
+    const opened = await get(`/api/traces/${READ_ID}/case`);
+    expect(loki.urls.length).toBeGreaterThan(0);
+    const logIds = opened.body.case.correlatedLogs.map((l: { logId: string }) => l.logId);
+    expect(logIds.some((id: string) => id.startsWith('event-'))).toBe(true);
+    expect(logIds.some((id: string) => id.startsWith('loki-'))).toBe(true);
+    const replay = await get(`/api/traces/${READ_ID}/replay`);
+    expect(replay.status).toBe(403);
+    expect(replay.body.error).toMatch(/Not replayable/);
+  });
+
   it('matches without any backend, and opens the trace by row or by id', async () => {
     await boot({ otlpFiles: [capture()] });
     const res = await get(`/api/subjects/${await hexRef(EMAIL)}/history`);

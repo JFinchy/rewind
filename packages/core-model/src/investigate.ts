@@ -57,10 +57,16 @@ const PERSONAL_KEY_PARTS = [
   'authorization',
   'birth',
   'cardnumber',
+  'clientip',
   'cookie',
   'cvv',
   'gender',
+  'geolocation',
   'homecity',
+  'ipv4',
+  'ipv6',
+  'latitude',
+  'longitude',
   'mail',
   'mobile',
   'nationalid',
@@ -80,7 +86,7 @@ const PERSONAL_KEY_PARTS = [
   'zip',
 ];
 /** Words that count only alone: `capacity` and `membership` contain them. */
-const PERSONAL_KEY_WORDS = ['city', 'ip', 'tel'];
+const PERSONAL_KEY_WORDS = ['city', 'ip', 'sex', 'tel'];
 /** Short words, counted only at the start or end of a word of the key. */
 const PERSONAL_KEY_AFFIXES = ['dob', 'iban', 'ssn'];
 

@@ -147,3 +147,18 @@ describe('backend history', () => {
     expect(calls).toBe(0);
   });
 });
+
+describe('structured objects', () => {
+  const of = (attributes: Record<string, unknown>) =>
+    classifyReplayability(trace('t', { attributes: get }, { attributes: { ...get, ...attributes } }));
+
+  it.each([
+    { db: { operation: 'DELETE' } },
+    { db: 'orders' },
+    { http: { method: 'POST' } },
+    { messaging: { operation: 'publish' } },
+  ])("can't tell what %o did", (attributes) => {
+    expect(of({})).toBe('read_only');
+    expect(of(attributes)).toBe('cant_tell');
+  });
+});

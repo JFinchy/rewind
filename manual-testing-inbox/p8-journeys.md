@@ -51,8 +51,8 @@ npm run ui -- --repo "$SHOP" --app bookshop --otlp "$SHOP/capture.json" \
 ## Pass criteria
 
 - One run of "Buy a book", "grouped by time gap only".
-- "Browse books" is `reached`, `Inferred` (a capture is partial history), with a
-  **Replay** button. "Add to cart" is `reached` with a disabled
+- "Browse books" is `reached`, `Inferred` (joined to the run by time alone),
+  with a **Replay** button. "Add to cart" is `reached` with a disabled
   **Not replayable** button. "Check out" is `not observed`, `Can't tell`.
 - "Check out" is listed as stale: the head commit no longer has the entry point.
 - The first journey replay plays browsing in the Visual Stage; the next says

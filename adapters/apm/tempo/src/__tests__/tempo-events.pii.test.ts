@@ -48,3 +48,25 @@ describe('span events', () => {
     }
   });
 });
+
+describe('duplicate OTLP attributes', () => {
+  const copies = structuredClone(payload);
+  copies.batches[0]!.scopeSpans[0]!.spans[0]!.attributes = [
+    str('http.method', 'DELETE'),
+    str('http.method', 'GET'),
+    str('http.route', '/items'),
+    str('http.route', '/items'),
+  ];
+
+  it('are unreadable when they disagree, in the Tempo and OTLP file parsers', () => {
+    for (const trace of [
+      parseOtlpTrace(copies, createSessionMasker()),
+      parseOtlpJsonPayload({ resourceSpans: copies.batches }, createSessionMasker()).traces[0]!,
+    ]) {
+      const byKey = new Map(trace.spans[0]!.attributes.map((a) => [a.key, a]));
+      expect(byKey.get('http.method')?.state).toBe('masked');
+      expect(byKey.get('http.method')).not.toHaveProperty('fingerprint');
+      expect(byKey.get('http.route')?.display).toBe('/items');
+    }
+  });
+});

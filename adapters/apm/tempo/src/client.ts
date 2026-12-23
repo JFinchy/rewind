@@ -382,7 +382,12 @@ function decodeOtlpAttributes(rawAttrs: unknown): Record<string, unknown> {
     }
     const decoded = decodeOtlpAnyValue(item['value']);
     if (decoded !== undefined) {
-      result[key] = decoded;
+      // Copies that disagree leave the value unknown; the last one does not win.
+      const earlier = result[key];
+      result[key] =
+        earlier === undefined || JSON.stringify(earlier) === JSON.stringify(decoded)
+          ? decoded
+          : '[masked]';
     }
   }
   return result;

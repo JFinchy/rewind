@@ -93,13 +93,16 @@ export type BlastRadiusAnswer =
     } & BlastRadius)
   | { readonly status: 'unsupported' | 'error'; readonly reason: string };
 
+/** How a trace's recorded environment compares with the declared one. */
+export type TraceEnvironment = 'same' | 'other' | 'unreadable' | 'not_recorded';
+
 export interface OpenedTrace {
   readonly case: WorkbenchCase;
   /** Whether a span has error status; absent when the spans are not known. */
   readonly failed?: boolean;
   readonly startEpochMs?: number;
-  /** Environments the spans record. */
-  readonly environments?: readonly string[];
+  /** Absent when the spans are not known. */
+  readonly environment?: TraceEnvironment;
 }
 
 export interface IncidentServiceOptions {
@@ -109,7 +112,7 @@ export interface IncidentServiceOptions {
   readonly sensitivePatterns?: readonly string[];
   readonly findTraces: (query: TraceSearchQuery) => Promise<TraceSearch>;
   /** The case for a found trace, or `undefined` when it cannot be loaded. */
-  readonly openTrace: (traceId: string) => Promise<OpenedTrace | undefined>;
+  readonly openTrace: (traceId: string, environment: string) => Promise<OpenedTrace | undefined>;
   readonly now?: () => number;
 }
 
@@ -207,27 +210,50 @@ export function createIncidentService(options: IncidentServiceOptions) {
     if (search.status !== 'ok') return { commits: [], partial: true, notes: [search.reason] };
     const notes = [...search.warnings];
     let partial = search.truncated || search.traceIds.length > MAX_BLAST_TRACES;
-    if (partial) notes.push('Not every trace in the window was compared.');
+    if (partial) notes.push('Not every trace in the window may have been compared.');
     const commits: string[] = [];
     let unreadable = 0;
     let noEnvironment = 0;
+    let unreadableEnvironment = 0;
+    let otherEnvironment = 0;
+    let noCommit = 0;
     for (const traceId of search.traceIds.slice(0, MAX_BLAST_TRACES)) {
-      const found = await options.openTrace(traceId);
+      const found = await options.openTrace(traceId, environment);
       if (found?.startEpochMs === undefined) {
         unreadable += 1;
         continue;
       }
       if (found.startEpochMs < query.startEpochMs || found.startEpochMs > query.endEpochMs) continue;
-      const environments = found.environments ?? [];
-      if (environments.length > 0 && !environments.includes(environment)) continue;
+      if (found.environment === 'other') {
+        otherEnvironment += 1;
+        continue;
+      }
       const sha = found.case.commitSha.toLowerCase();
-      if (!/^[0-9a-f]{7,64}$/.test(sha)) continue;
-      if (environments.length === 0) noEnvironment += 1;
+      if (!/^[0-9a-f]{7,64}$/.test(sha)) {
+        noCommit += 1;
+        continue;
+      }
+      if (found.environment === 'unreadable') unreadableEnvironment += 1;
+      else if (found.environment !== 'same') noEnvironment += 1;
       commits.push(sha);
     }
     if (unreadable > 0) {
       partial = true;
       notes.push(`${String(unreadable)} trace(s) could not be loaded and were not compared.`);
+    }
+    if (otherEnvironment > 0) {
+      notes.push(`${String(otherEnvironment)} trace(s) of another environment were left out.`);
+    }
+    if (noCommit > 0) {
+      partial = true;
+      notes.push(`${String(noCommit)} trace(s) record no readable commit.sha and were not compared.`);
+    }
+    // It may be this environment, so it can still contradict the release.
+    if (unreadableEnvironment > 0) {
+      partial = true;
+      notes.push(
+        `${String(unreadableEnvironment)} trace(s) record an environment that can't be read; they were compared anyway.`,
+      );
     }
     if (noEnvironment > 0) {
       notes.push(`Environment was not compared for ${String(noEnvironment)} trace(s) that record none.`);
@@ -360,7 +386,7 @@ export function createIncidentService(options: IncidentServiceOptions) {
     let unloaded = 0;
     let healthy = 0;
     for (const traceId of search.traceIds.slice(0, MAX_BLAST_TRACES)) {
-      const found = await options.openTrace(traceId);
+      const found = await options.openTrace(traceId, service.environment ?? '');
       if (found?.failed === undefined) unloaded += 1;
       else if (found.failed) failed.push(found.case);
       else healthy += 1;
@@ -372,7 +398,7 @@ export function createIncidentService(options: IncidentServiceOptions) {
       'Groups compare evidenced steps only; traces in one group may still differ elsewhere.',
     ];
     if (capped) warnings.push('The incident is unresolved; only the first six hours were searched.');
-    if (truncated) warnings.push('Not every trace was read, so counts are lower bounds.');
+    if (truncated) warnings.push('Not every trace may have been read, so counts are lower bounds.');
     if (healthy > 0) warnings.push(`${String(healthy)} trace(s) with no error span are left out.`);
     if (unloaded > 0) warnings.push(`${String(unloaded)} trace(s) could not be loaded; can't tell whether they failed.`);
     if (release.status === 'ok' && release.candidate.status === 'candidate' && failed.length > 0) {

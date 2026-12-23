@@ -34,7 +34,10 @@ describe('logs ingested over OTLP', () => {
     const queries: string[] = [];
     const logs = await otlpLoki({ stream, values: [['1', 'row removed']] }, queries)
       .queryLogsByTraceId(TRACE);
-    expect(queries.sort()).toEqual([`{service_name=~".+"} |~ "(?i)${TRACE}"`, LABEL_QUERY].sort());
+    const byLabel = ['traceID', 'traceid'].map((l) => LABEL_QUERY.replace('trace_id', l));
+    expect(queries.sort()).toEqual(
+      [`{service_name=~".+"} |~ "(?i)${TRACE}"`, LABEL_QUERY, ...byLabel].sort(),
+    );
     expect(logs).toHaveLength(1);
     const shown = Object.fromEntries(logs[0]!.attributes.map((a) => [a.key, a.display]));
     expect(shown).toHaveProperty(['db.operation'], 'DELETE');
@@ -47,6 +50,19 @@ describe('logs ingested over OTLP', () => {
     ]) {
       expect(shown).toHaveProperty([key]);
     }
+  });
+
+  it.each(['traceID', 'traceid'])('finds lines that only %s metadata names', async (label) => {
+    const adapter = createLokiAdapter({
+      masker: createSessionMasker(),
+      fetchImpl: (async (url: string) => {
+        const query = new URL(url).searchParams.get('query') ?? '';
+        const entry = { stream: { service_name: 'shop', [label]: TRACE }, values: [['1', 'x']] };
+        const result = query.includes(`| ${label}=~`) ? [entry] : [];
+        return new Response(JSON.stringify({ status: 'success', data: { result } }));
+      }) as typeof fetch,
+    });
+    expect(await adapter.queryLogsByTraceId(TRACE)).toHaveLength(1);
   });
 
   it.each([

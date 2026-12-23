@@ -296,10 +296,50 @@ describe('incident routes', () => {
     const other = await comparison({
       traces: [near(HEALTHY, OLD, '10:55', 'staging'), near(FAILED, SHA, '10:56', 'production')],
     });
-    expect(other).toMatchObject({ telemetry: 'agrees', telemetryNotes: [] });
+    expect(other).toMatchObject({
+      telemetry: 'agrees',
+      telemetryNotes: ['1 trace(s) of another environment were left out.'],
+    });
     await server!.stop();
     const unrecorded = await comparison({ traces: [near(HEALTHY, SHA, '10:55')] });
     expect(unrecorded.telemetryNotes.join(' ')).toContain('Environment was not compared');
+  });
+
+  it('matches environments without regard to case and never shows them', async () => {
+    const release = await comparison({
+      traces: [near(HEALTHY, OLD, '10:55', 'ProDuction')],
+    });
+    expect(release.telemetry).toBe('conflicts');
+    await get(`/api/incidents/${ID}/blast-radius`);
+    const opened = await get(`/api/traces/${HEALTHY}/case`);
+    expect(opened.status).toBe(200);
+    expect(opened.text).not.toMatch(/ProDuction/i);
+  });
+
+  it('compares a trace whose recorded environment cannot be read, and says so', async () => {
+    const release = await comparison({ traces: [near(HEALTHY, SHA, '10:55', '[redacted]')] });
+    expect(release.telemetry).toBe('agrees_partial');
+    const notes = release.telemetryNotes.join(' ');
+    expect(notes).toContain("environment that can't be read");
+    expect(notes).not.toContain('Environment was not compared');
+  });
+
+  it('notes traces that record no commit', async () => {
+    const release = await comparison({
+      traces: [near(HEALTHY, SHA, '10:55', 'production'), near(FAILED, 'none', '10:56', 'production')],
+    });
+    expect(release.telemetry).toBe('agrees_partial');
+    expect(release.telemetryNotes.join(' ')).toContain('record no readable commit.sha');
+  });
+
+  it('calls a comparison partial when Tempo may have returned only part', async () => {
+    const empty = await serve(() => ({ body: { traces: [] } }));
+    const release = await comparison({
+      tempoUrl: empty.url,
+      traces: [near(HEALTHY, SHA, '10:55', 'production')],
+    });
+    expect(release.telemetry).toBe('agrees_partial');
+    expect(release.telemetryNotes.join(' ')).toContain('Tempo search may return only part');
   });
 
   it('matches a short commit id in the blast radius as the telemetry check does', async () => {

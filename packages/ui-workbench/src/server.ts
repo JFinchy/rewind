@@ -32,7 +32,11 @@ import {
   type TelemetryLog,
   type TelemetrySpan,
 } from '@rewind/core-model';
-import { stepThrough, evaluateEntrySpanMatch } from '@rewind/evidence-engine';
+import {
+  stepThrough,
+  evaluateEntrySpanMatch,
+  mergeAndDeduplicateLogs,
+} from '@rewind/evidence-engine';
 import { createSessionMasker } from '@rewind/masker';
 import {
   buildCaseFromGitRepo,
@@ -47,6 +51,7 @@ import { buildJourneyReport, createOlderMapLoader, type LoadedRequest } from './
 import {
   createIncidentService,
   INCIDENT_HEADER,
+  type TraceEnvironment,
   type TraceSearch,
   type TraceSearchQuery,
 } from './incident.js';
@@ -435,23 +440,25 @@ function toCaseSummary(item: WorkbenchCase): WorkbenchCaseSummary {
 
 const ENVIRONMENT_ATTRIBUTES = ['deployment.environment', 'deployment.environment.name'];
 
+/** What a trace records of its environment. Values stay masked. */
 function traceStartAndEnvironments(trace: NormalizedTrace): {
   startEpochMs?: number;
   environments: readonly string[];
+  environmentUnreadable: boolean;
 } {
   const starts = trace.spans
     .map((s) => parseNanoBigInt(s.startTimeUnixNano))
     .filter((t) => t !== undefined);
-  const environments = trace.spans.flatMap((s) =>
-    s.attributes
-      .filter((a) => ENVIRONMENT_ATTRIBUTES.includes(a.key) && a.state === 'allowed')
-      .map((a) => a.display),
+  const recorded = trace.spans.flatMap((s) =>
+    s.attributes.filter((a) => ENVIRONMENT_ATTRIBUTES.includes(a.key) && a.state !== 'absent'),
   );
   return {
     ...(starts.length > 0
       ? { startEpochMs: Number(starts.reduce((a, b) => (b < a ? b : a)) / 1_000_000n) }
       : {}),
-    environments: [...new Set(environments)],
+    environments: [...new Set(recorded.flatMap((a) => a.fingerprint ?? []))],
+    // Recorded with nothing to compare: not the same as not recorded.
+    environmentUnreadable: recorded.some((a) => a.fingerprint === undefined),
   };
 }
 
@@ -568,14 +575,13 @@ export function createWorkbenchServer(
   const buildCard = createCardBuilder(options?.domainPack);
   const sensitivePatterns = sensitivePatternsOf(options?.domainPack);
   // Every masker that ingests telemetry knows the pack's sensitive formats.
-  // Environment names are needed to compare traces with releases.
-  const newMasker = () =>
-    createSessionMasker({ sensitivePatterns, extraAllowlist: ENVIRONMENT_ATTRIBUTES });
+  const newMasker = () => createSessionMasker({ sensitivePatterns });
   // One masker for imports and fetched traces: history and journeys match on
   // its fingerprints.
   const importMasker = createSessionMasker({
     sensitivePatterns: sensitivePatternsOf(options?.domainPack),
-    extraAllowlist: ENVIRONMENT_ATTRIBUTES,
+    // Environments are compared with releases by fingerprint, never shown.
+    caseInsensitiveKeys: ENVIRONMENT_ATTRIBUTES,
   });
   const imported = new Map<string, NormalizedTrace>();
   const replayability = new Map<
@@ -585,6 +591,7 @@ export function createWorkbenchServer(
       errored: boolean;
       startEpochMs?: number;
       environments: readonly string[];
+      environmentUnreadable: boolean;
       method?: string;
     }
   >();
@@ -723,13 +730,14 @@ export function createWorkbenchServer(
       let lokiLogs: readonly TelemetryLog[] = [];
       let logsUnavailable = false;
       let logsTruncated = false;
-      if (options?.lokiUrl !== undefined && source === 'live_otel') {
+      // An imported capture holds only what was exported, so Loki is asked too.
+      if (options?.lokiUrl !== undefined) {
         const loki = createLokiAdapter({
           baseUrl: options.lokiUrl,
           masker,
         });
         lokiLogs = await loki
-          .queryLogsByTraceId(query, {
+          .queryLogsByTraceId(source === 'live_otel' ? query : trace.traceId, {
             ...logWindow(trace),
             limit: MAX_TRACE_LOG_LINES,
             onIncomplete: () => {
@@ -745,8 +753,7 @@ export function createWorkbenchServer(
       // No line at all does not show the query can find this trace's logs, so
       // playback never reads that as "the logs record no write".
       const logsUnproven =
-        logsIncomplete ||
-        (options?.lokiUrl !== undefined && source === 'live_otel' && lokiLogs.length === 0);
+        logsIncomplete || (options?.lokiUrl !== undefined && lokiLogs.length === 0);
 
       const isLive = source === 'live_otel';
       const id = `${isLive ? 'live' : 'imported'}-${trace.traceId.slice(0, 12)}`;
@@ -757,7 +764,8 @@ export function createWorkbenchServer(
         ...(logsUnavailable ? ['Logs unavailable'] : []),
         ...(logsTruncated ? ['Logs incomplete'] : []),
       ].join(' · ');
-      const correlatedLogs = lokiLogs.length > 0 ? lokiLogs : trace.logs;
+      // Span events and captured records stay when Loki returns lines too.
+      const correlatedLogs = mergeAndDeduplicateLogs(trace.logs, lokiLogs);
       const { totalDurationMs, hops } = deriveLiveTraceDurationAndHops(trace);
 
       // Another commit's code says nothing about this trace, so a code map is
@@ -1014,6 +1022,7 @@ export function createWorkbenchServer(
     let answered = imported.size > 0;
     let failed = false;
     if (options?.tempoUrl !== undefined) {
+      truncated = true;
       warnings.push('Tempo search may return only part of the matching traces.');
     }
     for (const backend of backends) {
@@ -1048,13 +1057,23 @@ export function createWorkbenchServer(
     return { status: 'ok', traceIds, truncated, warnings };
   }
 
+  function compareEnvironment(
+    known: { environments: readonly string[]; environmentUnreadable: boolean },
+    declared: string,
+  ): TraceEnvironment {
+    const wanted = ENVIRONMENT_ATTRIBUTES.map((key) => importMasker.fingerprintValue(key, declared));
+    if (known.environments.some((f) => wanted.includes(f))) return 'same';
+    if (known.environmentUnreadable) return 'unreadable';
+    return known.environments.length > 0 ? 'other' : 'not_recorded';
+  }
+
   const incidents = createIncidentService({
     ...(options?.incidentAdapter !== undefined ? { adapter: options.incidentAdapter } : {}),
     ...(options?.deploysAdapter !== undefined ? { deploys: options.deploysAdapter } : {}),
     ...(options?.domainPack !== undefined ? { pack: options.domainPack } : {}),
     sensitivePatterns,
     findTraces: findServiceTraces,
-    openTrace: async (traceId) => {
+    openTrace: async (traceId, environment) => {
       const answer = await openHistoryTrace(traceId);
       if (answer.status !== 'found') return undefined;
       const known = replayability.get(answer.case.traceId);
@@ -1062,7 +1081,7 @@ export function createWorkbenchServer(
       return {
         case: answer.case,
         failed: known.errored,
-        environments: known.environments,
+        environment: compareEnvironment(known, environment),
         ...(known.startEpochMs !== undefined ? { startEpochMs: known.startEpochMs } : {}),
       };
     },

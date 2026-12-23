@@ -55,7 +55,8 @@ export function evaluateDeployWindow(input: DeployWindowInput): DeployWindowResu
     return cantTell('The release history was not read completely; an unread release could overlap.');
   }
 
-  const releases = input.deployments.filter((d) => d.environment === input.environment);
+  const environment = input.environment.toLowerCase();
+  const releases = input.deployments.filter((d) => d.environment?.toLowerCase() === environment);
   const inside = releases.filter(
     (d) => instant(d.deployedAt) <= at && at <= instant(d.verifiedAt),
   );
@@ -70,6 +71,10 @@ export function evaluateDeployWindow(input: DeployWindowInput): DeployWindowResu
   }
   const found = inside[0]!;
   const from = Math.min(...inside.map((d) => instant(d.deployedAt)));
+  const rolloutFrom = Math.min(...inside.map((d) => instant(d.startedAt)));
+  if (inside.some((d) => Number.isNaN(instant(d.startedAt)))) {
+    return cantTell('The release covering this time has no readable request time.');
+  }
   // Releases finish out of order, and an old one can succeed again.
   for (const other of releases) {
     if (other.commitSha === found.commitSha) continue;
@@ -89,6 +94,10 @@ export function evaluateDeployWindow(input: DeployWindowInput): DeployWindowResu
       [...succeeded, ...failed, ...progress].some(Number.isNaN)
     ) {
       return cantTell("Another release's status times could not all be read.");
+    }
+    // It may have rolled out in part over the release that was under way.
+    if (failed.some((t) => t >= rolloutFrom && t <= from)) {
+      return cantTell('A release of another commit failed while this one was rolling out.');
     }
     const finished = [...succeeded, ...failed];
     if ([...finished, ...progress].some((t) => t >= from && t <= at)) {

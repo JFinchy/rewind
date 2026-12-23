@@ -90,6 +90,11 @@ export class MaskerRefusalError extends Error {
 /** Configuration options for constructing an ephemeral session masker. */
 export interface SessionMaskerOptions {
   readonly policy?: MaskPolicy;
+  /**
+   * Keys whose values are fingerprinted without regard to case, so they can be
+   * matched against a declared name while staying masked.
+   */
+  readonly caseInsensitiveKeys?: readonly string[];
   readonly extraAllowlist?: readonly string[];
   /** Regular expression sources of identifiers that must never appear in cleartext. */
   readonly sensitivePatterns?: readonly string[];

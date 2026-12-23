@@ -459,12 +459,12 @@ describe('SessionMasker PII scrubbing and HMAC fingerprinting', () => {
 describe('placeholder values', () => {
   it('get no fingerprint, so unrelated records never compare equal', () => {
     const masker = createSessionMasker();
-    for (const value of ['****', 'REDACTED', '<redacted>', 'null', '00000000']) {
+    for (const value of ['****', 'REDACTED', '<redacted>', 'null', '00000000', '0', '-1', 0, -1]) {
       expect(masker.fingerprintValue('k', value)).toBeUndefined();
       expect(masker.maskField('k', value)).not.toHaveProperty('fingerprint');
       expect(masker.maskField('k', value).state).toBe('masked');
     }
-    for (const value of ['0', 'x1', 'cart-77']) {
+    for (const value of ['1', 'x1', 'cart-77']) {
       expect(masker.fingerprintValue('k', value)).toBeDefined();
     }
   });

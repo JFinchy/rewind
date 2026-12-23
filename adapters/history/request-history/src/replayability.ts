@@ -18,7 +18,7 @@ const WRITE_DB = new Set([
 ]);
 /** Calls whose effect is not known from the trace, whatever else it records. */
 const UNKNOWN_EFFECT_KEY_RE =
-  /^(?:(?:messaging|rpc|egress|faas|graphql|action)\.|(?:command|email)$)/;
+  /^(?:(?:messaging|rpc|egress|faas|graphql|action)(?:\.|$)|(?:command|email)$)/;
 
 /** Cleartext value of an attribute; `null` when present but unreadable. */
 function read(span: TelemetrySpan, key: string): string | null | undefined {
@@ -54,6 +54,8 @@ function effects(span: TelemetrySpan): Replayability[] {
   const keys = span.attributes.filter((a) => a.state !== 'absent').map((a) => a.key);
   // A database call with no readable operation (a statement alone) is unknown.
   if (operations === 0 && keys.some((k) => k.startsWith('db.'))) seen.push('cant_tell');
+  // A structured field such as `db: {operation}` arrives as one unread object.
+  if (keys.includes('db') || keys.includes('http')) seen.push('cant_tell');
   if (read(span, 'email.sent') === 'true') seen.push('not_replayable');
   else if (keys.some((k) => k.startsWith('email.'))) seen.push('cant_tell');
   if (keys.some((k) => UNKNOWN_EFFECT_KEY_RE.test(k))) seen.push('cant_tell');

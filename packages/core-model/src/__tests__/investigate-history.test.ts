@@ -90,13 +90,19 @@ describe('manifest card and history declarations', () => {
       'gender',
       'pwd',
       'mail',
+      'clientip',
+      'ipv4',
+      'latitude',
+      'longitude',
+      'geo_location',
+      'sex',
     ]) {
       expect(ok({ cardFacts: [{ key, label: 'x', disclosure: 'allowed' }] })).toBe(false);
     }
   });
 
   it('still allows ordinary fact keys', () => {
-    for (const key of ['membership_tier', 'member_since', 'loyalty_points', 'class_number', 'capacity', 'hotel_rating']) {
+    for (const key of ['membership_tier', 'member_since', 'loyalty_points', 'class_number', 'capacity', 'hotel_rating', 'essex_branch', 'geography_tier']) {
       expect(ok({ cardFacts: [{ key, label: 'x', disclosure: 'allowed' }] })).toBe(true);
     }
   });

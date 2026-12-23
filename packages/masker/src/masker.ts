@@ -45,7 +45,8 @@ const PLACEHOLDER_WORDS = new Set<string>([
  */
 function isPlaceholder(str: string): boolean {
   const trimmed = str.trim();
-  if (/^(?:[*xX•·#?._]+|-+|[0-]{4,})$/.test(trimmed)) return true;
+  // `0` and `-1` are what systems send for "no id".
+  if (/^(?:[*xX•·#?._]+|-+|[0-]{4,}|0|-1)$/.test(trimmed)) return true;
   const word = trimmed.replace(/^[[<({"']+|[\]>)}"']+$/g, '').trim().toLowerCase();
   return trimmed === '' || PLACEHOLDER_WORDS.has(word);
 }
@@ -323,6 +324,7 @@ export function createSessionMasker(
   const allowlistLookup = new Set<string>(
     policy.allowlist.map((entry) => entry.toLowerCase()),
   );
+  const caseless = new Set<string>(options?.caseInsensitiveKeys ?? []);
   const sessionKey = randomBytes(32);
   const scrub = createTextScrubber(options?.sensitivePatterns, options?.textScrub);
   // Keys are names, not values: only personal shapes are removed from them.
@@ -342,8 +344,9 @@ export function createSessionMasker(
   }
 
   function computeHmac(key: string, normalized: string): string {
+    const value = caseless.has(key) ? normalized.trim().toLowerCase() : normalized;
     const digest = createHmac('sha256', sessionKey)
-      .update(`${key}\u0000${normalized}`)
+      .update(`${key}\u0000${value}`)
       .digest('hex');
     return `hmac-sha256:${digest}`;
   }

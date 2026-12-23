@@ -725,7 +725,10 @@ export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
     const byId = new Map<string, TelemetryLog>();
     for (const logql of [
       `${selector} |~ "(?i)${safeHexTraceId}"`,
-      `${selector} | trace_id=~"(?i)${safeHexTraceId}"`,
+      // A label filter names one label, so each spelling is its own query.
+      ...['trace_id', 'traceID', 'traceid'].map(
+        (label) => `${selector} | ${label}=~"(?i)${safeHexTraceId}"`,
+      ),
     ]) {
       for (const log of await queryRange(logql, opts)) byId.set(log.logId, log);
     }

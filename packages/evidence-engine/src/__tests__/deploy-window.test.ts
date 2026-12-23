@@ -47,7 +47,7 @@ describe('R8_DEPLOY_WINDOW', () => {
   });
 
   it("removal twins: Can't tell without any deciding datum", () => {
-    for (const key of ['commitSha', 'environment', 'deployedAt', 'verifiedAt'] as const) {
+    for (const key of ['commitSha', 'environment', 'startedAt', 'deployedAt', 'verifiedAt'] as const) {
       expect(certainty(altered(key, undefined)), key).toBe("Can't tell");
     }
     const { at: _at, ...noTime } = base;
@@ -166,5 +166,45 @@ describe('R8_DEPLOY_WINDOW', () => {
     const answer = evaluateDeployWindow(base);
     expect(answer.reason).toContain('releases that were read');
     expect(certainty({ ...base, truncated: true })).toBe("Can't tell");
+  });
+});
+
+describe('R8_DEPLOY_WINDOW: a rival failing during the rollout', () => {
+  // Requested before the winner, and failed between its request and success.
+  const rival: DeploymentRecord = {
+    deploymentId: '0',
+    commitSha: OTHER,
+    environment: 'production',
+    startedAt: '2026-01-01T09:00:00Z',
+    succeededAt: [],
+    failedAt: ['2026-01-01T09:57:00Z'],
+    progressAt: [],
+  };
+  const withRival = (change: Partial<Record<keyof DeploymentRecord, unknown>>): DeployWindowInput => ({
+    ...base,
+    deployments: [record, { ...rival, ...change } as DeploymentRecord],
+  });
+
+  it("is Can't tell", () => {
+    expect(certainty(withRival({}))).toBe("Can't tell");
+  });
+
+  it('stays Evidenced when the rival failed before the winner was requested', () => {
+    expect(certainty(withRival({ failedAt: ['2026-01-01T09:30:00Z'] }))).toBe('Evidenced');
+  });
+
+  it("removal twins: Can't tell without the failure times or the winner's request time", () => {
+    expect(certainty(withRival({ failedAt: undefined }))).toBe("Can't tell");
+    expect(certainty({ ...withRival({}), deployments: [altered('startedAt', undefined).deployments[0]!, rival] })).toBe("Can't tell");
+  });
+
+  it("corruption twins: Can't tell when either is corrupt", () => {
+    expect(certainty(withRival({ failedAt: ['soon'] }))).toBe("Can't tell");
+    expect(certainty({ ...base, deployments: [altered('startedAt', 'soon').deployments[0]!, rival] })).toBe("Can't tell");
+  });
+
+  it('matches the environment without regard to case, rivals included', () => {
+    expect(certainty({ ...base, environment: 'Production' })).toBe('Evidenced');
+    expect(certainty(withRival({ environment: 'PRODUCTION' }))).toBe("Can't tell");
   });
 });
