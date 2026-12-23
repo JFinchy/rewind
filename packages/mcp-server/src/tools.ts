@@ -34,7 +34,13 @@ import type { WorkbenchCase } from '@rewind/ui-workbench';
 import type { AuditDecision } from './audit.js';
 
 /** Supported MCP tool names exposed by `@rewind/mcp-server`. */
-export type McpToolName = 'lookup' | 'step_through' | 'history_digest';
+export type McpToolName =
+  | 'lookup'
+  | 'step_through'
+  | 'history_digest'
+  | 'lookup_subject'
+  | 'incident_triage'
+  | 'verdict';
 
 /** MCP `tools/list` schema entry. */
 export interface McpToolDefinition {
@@ -78,6 +84,48 @@ export class McpToolError extends Error {
     this.auditDecision = auditDecision;
   }
 }
+
+/** The tools over the Investigate lens. */
+export const INVESTIGATE_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
+  {
+    name: 'lookup_subject',
+    description:
+      'Name the subject an identifier belongs to, as a session-only opaque ref. The identifier is never returned or logged.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['identifier'],
+      properties: {
+        identifier: { type: 'string', minLength: 1, maxLength: 256 },
+        kind: { type: 'string', description: 'A candidate kind, when detection was not exact.' },
+      },
+    },
+  },
+  {
+    name: 'incident_triage',
+    description:
+      'Ids-only triage of an incident URL: release evidence, a candidate release (not a cause) and failed traces grouped by evidenced path.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['url'],
+      properties: { url: { type: 'string', minLength: 1, maxLength: 512 } },
+    },
+  },
+  {
+    name: 'verdict',
+    description:
+      "What one request's recorded evidence supports about its failure, or can't tell, with an ids-only ticket export. Give caseId or traceId.",
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        caseId: { type: 'string', minLength: 1 },
+        traceId: { type: 'string', pattern: '^[0-9a-f]{16,32}$' },
+      },
+    },
+  },
+];
 
 /** JSON Schema definitions advertised by `tools/list`. */
 export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
@@ -181,6 +229,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       },
     },
   },
+  ...INVESTIGATE_TOOL_DEFINITIONS,
 ] as const;
 
 /** Safe entry-point summary returned in `lookup` responses. */
@@ -269,7 +318,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function assertNoRevealedOrUnmasked(value: unknown, depth = 0): void {
+/** Refuse `revealed` or `unmasked` anywhere in a tool's arguments. */
+export function assertNoRevealedOrUnmasked(value: unknown, depth = 0): void {
   if (depth > 10 || value === null || typeof value !== 'object') {
     return;
   }
@@ -859,7 +909,7 @@ export function executeStepThrough(
       -32004,
       'CASE_NOT_FOUND',
       'error',
-      `Case "${caseId}" not found`,
+      'Case not found',
     );
   }
 
@@ -925,7 +975,7 @@ export function executeStepThrough(
           -32602,
           'INVALID_PARAMS',
           'error',
-          `Unknown or forbidden sandbox flag "${flagKey}" for case "${foundCase.id}"`,
+          'Unknown or forbidden sandbox flag for this case',
         );
       }
       if (typeof flagVal !== 'boolean' && typeof flagVal !== 'string') {
@@ -1195,7 +1245,7 @@ export async function executeHistoryDigest(
         -32004,
         'CASE_NOT_FOUND',
         'error',
-        `Case "${caseId!}" not found`,
+        'Case not found',
       );
     }
     ledger = foundCase.historyLedger;

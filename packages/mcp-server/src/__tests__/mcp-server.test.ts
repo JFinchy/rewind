@@ -95,7 +95,7 @@ describe('packages/mcp-server', () => {
     };
     expect(healthJson).toEqual({
       ok: true,
-      tools: ['lookup', 'step_through', 'history_digest'],
+      tools: ['lookup', 'step_through', 'history_digest', 'lookup_subject', 'incident_triage', 'verdict'],
     });
 
     // Missing Authorization header over HTTP
@@ -209,6 +209,9 @@ describe('packages/mcp-server', () => {
       'lookup',
       'step_through',
       'history_digest',
+      'lookup_subject',
+      'incident_triage',
+      'verdict',
     ]);
   });
 
@@ -408,7 +411,7 @@ describe('packages/mcp-server', () => {
     });
 
     const first = JSON.parse(lines[0]!) as { result: { tools: unknown[] } };
-    expect(first.result.tools).toHaveLength(3);
+    expect(first.result.tools).toHaveLength(6);
     const second = parseToolText<LookupResult>(
       JSON.parse(lines[1]!) as JsonRpcResponse,
     );

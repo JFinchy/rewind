@@ -1,4 +1,4 @@
-export { runCli } from './cli.js';
+export { loadInvestigateOptions, runCli, type InvestigateFlags } from './cli.js';
 export {
   buildCaseFromGitRepo,
   createBuiltinCases,

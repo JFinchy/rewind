@@ -183,27 +183,20 @@ function takeEnv(name: string): string | undefined {
   return value === undefined || value === '' ? undefined : value;
 }
 
-/** CLI entrypoint launching the loopback Rewind workbench server. */
-export async function runCli(argv: readonly string[]): Promise<void> {
-  const args = parseCliArgs(argv);
-  if (args.help) {
-    printHelp();
-    return;
-  }
+/** The sources an investigation reads, shared with the MCP server. */
+export interface InvestigateFlags {
+  readonly pack?: string;
+  readonly otlp: readonly string[];
+  readonly tempo?: string;
+  readonly loki?: string;
+  readonly jaeger?: string;
+  readonly incidentHost?: string;
+  readonly incidentApi?: string;
+  readonly deploysApi?: string;
+}
 
-  let repoConfigs: readonly BuildRepoCaseOptions[] | undefined;
-  if (args.repo !== undefined) {
-    const resolvedRepo = path.resolve(args.repo);
-    const appId = args.app ?? path.basename(resolvedRepo);
-    const repoConfig: BuildRepoCaseOptions = {
-      repoPath: resolvedRepo,
-      appId,
-      ...(args.ref !== undefined ? { ref: args.ref } : {}),
-      ...(args.entry !== undefined ? { entryPointId: args.entry } : {}),
-    };
-    repoConfigs = [repoConfig];
-  }
-
+/** Read credentials once, load the pack and build the adapters. */
+export async function loadInvestigateOptions(args: InvestigateFlags): Promise<WorkbenchServerOptions> {
   // Taken before the pack is loaded, so its code cannot read them from the environment.
   const incidentToken = takeEnv('REWIND_INCIDENT_TOKEN');
   const deploysToken = takeEnv('REWIND_DEPLOYS_TOKEN');
@@ -229,17 +222,43 @@ export async function runCli(argv: readonly string[]): Promise<void> {
         })
       : undefined;
 
-  const serverOptions: WorkbenchServerOptions = {
+  return {
     ...(incidentAdapter !== undefined ? { incidentAdapter } : {}),
     ...(deploysAdapter !== undefined ? { deploysAdapter } : {}),
     ...(args.otlp.length > 0 ? { otlpFiles: args.otlp } : {}),
     ...(domainPack !== undefined ? { domainPack } : {}),
-    host: '127.0.0.1',
-    ...(args.port !== undefined ? { port: args.port } : {}),
-    ...(repoConfigs !== undefined ? { repoConfigs } : {}),
     ...(args.tempo !== undefined ? { tempoUrl: args.tempo } : {}),
     ...(args.loki !== undefined ? { lokiUrl: args.loki } : {}),
     ...(args.jaeger !== undefined ? { jaegerUrl: args.jaeger } : {}),
+  };
+}
+
+/** CLI entrypoint launching the loopback Rewind workbench server. */
+export async function runCli(argv: readonly string[]): Promise<void> {
+  const args = parseCliArgs(argv);
+  if (args.help) {
+    printHelp();
+    return;
+  }
+
+  let repoConfigs: readonly BuildRepoCaseOptions[] | undefined;
+  if (args.repo !== undefined) {
+    const resolvedRepo = path.resolve(args.repo);
+    const appId = args.app ?? path.basename(resolvedRepo);
+    const repoConfig: BuildRepoCaseOptions = {
+      repoPath: resolvedRepo,
+      appId,
+      ...(args.ref !== undefined ? { ref: args.ref } : {}),
+      ...(args.entry !== undefined ? { entryPointId: args.entry } : {}),
+    };
+    repoConfigs = [repoConfig];
+  }
+
+  const serverOptions: WorkbenchServerOptions = {
+    ...(await loadInvestigateOptions(args)),
+    host: '127.0.0.1',
+    ...(args.port !== undefined ? { port: args.port } : {}),
+    ...(repoConfigs !== undefined ? { repoConfigs } : {}),
   };
 
   const workbench = createWorkbenchServer(serverOptions);

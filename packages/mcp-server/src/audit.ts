@@ -56,6 +56,7 @@ const BLOCKED_AUDIT_KEYS: ReadonlySet<string> = new Set([
 const SAFE_AUDIT_TARGET_KEYS: ReadonlySet<string> = new Set([
   'caseId',
   'traceId',
+  'incidentId',
   'entryPointId',
   'commitSha',
   'ref',
@@ -78,6 +79,9 @@ const ALLOWED_AUDIT_TOOL_NAMES: ReadonlySet<string> = new Set([
   'lookup',
   'step_through',
   'history_digest',
+  'lookup_subject',
+  'incident_triage',
+  'verdict',
   'http.mcp',
 ]);
 

@@ -1,5 +1,10 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  createWorkbenchServer,
+  loadInvestigateOptions,
+  type InvestigateFlags,
+} from '@rewind/ui-workbench';
 import { createMcpServer } from './server.js';
 
 /** Parsed CLI options for the Rewind MCP server entrypoint. */
@@ -9,6 +14,8 @@ export interface ParsedMcpCliArgs {
   readonly port?: number;
   readonly auditLogPath?: string;
   readonly allowedRepoRoots?: readonly string[];
+  /** Sources for the investigation tools; absent when no such flag was given. */
+  readonly investigate?: InvestigateFlags;
   readonly help: boolean;
 }
 
@@ -20,6 +27,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
   let auditLogPath: string | undefined;
   const allowedRepoRoots: string[] = [];
   let help = false;
+  const sources: Record<string, string> = {};
+  const otlp: string[] = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -80,6 +89,19 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
         allowedRepoRoots.push(rawRoot);
         break;
       }
+      case '--otlp':
+        otlp.push(consumeNext());
+        break;
+      case '--pack':
+      case '--tempo':
+      case '--loki':
+      case '--jaeger':
+      case '--incident-host':
+      case '--incident-api':
+      case '--deploys-api':
+        sources[flag.slice(2).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())] =
+          consumeNext();
+        break;
       default:
         throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -91,6 +113,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedMcpCliArgs {
     ...(port !== undefined ? { port } : {}),
     ...(auditLogPath !== undefined ? { auditLogPath } : {}),
     ...(allowedRepoRoots.length > 0 ? { allowedRepoRoots } : {}),
+    ...(otlp.length > 0 || Object.keys(sources).length > 0
+      ? { investigate: { ...sources, otlp } }
+      : {}),
     help,
   };
 }
@@ -112,6 +137,11 @@ function printHelp(): void {
       '  --port <number>                Port for HTTP mode (default: 0)',
       '  --audit-log <path>             Append sanitized AuditRecord JSONL lines to file',
       '  --allowed-repo-root <dir>      Restrict repoPath lookups to dir (repeatable)',
+      '  --pack <module>                Domain pack for lookup_subject (runs its code; trust it first)',
+      '  --otlp <file>                  Import an OTLP capture (repeatable)',
+      '  --tempo, --loki, --jaeger <url>  Local telemetry backends',
+      '  --incident-host <host>         Incident URL host; needs REWIND_INCIDENT_TOKEN',
+      '  --incident-api, --deploys-api <url>  Vendor API bases, as for the workbench',
       '  --help, -h                     Show this help message',
     ].join('\n'),
   );
@@ -144,8 +174,16 @@ export async function runMcpCli(
         : undefined;
 
   const authToken = env['REWIND_MCP_TOKEN'] ?? '';
+  // Dropped before a pack module is loaded, so its code cannot read it from there.
+  delete env['REWIND_MCP_TOKEN'];
+  // The workbench is never started: only its investigation answers are used.
+  const workbench = createWorkbenchServer(
+    await loadInvestigateOptions(args.investigate ?? { otlp: [] }),
+  );
+  await workbench.investigator.load();
   const server = createMcpServer({
     authToken,
+    investigator: workbench.investigator,
     ...(args.auditLogPath !== undefined
       ? { auditLogPath: args.auditLogPath }
       : {}),

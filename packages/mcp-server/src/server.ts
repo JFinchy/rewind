@@ -1,12 +1,17 @@
 import http from 'node:http';
 import readline from 'node:readline';
-import { createBuiltinCases, type WorkbenchCase } from '@rewind/ui-workbench';
+import {
+  createBuiltinCases,
+  type Investigator,
+  type WorkbenchCase,
+} from '@rewind/ui-workbench';
 import {
   createAuditLogger,
   sanitizeAuditTargets,
   type AuditRecord,
 } from './audit.js';
 import { createTokenAuthenticator } from './auth.js';
+import { executeInvestigateTool, INVESTIGATE_TOOL_NAMES } from './investigate-tools.js';
 import {
   MCP_TOOL_DEFINITIONS,
   McpToolError,
@@ -41,6 +46,8 @@ export interface McpServerOptions {
   readonly sandboxConfigs?: ReadonlyMap<string, SandboxCaseConfig>;
   readonly auditLogPath?: string;
   readonly allowedRepoRoots?: readonly string[];
+  /** Answers lookup_subject, incident_triage and verdict; absent means unsupported. */
+  readonly investigator?: Investigator;
   /** How long an oversized request may keep sending before it is dropped. */
   readonly bodyDrainTimeoutMs?: number;
 }
@@ -147,10 +154,22 @@ function hasNonFalseRevealedOrUnmasked(value: unknown, depth = 0): boolean {
   return false;
 }
 
-function extractAuditTargets(rawArgs: unknown): Readonly<Record<string, string>> {
+/** Argument keys that are ids, where an identifier typed by mistake must not be logged. */
+const ID_ARGUMENT_KEYS = ['caseId', 'traceId', 'entryPointId', 'appId'];
+
+function extractAuditTargets(
+  toolName: string,
+  rawArgs: unknown,
+  isSensitive: (text: string) => boolean,
+): Readonly<Record<string, string>> {
   if (!isPlainRecord(rawArgs)) {
     return {};
   }
+  const revealed = hasNonFalseRevealedOrUnmasked(rawArgs)
+    ? { revealedRequested: true }
+    : {};
+  // These take identifiers and links: nothing from their arguments is logged.
+  if (INVESTIGATE_TOOL_NAMES.has(toolName)) return sanitizeAuditTargets(revealed);
   const candidate: Record<string, unknown> = {
     ...(rawArgs['caseId'] !== undefined ? { caseId: rawArgs['caseId'] } : {}),
     ...(rawArgs['traceId'] !== undefined
@@ -181,11 +200,12 @@ function extractAuditTargets(rawArgs: unknown): Readonly<Record<string, string>>
       rawArgs['sandboxFlagOverrides'],
     ).length;
   }
-  if (hasNonFalseRevealedOrUnmasked(rawArgs)) {
-    candidate['revealedRequested'] = true;
+  for (const key of ID_ARGUMENT_KEYS) {
+    const value = candidate[key];
+    if (typeof value === 'string' && isSensitive(value)) delete candidate[key];
   }
 
-  return sanitizeAuditTargets(candidate);
+  return sanitizeAuditTargets({ ...candidate, ...revealed });
 }
 
 /**
@@ -421,7 +441,11 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           ? paramsObj['name']
           : 'unknown';
       const rawArgs = paramsObj['arguments'];
-      const targetIdsOnly = extractAuditTargets(rawArgs);
+      let targetIdsOnly = extractAuditTargets(
+        toolName,
+        rawArgs,
+        (text) => text.includes('@') || options.investigator?.isSensitive(text) === true,
+      );
 
       const authResult = authenticate(authContext);
       if (!authResult.ok) {
@@ -454,6 +478,10 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           toolOutput = executeStepThrough(ctx, rawArgs);
         } else if (toolName === 'history_digest') {
           toolOutput = await executeHistoryDigest(ctx, rawArgs);
+        } else if (INVESTIGATE_TOOL_NAMES.has(toolName)) {
+          const outcome = await executeInvestigateTool(options.investigator, toolName, rawArgs);
+          toolOutput = outcome.output;
+          targetIdsOnly = sanitizeAuditTargets({ ...targetIdsOnly, ...outcome.auditTargets });
         } else {
           throw new McpToolError(
             -32601,
