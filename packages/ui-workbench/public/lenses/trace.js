@@ -1,4 +1,5 @@
 import { escapeHtml, formatDurationMs, qs, qsa, shortSha } from '../lib/dom.js';
+import { renderCard, renderComparison, renderHistory } from '../lib/subject-view.js';
 
 const boundContainers = new WeakSet();
 
@@ -219,7 +220,19 @@ export function initTraceView(container, callbacks) {
     if (!btn) return;
     const action = btn.getAttribute('data-action');
     const entryId = btn.getAttribute('data-entry-id') ?? undefined;
-    if (action === 'choose-kind') {
+    const traceId = btn.getAttribute('data-trace-id');
+    const ref = btn.getAttribute('data-ref');
+    if (action === 'subject-card' && ref) {
+      callbacks.onSubject(ref, 'card');
+    } else if (action === 'subject-history' && ref) {
+      callbacks.onSubject(ref, 'history');
+    } else if (action === 'row-step' && traceId) {
+      callbacks.onOpenRow(traceId, 'case');
+    } else if (action === 'row-replay' && traceId) {
+      callbacks.onOpenRow(traceId, 'replay');
+    } else if (action === 'row-compare' && traceId) {
+      callbacks.onCompare(traceId);
+    } else if (action === 'choose-kind') {
       const query = callbacks.getLookupQuery();
       const kind = btn.getAttribute('data-kind') ?? undefined;
       if (query && kind) callbacks.onTraceLookup(query, kind);
@@ -264,14 +277,16 @@ const RESOLUTION_TEXT = {
  * @param {any} result
  * @returns {string}
  */
-function renderLookupResult(result) {
+export function renderLookupResult(result, views = {}, compareIds = [], comparison = null) {
   if (!result?.detection) return '';
   const { status, candidates } = result.detection;
   const resolution = result.resolution;
   let summary;
   const matches = resolution?.subjects?.length ?? 0;
   if (result.telemetry?.status === 'error') {
-    summary = "Can't tell: the telemetry backend did not answer, so this trace may or may not exist.";
+    summary = "Can't tell: this trace could not be loaded. A backend did not answer, or the trace could not be mapped.";
+  } else if (result.caseMatch) {
+    summary = `Can't tell which case is meant: ${result.caseMatch.count} cases match. Pick one from the case list.`;
   } else if (matches > 1) {
     summary = `${matches} subjects match this identifier. Can't tell which one is meant.`;
   } else if (resolution) {
@@ -281,7 +296,7 @@ function renderLookupResult(result) {
   } else {
     summary = "Can't tell which kind this is. Choose one to continue.";
   }
-  const choices = resolution
+  const choices = resolution || result.caseMatch || result.telemetry
     ? ''
     : candidates
         .map(
@@ -290,10 +305,18 @@ function renderLookupResult(result) {
         )
         .join('');
   const subjects = (resolution?.subjects ?? [])
-    .map(
-      (s) =>
-        `<div class="mono">${escapeHtml(s.subjectType)} · ${escapeHtml(s.ref.slice(0, 24))}…</div>`
-    )
+    .map((s) => {
+      const view = views[s.ref] ?? {};
+      const ref = escapeHtml(s.ref);
+      return `
+        <div class="mono">${escapeHtml(s.subjectType)} · ${escapeHtml(s.ref.slice(0, 24))}…</div>
+        <div class="op-fields-row">
+          <button type="button" class="btn btn-sm" data-action="subject-card" data-ref="${ref}">Subject card</button>
+          <button type="button" class="btn btn-sm" data-action="subject-history" data-ref="${ref}">Request history</button>
+        </div>
+        ${renderCard(view.card)}
+        ${renderHistory(view.history, compareIds)}`;
+    })
     .join('');
   return `
     <div class="info-card" role="status">
@@ -301,6 +324,7 @@ function renderLookupResult(result) {
       <div>${escapeHtml(summary)}</div>
       ${choices ? `<div class="op-fields-row">${choices}</div>` : ''}
       ${subjects}
+      ${renderComparison(comparison)}
     </div>
   `;
 }
@@ -310,7 +334,10 @@ function renderLookupResult(result) {
  * @param {HTMLElement} container
  * @param {{ activeCase: any, lookupQuery?: string }} state
  */
-export function renderTraceView(container, { activeCase, lookupQuery = '', lookupResult = null }) {
+export function renderTraceView(
+  container,
+  { activeCase, lookupQuery = '', lookupResult = null, subjectViews = {}, compareIds = [], comparison = null }
+) {
   if (!activeCase) {
     container.innerHTML = '<div class="empty-state">Select a case to inspect its trace hops and correlated logs.</div>';
     return;
@@ -407,7 +434,11 @@ export function renderTraceView(container, { activeCase, lookupQuery = '', looku
           <span class="mono">Trace ${escapeHtml(activeCase.traceId)}</span>
           <span class="badge ${statusTone}">${escapeHtml(statusText)} · ${escapeHtml(formatDurationMs(activeCase.totalDurationMs))}</span>
           <span class="badge b-slate">Masked</span>
-          <span class="badge b-blue">Map verified · ${escapeHtml(shortSha(activeCase.commitSha))}</span>
+          ${
+            activeCase.mapCommitVerified === false
+              ? `<span class="badge b-amber">Map commit unverified · ${escapeHtml(shortSha(activeCase.commitSha))}</span>`
+              : `<span class="badge b-blue">Map verified · ${escapeHtml(shortSha(activeCase.commitSha))}</span>`
+          }
         </div>
         <div class="subbar-meta">${escapeHtml(activeCase.subtitle || `${activeCase.appId} · ${activeCase.branchLabel} · ${activeCase.source}`)}</div>
       </div>
@@ -426,7 +457,7 @@ export function renderTraceView(container, { activeCase, lookupQuery = '', looku
       </form>
     </div>
 
-    ${renderLookupResult(lookupResult)}
+    ${renderLookupResult(lookupResult, subjectViews, compareIds, comparison)}
 
     <div class="split-2col">
       <div class="pane-left">

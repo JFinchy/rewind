@@ -7,6 +7,7 @@ import {
   showToast,
   writeHashState,
 } from './lib/dom.js';
+import { lookupState } from './lib/lookup-state.js';
 import { initHistoryView, renderHistoryView } from './lenses/history.js';
 import { initPrView, renderPrView } from './lenses/pr.js';
 import { initStageView, renderStageView } from './lenses/stage.js';
@@ -56,6 +57,9 @@ const state = {
   paletteIdx: 0,
   lookupQuery: '',
   lookupResult: null,
+  subjectViews: {},
+  compareIds: [],
+  comparison: null,
 };
 
 let lookupSeq = 0;
@@ -283,6 +287,16 @@ function syncDefaultsForCase(activeCase, preferredStepId) {
   }
 }
 
+/** Drops the lookup card and invalidates every request made from it. */
+function clearLookup() {
+  lookupSeq += 1;
+  state.lookupQuery = '';
+  state.lookupResult = null;
+  state.subjectViews = {};
+  state.compareIds = [];
+  state.comparison = null;
+}
+
 /**
  * Loads a case by ID (from cache unless force=true) and updates active state.
  * @param {string} caseId
@@ -302,6 +316,8 @@ async function loadCase(caseId, opts = {}) {
     }
   }
   if (!loaded) return null;
+  // Another case: the subject on screen no longer belongs to what is shown.
+  if (state.caseId !== null && state.caseId !== loaded.id) clearLookup();
   state.caseId = loaded.id;
   state.foldedNodeIds = new Set();
   syncDefaultsForCase(loaded, opts.preferredStepId);
@@ -452,6 +468,9 @@ function renderActiveLens() {
         activeCase,
         lookupQuery: state.lookupQuery,
         lookupResult: state.lookupResult,
+        subjectViews: state.subjectViews,
+        compareIds: state.compareIds,
+        comparison: state.comparison,
       });
     }
   } else if (state.lens === 'step') {
@@ -661,6 +680,19 @@ function handleResetSandbox() {
   showToast('Restored captured trace.', 'info');
 }
 
+/** Makes a case returned by a lookup or a history row the active one. */
+function showCase(foundCase) {
+  stopStagePlayback();
+  cancelPendingSandboxFork();
+  state.caseCache.set(foundCase.id, foundCase);
+  if (!state.cases.some((c) => c.id === foundCase.id)) {
+    state.cases.push(foundCase);
+  }
+  state.caseId = foundCase.id;
+  state.foldedNodeIds = new Set();
+  syncDefaultsForCase(foundCase);
+}
+
 /**
  * Looks up any identifier via GET /api/lookup. The identifier is sent in a
  * header so it never appears in a URL, and is dropped from state when sensitive.
@@ -668,36 +700,22 @@ function handleResetSandbox() {
  * @param {string} [kind] Kind the engineer chose when detection was not exact.
  */
 async function handleTraceLookup(query, kind) {
-  const seq = ++lookupSeq;
+  clearLookup();
+  const seq = lookupSeq;
+  // Render now, so the previous answer is not shown while this one is pending.
+  renderActiveLens();
   const suffix = kind ? `?kind=${encodeURIComponent(kind)}` : '';
-  state.lookupQuery = '';
-  state.lookupResult = null;
   try {
     const data = await fetchJson(`/api/lookup${suffix}`, {
       headers: { 'x-rewind-identifier': encodeURIComponent(query) },
     });
     if (seq !== lookupSeq) return;
-    const sensitive = (data.detection?.candidates ?? []).some((c) => c.sensitive);
-    state.lookupQuery = sensitive ? '' : query;
-    const foundCase = data.case;
-    if (!foundCase) {
-      // The value is kept only while a kind still has to be chosen.
-      state.lookupResult =
-        data.resolution || data.telemetry ? data : { ...data, query };
-      renderActiveLens();
-      return;
+    Object.assign(state, lookupState(query, data));
+    if (data.case) {
+      showCase(data.case);
+      const matchInfo = data.matchedBy ? ` (matched by ${data.matchedBy})` : '';
+      showToast(`Loaded ${data.case.title || data.case.id}${matchInfo}.`, 'ok');
     }
-    stopStagePlayback();
-    cancelPendingSandboxFork();
-    state.caseCache.set(foundCase.id, foundCase);
-    if (!state.cases.some((c) => c.id === foundCase.id)) {
-      state.cases.push(foundCase);
-    }
-    state.caseId = foundCase.id;
-    state.foldedNodeIds = new Set();
-    syncDefaultsForCase(foundCase);
-    const matchInfo = data.matchedBy ? ` (matched by ${data.matchedBy})` : '';
-    showToast(`Loaded ${foundCase.title || foundCase.id}${matchInfo}.`, 'ok');
     renderActiveLens();
   } catch (err) {
     if (seq !== lookupSeq) return;
@@ -705,6 +723,85 @@ async function handleTraceLookup(query, kind) {
     showToast(`Lookup failed: ${msg}`, 'err');
     renderActiveLens();
   }
+}
+
+/**
+ * Loads a subject's card or history, ignoring answers that arrive late.
+ * @param {string} ref
+ * @param {'card' | 'history'} part
+ */
+async function handleSubject(ref, part) {
+  const generation = lookupSeq;
+  const view = (state.subjectViews[ref] ??= {});
+  const request = { loading: true };
+  view[part] = request;
+  renderActiveLens();
+  const stale = () => generation !== lookupSeq || view[part] !== request;
+  try {
+    const hex = encodeURIComponent(ref.slice(ref.indexOf(':') + 1));
+    const data = await fetchJson(`/api/subjects/${hex}/${part}`);
+    if (stale()) return;
+    view[part] = { data: data[part] };
+  } catch (err) {
+    if (stale()) return;
+    view[part] = { error: err instanceof Error ? err.message : 'Request failed' };
+  }
+  renderActiveLens();
+}
+
+let rowSeq = 0;
+
+/**
+ * Opens a history row in Step-Through, or plays it back in the Visual Stage.
+ * @param {string} traceId
+ * @param {'case' | 'replay'} mode
+ */
+async function handleOpenRow(traceId, mode) {
+  const generation = lookupSeq;
+  const seq = ++rowSeq;
+  const stale = () => generation !== lookupSeq || seq !== rowSeq;
+  try {
+    const data = await fetchJson(`/api/traces/${encodeURIComponent(traceId)}/${mode}`);
+    if (stale()) return;
+    showCase(data.case);
+    if (mode === 'replay') showToast('Playing back the captured trace. Nothing is re-sent.', 'info');
+    switchLens(mode === 'replay' ? 'stage' : 'step');
+  } catch (err) {
+    if (stale()) return;
+    showToast(err instanceof Error ? err.message : 'Unable to open the request', 'err');
+    renderActiveLens();
+  }
+}
+
+/**
+ * Selects a history row; the second selection compares the two.
+ * @param {string} traceId
+ */
+async function handleCompare(traceId) {
+  state.compareIds = state.compareIds.includes(traceId)
+    ? state.compareIds.filter((id) => id !== traceId)
+    : [...state.compareIds, traceId].slice(-2);
+  state.comparison = null;
+  const [left, right] = state.compareIds;
+  if (!right) {
+    renderActiveLens();
+    return;
+  }
+  const generation = lookupSeq;
+  const request = { loading: true };
+  state.comparison = request;
+  renderActiveLens();
+  const stale = () => generation !== lookupSeq || state.comparison !== request;
+  try {
+    const params = new URLSearchParams({ left, right });
+    const data = await fetchJson(`/api/compare?${params.toString()}`);
+    if (stale()) return;
+    state.comparison = { data: data.comparison };
+  } catch (err) {
+    if (stale()) return;
+    state.comparison = { error: err instanceof Error ? err.message : 'Comparison failed' };
+  }
+  renderActiveLens();
 }
 
 /**
@@ -887,6 +984,9 @@ function bindEvents() {
       onJumpLens: (lens, entryPointId) => switchLens(lens, { entryPointId }),
       onTraceLookup: (query, kind) => void handleTraceLookup(query, kind),
       getLookupQuery: () => state.lookupResult?.query ?? '',
+      onSubject: (ref, part) => void handleSubject(ref, part),
+      onOpenRow: (traceId, mode) => void handleOpenRow(traceId, mode),
+      onCompare: (traceId) => void handleCompare(traceId),
     });
   }
 
