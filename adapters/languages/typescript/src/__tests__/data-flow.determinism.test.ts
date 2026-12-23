@@ -224,8 +224,19 @@ const handlers: any = {};
     ['a cast comma eval', "(<any>(0, eval))('sink(p)');"],
     ['eval on the global object', "globalThis.eval('sink(p)');"],
     ['a meta property', 'sink(import.meta); import.meta.hot(p);'],
+    ['a call inside an instantiation expression', 'const f = p.make(p)<string>;'],
+    ['an instantiation expression alone', 'p.save<string>;'],
+    ['a using declaration', 'using r = p; sink(q);'],
+    ['a using declaration of nothing passed on', 'using r = open();'],
+    ['an await using declaration', 'await using r = p;'],
   ])('is never complete with %s', async (_name, body) => {
     expect(source(await send(body), 'send', 'p').complete).toBe(false);
+  });
+
+  it('records the call inside an instantiation expression', async () => {
+    const got = source(await send('const f = two(p, q)<string>;'), 'send', 'p');
+    expect(reached(got)).toEqual(['two.a']);
+    expect(got.complete).toBe(false);
   });
 
   it('lists what a wrapped method is called on', async () => {

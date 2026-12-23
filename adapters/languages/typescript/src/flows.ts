@@ -369,9 +369,14 @@ export function extractFlows(
         return;
       }
       // Declarations of types alone run nothing.
-      if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return;
+      // `f(x)<T>` counts as a type node, yet it evaluates its expression.
+      const typeOnly = ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node);
+      if (typeOnly || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return;
       if (node.kind > ts.SyntaxKind.LastToken && !MODELLED.has(node.kind)) {
         flag(node, 'a construct is not followed');
+      }
+      if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Using) !== 0) {
+        flag(node, 'a `using` declaration calls a dispose method');
       }
       if (ts.isBindingElement(node) && node.initializer !== undefined) {
         flag(node, 'a default value is not followed');
