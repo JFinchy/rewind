@@ -1,0 +1,28 @@
+{
+  "name": "@rewind/adapter-node-inspector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@rewind/adapter-go": "*",
+    "@rewind/adapter-tauri-rust": "*",
+    "@rewind/adapter-typescript": "*",
+    "@rewind/core-model": "*",
+    "@rewind/evidence-engine": "*",
+    "@rewind/map-builder": "*",
+    "@rewind/masker": "*",
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "build": "tsc -b tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit"
+  }
+}

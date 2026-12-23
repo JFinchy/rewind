@@ -1801,8 +1801,9 @@ export function validateRuntimeRecording(value: unknown): ValidationResult<Runti
     return Array.isArray(v) ? v : [];
   };
   const count = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 1;
-  /** Paths, names and ids: printable, and nothing that could be an address. */
-  const PLAIN = /^[^\u0000-\u001f@]{1,400}$/;
+  /** Printable. Function names and watch paths also hold no `@`, as an address would. */
+  const PLAIN = /^[^\u0000-\u001f]{1,400}$/;
+  const NAME = /^[^\u0000-\u001f@]{1,400}$/;
 
   const top = record(value, '$', [
     'format', 'version', 'source', 'appId', 'commitSha', 'mapContentHash',
@@ -1829,12 +1830,12 @@ export function validateRuntimeRecording(value: unknown): ValidationResult<Runti
     check(text(frame['file'], PLAIN), `${path}.file`);
     check(count(frame['line']), `${path}.line`);
     check(count(frame['column']), `${path}.column`);
-    check(text(frame['functionName'], PLAIN), `${path}.functionName`);
+    check(text(frame['functionName'], NAME), `${path}.functionName`);
     list(frame['watches'], `${path}.watches`).forEach((entry, j) => {
       const at = `${path}.watches[${String(j)}]`;
       const watch = record(entry, at, ['path', 'status', 'type', 'value', 'sameValueGroup']);
       if (watch === undefined) return;
-      check(text(watch['path'], PLAIN), `${at}.path`);
+      check(text(watch['path'], NAME), `${at}.path`);
       check(WATCH_STATUSES.includes(watch['status'] as never), `${at}.status`);
       if (watch['type'] !== undefined) {
         check(WATCH_VALUE_TYPES.includes(watch['type'] as never), `${at}.type`);
@@ -1845,7 +1846,7 @@ export function validateRuntimeRecording(value: unknown): ValidationResult<Runti
       if (watch['value'] === undefined) return;
       const shown = record(watch['value'], `${at}.value`, ['key', 'state', 'display']);
       if (shown === undefined) return;
-      check(text(shown['key'], PLAIN), `${at}.value.key`);
+      check(text(shown['key'], NAME), `${at}.value.key`);
       check(
         (shown['state'] === 'masked' && shown['display'] === '[masked]') ||
           (shown['state'] === 'absent' && shown['display'] === '[absent]'),

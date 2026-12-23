@@ -1,0 +1,19 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "references": [
+    { "path": "../../../packages/core-model" },
+    { "path": "../../../packages/evidence-engine" },
+    { "path": "../../../packages/map-builder" },
+    { "path": "../../../packages/masker" },
+    { "path": "../../languages/typescript" },
+    { "path": "../../languages/tauri-rust" },
+    { "path": "../../languages/go" }
+  ],
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/__tests__/**"]
+}

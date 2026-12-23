@@ -20,6 +20,7 @@
     { "path": "adapters/domain/example-bookshop" },
     { "path": "adapters/incident/pagerduty" },
     { "path": "adapters/deploys/github" },
+    { "path": "adapters/runtime/node-inspector" },
     { "path": "packages/ui-workbench" },
     { "path": "packages/mcp-server" }
   ]
