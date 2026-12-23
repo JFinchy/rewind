@@ -134,7 +134,12 @@ describe('GitHub deployments adapter', () => {
 });
 
 /** `count` releases served in pages of 100, newest first, all with a next link. */
-function paged(count: number, fail: (url: URL) => number | undefined = () => undefined) {
+function paged(
+  count: number,
+  fail: (url: URL) => number | undefined = () => undefined,
+  /** Ids deleted once page 2 has been asked for. */
+  deleted: readonly number[] = [],
+) {
   const urls: URL[] = [];
   const at = (n: number) => new Date(Date.UTC(2025, 0, 1) + n * 60_000).toISOString();
   const fetchFn = (async (input: string | URL | Request) => {
@@ -147,7 +152,10 @@ function paged(count: number, fail: (url: URL) => number | undefined = () => und
       return new Response(JSON.stringify([succeeded(at(id))]));
     }
     const page = Number(url.searchParams.get('page') ?? '1');
-    const ids = Array.from({ length: count }, (_, i) => count - i).slice((page - 1) * 100, page * 100);
+    const gone = urls.some((u) => u.searchParams.get('page') === '2') ? deleted : [];
+    const ids = Array.from({ length: count }, (_, i) => count - i)
+      .filter((id) => !gone.includes(id))
+      .slice((page - 1) * 100, page * 100);
     return new Response(
       JSON.stringify(ids.map((id) => ({ id, sha: 'a'.repeat(40), created_at: at(id) }))),
       { headers: page * 100 < count ? { link: '<http://evil.example/next>; rel="next"' } : {} },
@@ -165,7 +173,7 @@ describe('paging through releases', () => {
     const result = await adapter.listDeployments(query);
     expect(result).toMatchObject({ status: 'ok', truncated: false });
     if (result.status === 'ok') expect(result.deployments).toHaveLength(150);
-    expect(lists(urls).map((u) => u.searchParams.get('page'))).toEqual([null, '2']);
+    expect(lists(urls).map((u) => u.searchParams.get('page'))).toEqual([null, '2', null]);
     expect(urls.every((u) => u.host === '127.0.0.1:1')).toBe(true);
   });
 
@@ -174,7 +182,23 @@ describe('paging through releases', () => {
     const result = await adapter.listDeployments(query);
     expect(result).toMatchObject({ status: 'ok', truncated: true });
     if (result.status === 'ok') expect(result.deployments).toHaveLength(300);
-    expect(urls).toHaveLength(303);
+    expect(urls).toHaveLength(305);
+  });
+
+  it('is truncated when a deletion between pages skips a release', async () => {
+    // Deleting 150 moves 50 up to page 1, which was already read.
+    const { adapter } = paged(150, undefined, [150]);
+    const result = await adapter.listDeployments(query);
+    expect(result).toMatchObject({ status: 'ok', truncated: true });
+    if (result.status === 'ok') expect(result.deployments.some((d) => d.deploymentId === '50')).toBe(false);
+  });
+
+  it('is truncated when an earlier page cannot be read again', async () => {
+    let first = 0;
+    const { adapter } = paged(150, (u) =>
+      u.pathname.endsWith('deployments') && !u.searchParams.has('page') && (first += 1) > 1 ? 500 : undefined,
+    );
+    expect(await adapter.listDeployments(query)).toMatchObject({ status: 'ok', truncated: true });
   });
 
   it.each([403, 429, 500])('is truncated when a later page answers HTTP %i', async (status) => {

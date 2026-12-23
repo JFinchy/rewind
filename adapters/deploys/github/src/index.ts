@@ -16,7 +16,7 @@ const ENVIRONMENT_RE = /^[A-Za-z0-9_.-]+$/;
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 /**
  * Each release costs one more request for its statuses, so one listing makes at
- * most {@link MAX_PAGES} + {@link MAX_RELEASES} requests.
+ * most 2 x {@link MAX_PAGES} - 1 + {@link MAX_RELEASES} requests.
  */
 const MAX_RELEASES = 300;
 const PAGE_SIZE = 100;
@@ -102,19 +102,21 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
       let unread = false;
       let more = false;
       const byId = new Map<string, { item: Item; id: string; startedAt: string }>();
+      const pageAt = (page: number) =>
+        `${root}?environment=${encodeURIComponent(query.environment)}&per_page=${String(PAGE_SIZE)}` +
+        (page === 1 ? '' : `&page=${String(page)}`);
+      const idsRead: string[] = [];
       // Page addresses are built here; a `Link` header only says there is more.
       for (let page = 1; page <= MAX_PAGES; page += 1) {
         try {
-          const listed = await getList(
-            `${root}?environment=${encodeURIComponent(query.environment)}&per_page=${String(PAGE_SIZE)}` +
-              (page === 1 ? '' : `&page=${String(page)}`),
-          );
+          const listed = await getList(pageAt(page));
           const read = listed.items.map((item) => {
             if (!Number.isSafeInteger(item['id'])) throw new Error('Release source sent a bad id');
             return { item, id: String(item['id']), startedAt: time(item['created_at']) };
           });
           // A release made while paging shifts the list and repeats an entry.
           for (const release of read) byId.set(release.id, release);
+          idsRead.push(read.map((release) => release.id).join());
           more = listed.more;
         } catch (error) {
           if (page === 1) throw error;
@@ -122,6 +124,16 @@ export function createGitHubDeploysAdapter(options: GitHubDeploysOptions = {}): 
           break;
         }
         if (!more) break;
+      }
+      // A deletion between two pages moves an entry onto one already read, so
+      // it is never listed. It shows as an earlier page having changed.
+      for (let page = 1; page < idsRead.length && !unread; page += 1) {
+        try {
+          const again = await getList(pageAt(page));
+          unread = again.items.map((item) => String(item['id'])).join() !== idsRead[page - 1];
+        } catch {
+          unread = true;
+        }
       }
       const all = [...byId.values()].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
       const newest = all.slice(0, MAX_RELEASES);
