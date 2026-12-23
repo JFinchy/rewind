@@ -18,6 +18,7 @@ import {
 } from '@rewind/adapter-request-history';
 import { createTempoAdapter } from '@rewind/adapter-tempo';
 import {
+  declaredServices,
   searchableSubjectValue,
   validateCodeMap,
   validateHistoryLedger,
@@ -595,6 +596,7 @@ export function createWorkbenchServer(
   const sensitivePatterns = sensitivePatternsOf(options?.domainPack);
   // Every masker that ingests telemetry knows the pack's sensitive formats.
   const newMasker = () => createSessionMasker({ sensitivePatterns });
+  const servicesOf = (appId: string) => declaredServices(options?.domainPack?.manifest, appId);
   // One masker for imports and fetched traces: history and journeys match on
   // its fingerprints.
   const importMasker = createSessionMasker({
@@ -765,7 +767,9 @@ export function createWorkbenchServer(
       verdict({
         traceId: trace.traceId,
         trace,
-        ...(built.unmapped === true ? {} : { map: built.codeMap }),
+        ...(built.unmapped === true
+          ? {}
+          : { map: built.codeMap, services: servicesOf(built.codeMap.manifest.appId) }),
         logs,
         logsIncomplete,
       }),
@@ -865,6 +869,7 @@ export function createWorkbenchServer(
         logs: lokiLogs,
         map: templateCase.codeMap,
         manifest: templateCase.codeMap.manifest,
+        services: servicesOf(templateCase.codeMap.manifest.appId),
         logsIncomplete,
       });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   SCHEMA_VERSION,
+  declaredServices,
   searchableSubjectValue,
   validateDomainPackManifest,
   type DomainPackManifest,
@@ -35,9 +36,9 @@ describe('searchable subject values', () => {
   });
 });
 
-describe('manifest card and history declarations', () => {
-  const ok = (change: object) => validateDomainPackManifest({ ...manifest, ...change }).ok;
+const ok = (change: object) => validateDomainPackManifest({ ...manifest, ...change }).ok;
 
+describe('manifest card and history declarations', () => {
   it('accepts the declarations', () => {
     expect(ok({})).toBe(true);
   });
@@ -111,5 +112,29 @@ describe('manifest card and history declarations', () => {
     expect(ok({ history: { attribute: 'a', identifierKind: 'email' } })).toBe(false);
     expect(ok({ history: { attribute: 'a', identifierKind: 'nope' } })).toBe(false);
     expect(ok({ history: { attribute: 'a b', identifierKind: 'id' } })).toBe(false);
+  });
+});
+
+describe('declared app services', () => {
+  const app = { appId: 'shop', services: ['shop-web', 'shop-api'] };
+
+  it('accepts plain names, one app each', () => {
+    expect(ok({ appServices: [app] })).toBe(true);
+    expect(declaredServices({ ...(manifest as DomainPackManifest), appServices: [app] }, 'shop')).toEqual(app.services);
+    expect(declaredServices({ ...(manifest as DomainPackManifest), appServices: [app] }, 'other')).toEqual([]);
+  });
+
+  it.each([
+    ['not a list', app],
+    ['no services', [{ appId: 'shop', services: [] }]],
+    ['no app', [{ services: ['shop-web'] }]],
+    ['a masked name', [{ appId: 'shop', services: ['[masked]'] }]],
+    ['a pattern', [{ appId: 'shop', services: ['shop-*'] }]],
+    ['a name that is not text', [{ appId: 'shop', services: [null] }]],
+    ['one name in two apps', [app, { appId: 'other', services: ['shop-api'] }]],
+    ['one app twice', [app, { appId: 'shop', services: ['x'] }]],
+    ['an unknown key', [{ ...app, extra: true }]],
+  ])('rejects %s', (_name, appServices) => {
+    expect(ok({ appServices })).toBe(false);
   });
 });

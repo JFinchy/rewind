@@ -730,6 +730,23 @@ const DOMAIN_PACK_MANIFEST_SCHEMA: JsonSchemaDocument = {
         },
       },
     },
+    appServices: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['appId', 'services'],
+        properties: {
+          appId: { type: 'string', minLength: 1 },
+          services: {
+            type: 'array',
+            minItems: 1,
+            uniqueItems: true,
+            items: { type: 'string', pattern: '^[A-Za-z0-9_.-]+$' },
+          },
+        },
+      },
+    },
     incidentServices: {
       type: 'array',
       items: {

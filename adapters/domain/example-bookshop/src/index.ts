@@ -52,6 +52,7 @@ export const BOOKSHOP_MANIFEST: DomainPackManifest = {
     identifierKind: 'customer_id',
     service: 'bookshop-web',
   },
+  appServices: [{ appId: 'bookshop', services: ['bookshop-web', 'bookshop-api'] }],
   journeys: [
     {
       id: 'buy-a-book',

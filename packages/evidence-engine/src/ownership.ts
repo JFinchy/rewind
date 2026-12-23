@@ -28,6 +28,17 @@ function serviceOf(attributes: readonly MaskedField[]): ServiceName {
 
 const same = (name: ServiceName, entry: ServiceName) => name !== null && name === entry;
 
+/**
+ * The entry's own service, or, when the pack declares the entry's service and
+ * this one as the same app, that one. Only readable names can be declared.
+ */
+function sameApp(name: ServiceName, entry: ServiceName, declared: ReadonlySet<string>): boolean {
+  if (same(name, entry)) return true;
+  const isDeclared = (n: ServiceName) =>
+    typeof n === 'string' && n.startsWith('name:') && declared.has(n.slice('name:'.length));
+  return isDeclared(name) && isDeclared(entry);
+}
+
 /** Two names that can be compared, and differ. Anything hidden proves nothing. */
 function differs(name: ServiceName, entry: ServiceName): boolean {
   if (typeof name !== 'string' || typeof entry !== 'string') return false;
@@ -95,7 +106,7 @@ export function requestConflict(
 }
 
 export interface RequestRecords {
-  /** Spans descending from an entry span without naming another service. */
+  /** Spans descending from an entry span without naming another app's service. */
   readonly spanIds: ReadonlySet<string>;
   /** Its own log lines. */
   readonly logs: readonly TelemetryLog[];
@@ -112,13 +123,17 @@ export interface RequestRecords {
  * id, when every span in the trace is. A line is foreign only when its span is
  * in the trace, another service is positively recorded and nothing says it is
  * ours. With no entry
- * span, no line of a trace that has spans is anyone's.
+ * span, no line of a trace that has spans is anyone's. `services` are the names
+ * the pack declares for the app: with the entry's among them, the others count
+ * as the entry's own.
  */
 export function requestRecords(
   trace: NormalizedTrace,
   logs: readonly TelemetryLog[],
   entrySpans: readonly TelemetrySpan[],
+  services: readonly string[] = [],
 ): RequestRecords {
+  const declared = new Set(services);
   const spanById = new Map(
     trace.spans.filter((s) => s.traceId === trace.traceId).map((s) => [s.spanId, s]),
   );
@@ -139,8 +154,8 @@ export function requestRecords(
         break;
       }
       const name = serviceOf(span.attributes);
-      if (name !== undefined && !same(name, entry)) otherNamed = true;
-      if (differs(name, entry)) foreignSpanIds.add(id);
+      if (name !== undefined && !sameApp(name, entry, declared)) otherNamed = true;
+      if (differs(name, entry) && !sameApp(name, entry, declared)) foreignSpanIds.add(id);
       span = span.parentSpanId === undefined ? undefined : spanById.get(span.parentSpanId);
     }
   }
@@ -152,15 +167,15 @@ export function requestRecords(
     if (log.traceId !== trace.traceId) continue;
     const name = serviceOf(log.attributes);
     // As for spans: under an unnamed entry span, a named line is not ours.
-    const agrees = name === undefined || same(name, entry);
+    const agrees = name === undefined || sameApp(name, entry, declared);
     const spanId = log.spanId;
     if (spanId !== undefined && spanIds.has(spanId)) {
       if (agrees) own.push(log);
       else unattributed += 1;
     } else if (spanId !== undefined && foreignSpanIds.has(spanId)) {
-      if (same(name, entry)) unattributed += 1;
+      if (sameApp(name, entry, declared)) unattributed += 1;
       else foreign += 1;
-    } else if (spanId !== undefined && spanById.has(spanId) && differs(name, entry)) {
+    } else if (spanId !== undefined && spanById.has(spanId) && differs(name, entry) && !agrees) {
       foreign += 1;
     } else if (spanId === undefined && spanIds.size === spanById.size && agrees) {
       own.push(log);

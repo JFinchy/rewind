@@ -127,6 +127,23 @@ export interface HistoryDeclaration {
   readonly service?: string;
 }
 
+/** Service names that together are one app, as its own telemetry records them. */
+export interface AppServiceDeclaration {
+  readonly appId: string;
+  readonly services: readonly string[];
+}
+
+/**
+ * The service names a pack declares for one app, or none. Spans and logs of
+ * these count like the entry's own service, when the entry's is among them.
+ */
+export function declaredServices(
+  manifest: DomainPackManifest | undefined,
+  appId: string,
+): readonly string[] {
+  return manifest?.appServices?.find((a) => a.appId === appId)?.services ?? [];
+}
+
 /** Serializable description of a domain pack. Contains no real subject data. */
 export interface DomainPackManifest {
   readonly schemaVersion: SchemaVersion;
@@ -137,6 +154,7 @@ export interface DomainPackManifest {
   readonly history?: HistoryDeclaration;
   readonly journeys?: readonly JourneyDefinition[];
   readonly incidentServices?: readonly IncidentServiceDeclaration[];
+  readonly appServices?: readonly AppServiceDeclaration[];
 }
 
 /** Port: recognizes one identifier kind. Implementations must be pure. */

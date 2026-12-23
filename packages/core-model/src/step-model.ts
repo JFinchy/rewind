@@ -123,6 +123,8 @@ export interface StepThroughInput {
   readonly entryPointId?: string;
   /** Logs could not all be read: a missing one may contradict what was seen. */
   readonly logsIncomplete?: boolean;
+  /** Service names the pack declares for the map's app. */
+  readonly services?: readonly string[];
 }
 
 /** Function contract for reconciling a normalized trace against a code map. */

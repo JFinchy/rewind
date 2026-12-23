@@ -37,6 +37,8 @@ export interface VerdictInput {
   readonly logs?: readonly TelemetryLog[];
   /** Logs could not all be read: claims are weakened. */
   readonly logsIncomplete?: boolean;
+  /** Service names the pack declares for the map's app. */
+  readonly services?: readonly string[];
 }
 
 const DEPENDENCY_RULE_RE = /^ev-(R3_HTTP_EGRESS_SPAN|R4_DB_QUERY_SPAN|R5_IPC_INVOKE_SPAN)-/;
@@ -98,7 +100,7 @@ export function verdict(input: VerdictInput): Verdict {
   const allLogs = mergeAndDeduplicateLogs(trace.logs, input.logs ?? []).filter(
     (l) => l.traceId === trace.traceId,
   );
-  const records = requestRecords(trace, allLogs, entrySpans);
+  const records = requestRecords(trace, allLogs, entrySpans, input.services);
   const own = records.spanIds;
   const ownLogList = records.logs;
   // The rules see only this request's records: they stop at the first match, so
@@ -109,6 +111,7 @@ export function verdict(input: VerdictInput): Verdict {
     map,
     manifest: map.manifest,
     entryPointId: entry.id,
+    ...(input.services !== undefined ? { services: input.services } : {}),
     ...(input.logsIncomplete === true ? { logsIncomplete: true } : {}),
   });
 

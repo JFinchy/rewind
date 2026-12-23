@@ -372,7 +372,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
   const conflict = requestConflict(input.trace, entryPoint, matchedEntrySpans);
   if (conflict !== undefined) warnings.push(conflict);
   const entrySpans = conflict === undefined ? matchedEntrySpans : [];
-  const records = requestRecords(input.trace, mergedLogs, entrySpans);
+  const records = requestRecords(input.trace, mergedLogs, entrySpans, input.services);
   const ownLogs = records.logs;
   const setAside = records.foreign + records.unattributed;
   if (setAside > 0) {

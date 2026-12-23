@@ -1484,6 +1484,7 @@ const DOMAIN_PACK_KEYS: ReadonlySet<string> = new Set([
   'history',
   'journeys',
   'incidentServices',
+  'appServices',
 ]);
 
 const JOURNEY_KEYS: ReadonlySet<string> = new Set([
@@ -1540,6 +1541,43 @@ function checkIncidentServices(value: unknown, errors: ValidationError[]): void 
       pushError(errors, `${path}.incidentServiceId`, 'Duplicate service');
     }
     seen.add(item['incidentServiceId']);
+  });
+}
+
+/** A name can be in one app only, or two apps' records would be one. */
+function checkAppServices(value: unknown, errors: ValidationError[]): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    pushError(errors, '$.appServices', 'Must be an array');
+    return;
+  }
+  const apps = new Set<unknown>();
+  const names = new Set<unknown>();
+  value.forEach((item: unknown, i) => {
+    const path = `$.appServices[${String(i)}]`;
+    if (!isPlainRecord(item)) {
+      pushError(errors, path, 'Must be an object');
+      return;
+    }
+    checkNoUnknownKeys(item, new Set(['appId', 'services']), path, errors);
+    const appId = checkNonEmptyString(item, 'appId', path, errors);
+    if (apps.has(appId)) pushError(errors, `${path}.appId`, 'Duplicate app');
+    apps.add(appId);
+    const services = item['services'];
+    if (!Array.isArray(services) || services.length === 0) {
+      pushError(errors, `${path}.services`, 'Must be a non-empty array');
+      return;
+    }
+    services.forEach((name: unknown, j) => {
+      const at = `${path}.services[${String(j)}]`;
+      // Plain names only, so none can equal a masked or partly masked value.
+      if (typeof name !== 'string' || !ATTRIBUTE_NAME_RE.test(name)) {
+        pushError(errors, at, 'Must be a plain name');
+        return;
+      }
+      if (names.has(name)) pushError(errors, at, 'A service is declared once');
+      names.add(name);
+    });
   });
 }
 
@@ -1622,6 +1660,7 @@ export function validateDomainPackManifest(
   checkHistory(value['history'], kinds, errors);
   checkJourneys(value['journeys'], errors);
   checkIncidentServices(value['incidentServices'], errors);
+  checkAppServices(value['appServices'], errors);
   return makeResult(value, errors);
 }
 
