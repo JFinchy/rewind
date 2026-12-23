@@ -14,7 +14,7 @@ import type {
   StepStaleness,
   TelemetrySpan,
 } from '@rewind/core-model';
-import { compareUtf16, evaluateEntrySpanMatch, getAllowedAttr } from './rules.js';
+import { compareUtf16, evaluateEntrySpanMatch } from './rules.js';
 
 const HTTP_STATUS_KEYS = ['http.response.status_code', 'http.status_code'];
 const MAX_SUGGESTIONS = 5;
@@ -28,11 +28,18 @@ export interface ObserveRequestInput {
 }
 
 function spanOutcome(span: TelemetrySpan): RequestOutcome {
-  const code = HTTP_STATUS_KEYS.map((key) => getAllowedAttr(span.attributes, key)).find(
-    (value) => value !== undefined && /^[1-5]\d\d$/.test(value),
+  const recorded = span.attributes.filter(
+    (a) => HTTP_STATUS_KEYS.includes(a.key) && a.state !== 'absent',
   );
-  if (span.statusCode === 'error' || (code !== undefined && Number(code) >= 400)) return 'failed';
-  return span.statusCode === 'ok' || code !== undefined ? 'succeeded' : 'unrecorded';
+  const codes = recorded.map((a) =>
+    a.state === 'allowed' && /^[1-5]\d\d$/.test(a.display) ? Number(a.display) : undefined,
+  );
+  if (span.statusCode === 'error' || codes.some((c) => c !== undefined && c >= 400)) {
+    return 'failed';
+  }
+  // A hidden status may be a failure, so it blocks any claim of success.
+  if (codes.includes(undefined)) return 'unrecorded';
+  return span.statusCode === 'ok' || codes.length > 0 ? 'succeeded' : 'unrecorded';
 }
 
 function startOf(trace: NormalizedTrace): string | undefined {

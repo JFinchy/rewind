@@ -126,6 +126,12 @@ describe('observing the entry point of a request', () => {
     // Corruption twin.
     const bad = { ...status, attributes: [...status.attributes, field('http.status_code', 'x500')] };
     expect(observe(trace([bad])).outcome).toBe('unrecorded');
+    // A hidden status may be a failure, even where the span says ok.
+    const hidden = { key: 'http.status_code', state: 'masked' as const, display: '[masked]' };
+    const ok = span('GET /books');
+    expect(observe(trace([{ ...ok, attributes: [...ok.attributes, hidden] }])).outcome).toBe(
+      'unrecorded',
+    );
   });
 });
 
