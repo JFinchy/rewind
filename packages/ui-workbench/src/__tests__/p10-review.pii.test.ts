@@ -58,6 +58,18 @@ describe('journey impact', () => {
     expect(renderImpact({ data: partly })).toContain("Can't tell about: POST /gone");
   });
 
+  it("is can't tell when no code can be followed from a shared symbol", async () => {
+    const found = await twoPosts(['helper.ts']);
+    const moved = {
+      ...found,
+      codeMap: {
+        ...found.codeMap,
+        nodes: found.codeMap.nodes.map((n) => ({ ...n, location: { file: n.location.file, line: 9 } })),
+      },
+    };
+    expect(journeyImpact(moved, journeys('POST /pay')).status).toBe('cant_tell');
+  });
+
   it("is can't tell when every journey belongs to another app", async () => {
     const other = journeys('POST /pay').map((j) => ({ ...j, appId: 'elsewhere' }));
     expect(journeyImpact(await twoPosts(['pay.ts']), other).status).toBe('cant_tell');

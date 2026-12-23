@@ -26,8 +26,15 @@ export type JourneyImpact =
     }
   | { readonly status: 'cant_tell'; readonly reason: string };
 
-/** The files of an entry point and of everything its code map puts under it. */
-function entryFiles(map: CodeMap, entry: EntryPoint): ReadonlySet<string> {
+/**
+ * The files of an entry point and of everything its code map puts under it.
+ * `followed` is false when no single root node could be found, so only the
+ * entry point's own file is known.
+ */
+function entryFiles(
+  map: CodeMap,
+  entry: EntryPoint,
+): { readonly files: ReadonlySet<string>; readonly followed: boolean } {
   const byId = new Map(map.nodes.map((n) => [n.id, n]));
   const files = new Set([entry.file]);
   const seen = new Set<string>();
@@ -36,6 +43,7 @@ function entryFiles(map: CodeMap, entry: EntryPoint): ReadonlySet<string> {
   // Many handlers share a symbol such as `POST`, so it counts only when unique.
   const named = roots.filter((n) => n.symbol === entry.symbol);
   const queue = (here.length > 0 ? here : named.length === 1 ? named : []).map((n) => n.id);
+  const followed = queue.length > 0;
   for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
     if (seen.has(id)) continue;
     seen.add(id);
@@ -44,7 +52,7 @@ function entryFiles(map: CodeMap, entry: EntryPoint): ReadonlySet<string> {
     files.add(node.location.file);
     queue.push(...node.childrenIds);
   }
-  return files;
+  return { files, followed };
 }
 
 /** The one entry point a step names, by label first; `undefined` for none or several. */
@@ -77,7 +85,10 @@ export function journeyImpact(
         unknownSteps.push(step.label);
         return false;
       }
-      return [...entryFiles(found.codeMap, entry)].some((file) => touched.has(file));
+      const { files, followed } = entryFiles(found.codeMap, entry);
+      const hit = [...files].some((file) => touched.has(file));
+      if (!hit && !followed) unknownSteps.push(step.label);
+      return hit;
     });
     return steps.length === 0
       ? []
