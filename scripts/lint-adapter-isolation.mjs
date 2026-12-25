@@ -5,7 +5,8 @@
  * Enforces AGENTS.md Invariant #7:
  *  - Zero vendor/framework tokens in `packages/core-*` and `packages/evidence-engine`.
  *  - Zero runtime `dependencies` in `packages/core-model/package.json`.
- *  - Zero `node:*` imports in `packages/core-model/src/`.
+ *  - Zero `@rewind/adapter-*` dependencies in `packages/core-*` and `packages/evidence-engine` `package.json`.
+ *  - Zero `node:*` / bare Node builtin or `@rewind/adapter-*` imports in `packages/core-*\/src/` and `packages/evidence-engine/src/`.
  */
 
 import fs from 'node:fs';
@@ -50,6 +51,25 @@ const FORBIDDEN_TOKENS = [
   'angular',
   'svelte',
   'apollo',
+  'jaeger',
+  'gin',
+  'chi',
+  'echo',
+  'fiber',
+  'gorilla',
+  'grpc',
+  'gorm',
+  'sqlx',
+  'pgx',
+  'openfeature',
+  'unleash',
+  'launchdarkly',
+  'honeycomb',
+  'newrelic',
+  'signoz',
+  'sentry',
+  'zipkin',
+  'otlp',
 ];
 
 const FORBIDDEN_TOKEN_SET = new Set(FORBIDDEN_TOKENS);
@@ -90,9 +110,103 @@ const BARE_NODE_BUILTINS = [
   ),
 ].sort((a, b) => b.length - a.length);
 
-const NODE_BUILTIN_IMPORT_PATTERN = new RegExp(
-  `(?:from\\s+|import\\s*\\(?\\s*|require\\s*\\(\\s*)['"](?:node:[^'"]+|${BARE_NODE_BUILTINS.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})['"]`,
-);
+const BARE_NODE_BUILTIN_SET = new Set(BARE_NODE_BUILTINS);
+
+/**
+ * Strip `//` and `/* ... *\/` comments outside string literals while preserving
+ * line breaks so regex match offsets map cleanly to 1-based line numbers.
+ * @param {string} source
+ * @returns {string}
+ */
+function stripCommentsPreservingLines(source) {
+  let out = '';
+  let i = 0;
+  let quote = '';
+
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (quote !== '') {
+      out += ch;
+      if (ch === '\\' && i + 1 < source.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = '';
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      out += '  ';
+      i += 2;
+      while (i < source.length && source[i] !== '\n') {
+        out += source[i] === '\r' ? '\r' : ' ';
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < source.length) {
+        if (source[i] === '*' && source[i + 1] === '/') {
+          out += '  ';
+          i += 2;
+          break;
+        }
+        out += source[i] === '\n' || source[i] === '\r' ? source[i] : ' ';
+        i += 1;
+      }
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+const MODULE_SPECIFIER_PATTERNS = [
+  /\b(?:import|export)\b(?:\s+type\b)?[^;'"`{}]*(?:\{[^}]*\}[^;'"`{}]*)?\bfrom\s*(['"`])([^'"`\r\n]+)\1/g,
+  /\bimport\s+(['"`])([^'"`\r\n]+)\1/g,
+  /\bimport\s*\(\s*(['"`])([^'"`]+)\1/g,
+  /\brequire\s*\(\s*(['"`])([^'"`]+)\1/g,
+  /\bprocess\s*\.\s*getBuiltinModule\s*\(\s*(['"`])([^'"`]+)\1/g,
+];
+
+function isNodeBuiltinSpecifier(specifier) {
+  return (
+    specifier.startsWith('node:') || BARE_NODE_BUILTIN_SET.has(specifier)
+  );
+}
+
+function isAdapterSpecifier(specifier) {
+  return specifier.startsWith('@rewind/adapter-');
+}
+
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index; i += 1) {
+    if (text[i] === '\n') {
+      line += 1;
+    }
+  }
+  return line;
+}
 
 /**
  * Recursively collect files with matching extensions under `dir`.
@@ -191,6 +305,24 @@ if (fs.existsSync(PACKAGES_DIR)) {
     if (!entry.name.startsWith('core-') && entry.name !== 'evidence-engine') {
       continue;
     }
+
+    const pkgJsonPath = path.join(PACKAGES_DIR, entry.name, 'package.json');
+    if (fs.existsSync(pkgJsonPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+      const deps = pkg?.dependencies;
+      if (deps && typeof deps === 'object') {
+        const adapterDeps = Object.keys(deps).filter((dep) =>
+          dep.startsWith('@rewind/adapter-'),
+        );
+        if (adapterDeps.length > 0) {
+          const relPath = path.relative(ROOT_DIR, pkgJsonPath);
+          violations.push(
+            `${relPath}:1: packages/${entry.name} must not depend on adapter packages (found: ${adapterDeps.join(', ')})`,
+          );
+        }
+      }
+    }
+
     const srcDir = path.join(PACKAGES_DIR, entry.name, 'src');
     if (!fs.existsSync(srcDir)) {
       continue;
@@ -202,15 +334,30 @@ if (fs.existsSync(PACKAGES_DIR)) {
     for (const filePath of srcFiles) {
       const relPath = path.relative(ROOT_DIR, filePath);
       const content = fs.readFileSync(filePath, 'utf8');
-      const lines = content.split(/\r?\n/);
-      for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i] ?? '';
-        if (NODE_BUILTIN_IMPORT_PATTERN.test(line)) {
-          violations.push(
-            `${relPath}:${i + 1}: forbidden Node builtin import in packages/${entry.name}/src`,
-          );
+      const stripped = stripCommentsPreservingLines(content);
+      const fileViolations = new Set();
+
+      for (const pattern of MODULE_SPECIFIER_PATTERNS) {
+        pattern.lastIndex = 0;
+        let match = pattern.exec(stripped);
+        while (match !== null) {
+          const specifier = (match[2] ?? '').trim();
+          const lineNum = lineNumberAt(stripped, match.index);
+          if (isNodeBuiltinSpecifier(specifier)) {
+            fileViolations.add(
+              `${relPath}:${lineNum}: forbidden Node builtin import "${specifier}" in packages/${entry.name}/src`,
+            );
+          }
+          if (isAdapterSpecifier(specifier)) {
+            fileViolations.add(
+              `${relPath}:${lineNum}: forbidden adapter import "${specifier}" in packages/${entry.name}/src`,
+            );
+          }
+          match = pattern.exec(stripped);
         }
       }
+
+      violations.push(...fileViolations);
     }
   }
 }

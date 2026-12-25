@@ -19,7 +19,7 @@ rewind/
 │   └── jaeger/                      # Loopback Jaeger v2 all-in-one stack
 ├── packages/
 │   ├── core-model/                  # Pure TS types & JSON schemas (zero runtime deps)
-│   ├── map-builder/                 # Deterministic TS Compiler API mapper via `git archive`
+│   ├── map-builder/                 # Language-agnostic deterministic CodeMap orchestrator via `git archive` (TS, Tauri Rust, Go in `adapters/languages/`)
 │   ├── history-differ/              # 3-tier merge classifier (`git rev-list --first-parent`)
 │   ├── evidence-engine/             # Pure function: stepThrough() + twin-test harness
 │   ├── masker/                      # Deny-by-default PII scrubber + session HMAC fingerprinter
@@ -38,7 +38,7 @@ rewind/
     ├── logs/
     │   └── loki/                    # Local Grafana Loki adapter (v1 reference)
     ├── deploys/
-    │   └── git-local/               # Local SHA / GitHub Deployments SHA resolver
+    │   └── git-local/               # Planned placeholder (README.md only): local/deployment SHA resolver
     ├── gateway/
     │   └── inline-capture/          # Read-only replay + inline response extension capture
     └── ui-capture/

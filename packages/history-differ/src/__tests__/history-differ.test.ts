@@ -14,6 +14,7 @@ import {
   buildHistoryLedger,
   classifyEntryPointDiff,
   extractPrMetadata,
+  extractReachableSlice,
   readFirstParentHistory,
 } from '../index.js';
 
@@ -513,18 +514,20 @@ export function App() {
       runGit(tmpRepo, ['add', '.']);
       runGit(tmpRepo, ['commit', '-m', 'feat: initial TS + Rust IPC']);
 
-      // Commit 2 edits ONLY the Rust file (not src/ui/App.tsx)
+      // Commit 2 edits ONLY the Rust file (adding a branch + log_call inside save_note)
       writeRepoFile(
         tmpRepo,
         'src-tauri/src/commands.rs',
-        `pub fn save_note() -> bool {
-  // changed Rust implementation without touching TS file
+        `pub fn save_note(flag: bool) -> bool {
+  if flag {
+    return true;
+  }
   false
 }
 `,
       );
       runGit(tmpRepo, ['add', 'src-tauri/src/commands.rs']);
-      runGit(tmpRepo, ['commit', '-m', 'fix(rust): change save_note return']);
+      runGit(tmpRepo, ['commit', '-m', 'fix(rust): add branch in save_note']);
 
       let rustExtractCalls = 0;
       const rustAdapter: LanguageAdapter = {
@@ -532,7 +535,7 @@ export function App() {
         extract(ctx) {
           rustExtractCalls += 1;
           const rsSource = ctx.readFile('src-tauri/src/commands.rs');
-          const hasFalse = rsSource.includes('false');
+          const hasBranch = rsSource.includes('if flag');
           const epId = 'ep:ipc_command:src-tauri/src/commands.rs:save_note:1';
           return {
             language: 'rust',
@@ -547,23 +550,59 @@ export function App() {
                 file: 'src-tauri/src/commands.rs',
                 line: 1,
                 commitSha: ctx.commitSha,
-                astHash: hasFalse ? 'sha256:rust-v2' : 'sha256:rust-v1',
+                astHash: hasBranch ? 'sha256:rust-v2' : 'sha256:rust-v1',
                 language: 'rust',
               },
             ],
-            nodes: [
-              {
-                id: `${epId}#n0`,
-                kind: 'entry',
-                symbol: 'save_note',
-                location: { file: 'src-tauri/src/commands.rs', line: 1 },
-                astHash: hasFalse ? 'sha256:rust-v2' : 'sha256:rust-v1',
-                parentId: null,
-                childrenIds: [],
-                resolved: true,
-              },
-            ],
-            boundaryEdges: [],
+            nodes: hasBranch
+              ? [
+                  {
+                    id: `${epId}#n0`,
+                    kind: 'entry',
+                    symbol: 'save_note',
+                    location: { file: 'src-tauri/src/commands.rs', line: 1 },
+                    astHash: 'sha256:rust-v2',
+                    parentId: null,
+                    childrenIds: [`${epId}#n1`],
+                    resolved: true,
+                  },
+                  {
+                    id: `${epId}#n1`,
+                    kind: 'branch',
+                    symbol: 'if',
+                    condition: 'flag',
+                    location: { file: 'src-tauri/src/commands.rs', line: 2 },
+                    astHash: 'sha256:rust-branch',
+                    parentId: `${epId}#n0`,
+                    childrenIds: [],
+                    resolved: true,
+                  },
+                ]
+              : [
+                  {
+                    id: `${epId}#n0`,
+                    kind: 'entry',
+                    symbol: 'save_note',
+                    location: { file: 'src-tauri/src/commands.rs', line: 1 },
+                    astHash: 'sha256:rust-v1',
+                    parentId: null,
+                    childrenIds: [],
+                    resolved: true,
+                  },
+                ],
+            boundaryEdges: hasBranch
+              ? [
+                  {
+                    id: `${epId}#e0`,
+                    kind: 'log_call',
+                    sourceNodeId: `${epId}#n1`,
+                    target: 'tracing::info!',
+                    staticKey: 'flag branch',
+                    resolved: true,
+                    location: { file: 'src-tauri/src/commands.rs', line: 3 },
+                  },
+                ]
+              : [],
           };
         },
       };
@@ -577,9 +616,12 @@ export function App() {
         maxCommits: 1,
       });
 
-      // Fast-path was bypassed so both afterMap and beforeMap were extracted.
+      // Fast-path was bypassed and IPC traversal classified the Rust branch/edge addition as changed_path.
       expect(rustExtractCalls).toBe(2);
       expect(validateHistoryLedger(ledger).ok).toBe(true);
+      expect(ledger.entries[0]?.tier).toBe('changed_path');
+      expect(ledger.entries[0]?.addedBranches).toBe(1);
+      expect(ledger.entries[0]?.addedBoundaryEdges).toBe(1);
       expect(ledger.entries[0]?.touchedFiles).toEqual([
         'src-tauri/src/commands.rs',
       ]);
@@ -619,19 +661,21 @@ func Charge() bool {
       runGit(tmpRepo, ['add', '.']);
       runGit(tmpRepo, ['commit', '-m', 'feat: initial TS + Go IPC']);
 
-      // Commit 2 edits ONLY the Go file (not src/ui/App.tsx)
+      // Commit 2 edits ONLY the Go file (adding a branch + boundary edge inside Charge)
       writeRepoFile(
         tmpRepo,
         'internal/billing/server.go',
         `package billing
-func Charge() bool {
-  // changed Go implementation without touching TS file
+func Charge(dryRun bool) bool {
+  if dryRun {
+    return true
+  }
   return false
 }
 `,
       );
       runGit(tmpRepo, ['add', 'internal/billing/server.go']);
-      runGit(tmpRepo, ['commit', '-m', 'fix(go): change Charge return']);
+      runGit(tmpRepo, ['commit', '-m', 'fix(go): add dryRun branch in Charge']);
 
       let goExtractCalls = 0;
       const goAdapter: LanguageAdapter = {
@@ -639,7 +683,7 @@ func Charge() bool {
         extract(ctx) {
           goExtractCalls += 1;
           const goSource = ctx.readFile('internal/billing/server.go');
-          const hasFalse = goSource.includes('false');
+          const hasBranch = goSource.includes('if dryRun');
           const epId = 'ep:ipc_command:internal/billing/server.go:Charge:2';
           return {
             language: 'go',
@@ -654,23 +698,59 @@ func Charge() bool {
                 file: 'internal/billing/server.go',
                 line: 2,
                 commitSha: ctx.commitSha,
-                astHash: hasFalse ? 'sha256:go-v2' : 'sha256:go-v1',
+                astHash: hasBranch ? 'sha256:go-v2' : 'sha256:go-v1',
                 language: 'go',
               },
             ],
-            nodes: [
-              {
-                id: `${epId}#n0`,
-                kind: 'entry',
-                symbol: 'Charge',
-                location: { file: 'internal/billing/server.go', line: 2 },
-                astHash: hasFalse ? 'sha256:go-v2' : 'sha256:go-v1',
-                parentId: null,
-                childrenIds: [],
-                resolved: true,
-              },
-            ],
-            boundaryEdges: [],
+            nodes: hasBranch
+              ? [
+                  {
+                    id: `${epId}#n0`,
+                    kind: 'entry',
+                    symbol: 'Charge',
+                    location: { file: 'internal/billing/server.go', line: 2 },
+                    astHash: 'sha256:go-v2',
+                    parentId: null,
+                    childrenIds: [`${epId}#n1`],
+                    resolved: true,
+                  },
+                  {
+                    id: `${epId}#n1`,
+                    kind: 'branch',
+                    symbol: 'if',
+                    condition: 'dryRun',
+                    location: { file: 'internal/billing/server.go', line: 3 },
+                    astHash: 'sha256:go-branch',
+                    parentId: `${epId}#n0`,
+                    childrenIds: [],
+                    resolved: true,
+                  },
+                ]
+              : [
+                  {
+                    id: `${epId}#n0`,
+                    kind: 'entry',
+                    symbol: 'Charge',
+                    location: { file: 'internal/billing/server.go', line: 2 },
+                    astHash: 'sha256:go-v1',
+                    parentId: null,
+                    childrenIds: [],
+                    resolved: true,
+                  },
+                ],
+            boundaryEdges: hasBranch
+              ? [
+                  {
+                    id: `${epId}#e0`,
+                    kind: 'log_call',
+                    sourceNodeId: `${epId}#n1`,
+                    target: 'slog.Info',
+                    staticKey: 'dry run',
+                    resolved: true,
+                    location: { file: 'internal/billing/server.go', line: 4 },
+                  },
+                ]
+              : [],
           };
         },
       };
@@ -684,9 +764,12 @@ func Charge() bool {
         maxCommits: 1,
       });
 
-      // Fast-path was bypassed so both afterMap and beforeMap were extracted.
+      // Fast-path was bypassed and IPC traversal classified the Go branch/edge addition as changed_path.
       expect(goExtractCalls).toBe(2);
       expect(validateHistoryLedger(ledger).ok).toBe(true);
+      expect(ledger.entries[0]?.tier).toBe('changed_path');
+      expect(ledger.entries[0]?.addedBranches).toBe(1);
+      expect(ledger.entries[0]?.addedBoundaryEdges).toBe(1);
       expect(ledger.entries[0]?.touchedFiles).toEqual([
         'internal/billing/server.go',
       ]);
@@ -728,5 +811,175 @@ func Charge() bool {
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
+  });
+
+  it('bypasses fast-path when a cross-directory imported helper is refactored/deleted', async () => {
+    const tmpRepo = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'rewind-cross-dir-helper-'),
+    );
+
+    try {
+      runGit(tmpRepo, ['init', '-b', 'main']);
+      runGit(tmpRepo, ['config', 'user.email', 'test@rewind.local']);
+      runGit(tmpRepo, ['config', 'user.name', 'Rewind Test']);
+
+      writeRepoFile(
+        tmpRepo,
+        'src/lib/billing.ts',
+        [
+          'export function charge(amount: number) {',
+          '  if (amount > 100) {',
+          '    console.warn("large charge");',
+          '  }',
+          '  return amount;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      writeRepoFile(
+        tmpRepo,
+        'src/routes/orders.ts',
+        [
+          "import { charge } from '../lib/billing';",
+          'declare const app: { post(path: string, fn: (amount: number) => number): void };',
+          "app.post('/orders', (amount: number) => {",
+          '  return charge(amount);',
+          '});',
+          '',
+        ].join('\n'),
+      );
+      runGit(tmpRepo, ['add', '.']);
+      runGit(tmpRepo, ['commit', '-m', 'feat: initial orders with billing helper']);
+
+      // Commit 2 modifies ONLY src/lib/billing.ts, deleting/refactoring `charge` so it is no longer in afterSlice.
+      writeRepoFile(
+        tmpRepo,
+        'src/lib/billing.ts',
+        [
+          'export function chargeRemoved(amount: number) {',
+          '  return amount;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      runGit(tmpRepo, ['add', 'src/lib/billing.ts']);
+      runGit(tmpRepo, ['commit', '-m', 'refactor: remove charge helper']);
+
+      const ledger = await buildHistoryLedger({
+        repoPath: tmpRepo,
+        ref: 'main',
+        appId: 'billing-app',
+        entryPointId: 'POST /orders',
+        adapters: [createTypeScriptAdapter()],
+        maxCommits: 1,
+      });
+
+      expect(validateHistoryLedger(ledger).ok).toBe(true);
+      expect(ledger.entries[0]?.tier).toBe('changed_path');
+      expect(ledger.entries[0]?.removedBranches).toBeGreaterThanOrEqual(1);
+      expect(ledger.entries[0]?.removedBoundaryEdges).toBeGreaterThanOrEqual(1);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('supports line-shifted TS ep: IDs and fails closed on ambiguous symbol/label selectors', () => {
+    const manifest = {
+      schemaVersion: '1.0.0' as const,
+      appId: 'selector-test',
+      commitSha: 'aaaa',
+      compilerVersion: 'typescript:5.9.3',
+      contentHash: 'sha256:sel',
+      languages: ['typescript'],
+      sourceFileCount: 2,
+    };
+
+    const epUsers: EntryPoint = {
+      id: 'ep:http_route:src/app/users/route.ts:12:abc1234567',
+      kind: 'http_route',
+      symbol: 'GET',
+      label: 'GET /users',
+      file: 'src/app/users/route.ts',
+      line: 12,
+      commitSha: 'aaaa',
+      astHash: 'ast-users',
+      language: 'typescript',
+    };
+    const epOrders: EntryPoint = {
+      id: 'ep:http_route:src/app/orders/route.ts:5:def7654321',
+      kind: 'http_route',
+      symbol: 'GET',
+      label: 'GET /orders',
+      file: 'src/app/orders/route.ts',
+      line: 5,
+      commitSha: 'aaaa',
+      astHash: 'ast-orders',
+      language: 'typescript',
+    };
+    const epHealthA: EntryPoint = {
+      id: 'ep:http_route:src/health.ts:3:1111111111',
+      kind: 'http_route',
+      symbol: 'healthCheck',
+      label: 'GET /health',
+      file: 'src/health.ts',
+      line: 3,
+      commitSha: 'aaaa',
+      astHash: 'ast-ha',
+      language: 'typescript',
+    };
+    const epHealthB: EntryPoint = {
+      id: 'ep:http_route:src/health2.ts:3:2222222222',
+      kind: 'http_route',
+      symbol: 'healthCheckOther',
+      label: 'GET /health',
+      file: 'src/health2.ts',
+      line: 3,
+      commitSha: 'aaaa',
+      astHash: 'ast-hb',
+      language: 'typescript',
+    };
+
+    const map: CodeMap = {
+      manifest,
+      entryPoints: [epUsers, epOrders, epHealthA, epHealthB],
+      nodes: [
+        {
+          id: `${epUsers.id}#n0`,
+          kind: 'entry',
+          symbol: 'GET',
+          location: { file: epUsers.file, line: 12 },
+          astHash: 'ast-users',
+          parentId: null,
+          childrenIds: [],
+          resolved: true,
+        },
+      ],
+      boundaryEdges: [],
+    };
+
+    // Line-shifted TS ep: selector with preserved trailing idHash matches
+    const shifted = extractReachableSlice(
+      map,
+      'ep:http_route:src/app/users/route.ts:4:abc1234567',
+    );
+    expect(shifted?.entryPoint.id).toBe(epUsers.id);
+
+    // Ambiguous symbol ('GET' matches both epUsers and epOrders) -> fails closed (null)
+    expect(extractReachableSlice(map, 'GET')).toBeNull();
+
+    // Ambiguous label ('GET /health' matches both epHealthA and epHealthB) -> fails closed (null)
+    expect(extractReachableSlice(map, 'GET /health')).toBeNull();
+
+    // Unique label still matches
+    expect(extractReachableSlice(map, 'GET /orders')?.entryPoint.id).toBe(
+      epOrders.id,
+    );
+  });
+
+  it('rejects empty or whitespace repoPath in readFirstParentHistory', () => {
+    expect(() => readFirstParentHistory('', 'HEAD', 5)).toThrow(/non-empty/i);
+    expect(() => readFirstParentHistory('   ', 'HEAD', 5)).toThrow(
+      /non-empty/i,
+    );
   });
 });

@@ -17,15 +17,134 @@ import {
   type EntryPointDiffResult,
   type EntryPointSlice,
 } from './classifier.js';
-import { extractPrMetadata, readFirstParentHistory } from './git-log.js';
+import {
+  extractPrMetadata,
+  readCommitFileText,
+  readFirstParentHistory,
+} from './git-log.js';
 
 const DEFAULT_MAX_COMMITS = 50;
 const TSCONFIG_FILE_RE = /(?:^|\/)tsconfig[^/]*\.json$/i;
+const SCRIPT_EXT_RE = /\.(?:[cm]?[jt]sx?|go|rs)$/i;
 
-function shouldBypassFastPath(
-  afterSlice: EntryPointSlice,
+function stripFileStem(posixPath: string): string {
+  return posixPath
+    .replace(SCRIPT_EXT_RE, '')
+    .replace(/\/index$/, '');
+}
+
+function collectLocalImportSpecifiers(sourceText: string): string[] {
+  const specifiers: string[] = [];
+  const jsImportRe =
+    /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|(?:require|import)\(\s*['"]([^'"]+)['"]\s*\)/g;
+  for (const match of sourceText.matchAll(jsImportRe)) {
+    const spec = match[1] ?? match[2];
+    if (spec !== undefined && spec.length > 0) {
+      specifiers.push(spec);
+    }
+  }
+
+  const goSingleImportRe = /^\s*import\s+(?:[A-Za-z0-9_.]+\s+)?["`]([^"`]+)["`]/gm;
+  for (const match of sourceText.matchAll(goSingleImportRe)) {
+    const spec = match[1];
+    if (spec !== undefined && spec.length > 0) {
+      specifiers.push(spec);
+    }
+  }
+  const goImportBlockRe = /\bimport\s*\(([\s\S]*?)\)/g;
+  for (const blockMatch of sourceText.matchAll(goImportBlockRe)) {
+    const body = blockMatch[1] ?? '';
+    for (const lineMatch of body.matchAll(/["`]([^"`]+)["`]/g)) {
+      const spec = lineMatch[1];
+      if (spec !== undefined && spec.length > 0) {
+        specifiers.push(spec);
+      }
+    }
+  }
+
+  const rustModRe = /^\s*(?:pub\s+)?mod\s+([A-Za-z0-9_]+)\s*;/gm;
+  for (const match of sourceText.matchAll(rustModRe)) {
+    const modName = match[1];
+    if (modName !== undefined && modName.length > 0) {
+      specifiers.push(`./${modName}`);
+    }
+  }
+
+  return specifiers;
+}
+
+function matchesImportSpecifier(
+  importerFile: string,
+  specifier: string,
   touchedFiles: readonly string[],
 ): boolean {
+  const importerDir = path.posix.dirname(importerFile);
+  if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    const joined =
+      importerDir === '.'
+        ? specifier
+        : path.posix.join(importerDir, specifier);
+    const resolvedStem = stripFileStem(path.posix.normalize(joined));
+    for (const touched of touchedFiles) {
+      const touchedStem = stripFileStem(touched);
+      if (
+        touched === joined ||
+        touchedStem === resolvedStem ||
+        touched.startsWith(`${resolvedStem}/`)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const normalizedSpec = stripFileStem(
+    specifier.replace(/^(?:@\/|~\/|#\/)/, ''),
+  );
+  if (normalizedSpec.length === 0) {
+    return false;
+  }
+  for (const touched of touchedFiles) {
+    const touchedStem = stripFileStem(touched);
+    const touchedDir = path.posix.dirname(touched);
+    if (
+      touchedStem === normalizedSpec ||
+      touchedStem.endsWith(`/${normalizedSpec}`) ||
+      (touchedDir !== '.' &&
+        (normalizedSpec === touchedDir ||
+          normalizedSpec.endsWith(`/${touchedDir}`)))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shouldBypassFastPath(params: {
+  readonly repoPath: string;
+  readonly commitSha: string;
+  readonly afterSlice: EntryPointSlice;
+  readonly touchedFiles: readonly string[];
+  readonly previouslyReachableFiles: ReadonlySet<string>;
+  readonly previouslyReachableDirs: ReadonlySet<string>;
+}): boolean {
+  const {
+    repoPath,
+    commitSha,
+    afterSlice,
+    touchedFiles,
+    previouslyReachableFiles,
+    previouslyReachableDirs,
+  } = params;
+
+  if (touchedFiles.length === 0) {
+    return false;
+  }
+
+  if (afterSlice.nodes.some((node) => node.kind === 'unresolved')) {
+    return true;
+  }
+
   const hasIpcInvoke = afterSlice.boundaryEdges.some(
     (edge) => edge.kind === 'ipc_invoke',
   );
@@ -38,7 +157,10 @@ function shouldBypassFastPath(
   }
 
   for (const file of touchedFiles) {
-    if (afterSlice.reachableFiles.has(file)) {
+    if (
+      afterSlice.reachableFiles.has(file) ||
+      previouslyReachableFiles.has(file)
+    ) {
       return true;
     }
     if (TSCONFIG_FILE_RE.test(file)) {
@@ -52,9 +174,44 @@ function shouldBypassFastPath(
         return true;
       }
     }
+    for (const dirPrefix of previouslyReachableDirs) {
+      if (file.startsWith(dirPrefix)) {
+        return true;
+      }
+    }
+  }
+
+  for (const rf of afterSlice.reachableFiles) {
+    const content = readCommitFileText(repoPath, commitSha, rf);
+    if (content === null) {
+      continue;
+    }
+    const specifiers = collectLocalImportSpecifiers(content);
+    for (const spec of specifiers) {
+      if (matchesImportSpecifier(rf, spec, touchedFiles)) {
+        return true;
+      }
+    }
   }
 
   return false;
+}
+
+function recordReachableHistory(
+  slice: EntryPointSlice | null,
+  reachableFiles: Set<string>,
+  reachableDirs: Set<string>,
+): void {
+  if (slice === null) {
+    return;
+  }
+  for (const rf of slice.reachableFiles) {
+    reachableFiles.add(rf);
+    const dir = path.posix.dirname(rf);
+    if (dir !== '.' && dir.length > 0) {
+      reachableDirs.add(`${dir}/`);
+    }
+  }
 }
 
 /** Configuration options for building a path-scoped `HistoryLedger`. */
@@ -118,6 +275,8 @@ export async function buildHistoryLedger(
   let currentSelector = options.entryPointId;
   let trackedEntryPoint: EntryPoint | null = null;
   let resolvedHeadEntryPointId: string | null = null;
+  const previouslyReachableFiles = new Set<string>();
+  const previouslyReachableDirs = new Set<string>();
 
   const entries: HistoryCommitEntry[] = [];
   let changedPath = 0;
@@ -148,9 +307,21 @@ export async function buildHistoryLedger(
     let diff: EntryPointDiffResult;
     if (commit.parentSha === null) {
       diff = classifySlicesDiff(null, afterSlice, commit.touchedFiles);
+      recordReachableHistory(
+        afterSlice,
+        previouslyReachableFiles,
+        previouslyReachableDirs,
+      );
     } else if (
       afterSlice !== null &&
-      !shouldBypassFastPath(afterSlice, commit.touchedFiles)
+      !shouldBypassFastPath({
+        repoPath: options.repoPath,
+        commitSha: commit.sha,
+        afterSlice,
+        touchedFiles: commit.touchedFiles,
+        previouslyReachableFiles,
+        previouslyReachableDirs,
+      })
     ) {
       // Fast-path pre-filter: zero overlap with reachable files means we can
       // classify as outside_path without rebuilding beforeMap.
@@ -162,6 +333,11 @@ export async function buildHistoryLedger(
         addedBoundaryEdges: 0,
         removedBoundaryEdges: 0,
       };
+      recordReachableHistory(
+        afterSlice,
+        previouslyReachableFiles,
+        previouslyReachableDirs,
+      );
     } else {
       const beforeMap = await getMapForCommit(commit.parentSha);
       const selectorForDiff =
@@ -185,6 +361,16 @@ export async function buildHistoryLedger(
         trackedEntryPoint = beforeSlice.entryPoint;
         currentSelector = formatFallbackSelector(beforeSlice.entryPoint);
       }
+      recordReachableHistory(
+        afterSlice,
+        previouslyReachableFiles,
+        previouslyReachableDirs,
+      );
+      recordReachableHistory(
+        beforeSlice,
+        previouslyReachableFiles,
+        previouslyReachableDirs,
+      );
     }
 
     if (diff.tier === 'changed_path') {

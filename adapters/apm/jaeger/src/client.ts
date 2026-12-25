@@ -8,6 +8,12 @@ import type {
 const DEFAULT_JAEGER_BASE_URL = 'http://127.0.0.1:16686';
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  '[::1]',
+]);
 const SAFE_HEX_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
 const ALL_ZERO_ID_RE = /^0+$/;
 const NANO_DIGITS_RE = /^\d+$/;
@@ -107,6 +113,14 @@ function validateBaseUrl(rawUrl: string): string {
     );
   }
   if (
+    parsed.protocol === 'http:' &&
+    !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+  ) {
+    throw new Error(
+      'Invalid Jaeger baseUrl: http: is only permitted for loopback hosts (127.0.0.1, localhost, ::1); use https:',
+    );
+  }
+  if (
     parsed.username.length > 0 ||
     parsed.password.length > 0 ||
     parsed.search.length > 0 ||
@@ -196,7 +210,14 @@ async function readBoundedText(
 
 async function readBoundedJson(response: Response): Promise<unknown> {
   const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
-  return JSON.parse(text) as unknown;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      throw new Error('Jaeger HTTP response contained invalid JSON');
+    }
+    throw new Error('Jaeger HTTP response could not be parsed as JSON');
+  }
 }
 
 async function readSanitizedErrorSnippet(response: Response): Promise<string> {
@@ -784,6 +805,7 @@ export function createJaegerAdapter(config: JaegerAdapterConfig): JaegerAdapter 
   function buildRequestInit(): RequestInit {
     return {
       method: 'GET',
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     };
   }

@@ -4,6 +4,12 @@ import type { RawTelemetryLog, SessionMasker } from '@rewind/masker';
 const DEFAULT_LOKI_BASE_URL = 'http://127.0.0.1:3100';
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  '[::1]',
+]);
 const SAFE_HEX_TRACE_ID_RE = /^[0-9a-f]{16,32}$/i;
 const NANO_DIGITS_RE = /^\d+$/;
 const UNSAFE_OBJECT_KEYS = new Set<string>([
@@ -94,6 +100,14 @@ function validateBaseUrl(rawUrl: string): string {
     );
   }
   if (
+    parsed.protocol === 'http:' &&
+    !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+  ) {
+    throw new Error(
+      'Invalid Loki baseUrl: http: is only permitted for loopback hosts (127.0.0.1, localhost, ::1); use https:',
+    );
+  }
+  if (
     parsed.username.length > 0 ||
     parsed.password.length > 0 ||
     parsed.search.length > 0 ||
@@ -173,7 +187,14 @@ async function readBoundedText(
 
 async function readBoundedJson(response: Response): Promise<unknown> {
   const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
-  return JSON.parse(text) as unknown;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      throw new Error('Loki HTTP response contained invalid JSON');
+    }
+    throw new Error('Loki HTTP response could not be parsed as JSON');
+  }
 }
 
 async function readSanitizedErrorSnippet(response: Response): Promise<string> {
@@ -601,6 +622,7 @@ export function createLokiAdapter(config: LokiAdapterConfig): LokiAdapter {
   function buildRequestInit(): RequestInit {
     return {
       method: 'GET',
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     };
   }

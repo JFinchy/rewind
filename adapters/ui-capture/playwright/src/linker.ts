@@ -23,16 +23,46 @@ const SPEC_FILE_PATTERN = /^(?:tests|e2e)\/.*\.spec\.(?:ts|tsx|js|jsx)$/;
 const COMMITTED_IMAGE_PATTERN = /\.(?:png|webp)$/i;
 const SAFE_PNG_DATA_URI_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 const SAFE_RELATIVE_ASSET_PATH_RE = /^[A-Za-z0-9._/-]+$/;
-const ACTIVE_SVG_CONSTRUCT_PATTERNS: readonly RegExp[] = [
-  /<script\b/i,
-  /\bon[a-z]+\s*=/i,
-  /javascript\s*:/i,
-  /<foreignobject\b/i,
-  /<iframe\b/i,
-  /<use\b/i,
-  /<a\b/i,
-  /<animate\b/i,
-  /<set\b/i,
+const ALLOWED_SVG_DATA_HEADERS: ReadonlySet<string> = new Set([
+  'data:image/svg+xml;utf8',
+  'data:image/svg+xml;charset=utf-8',
+  'data:image/svg+xml;base64',
+  'data:image/svg+xml;charset=utf-8;base64',
+]);
+const ALLOWED_SVG_ELEMENTS: ReadonlySet<string> = new Set([
+  'svg',
+  'g',
+  'rect',
+  'circle',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'path',
+  'text',
+  'tspan',
+  'title',
+  'desc',
+  'defs',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'clippath',
+  'mask',
+]);
+const UNSAFE_SVG_CONTENT_PATTERNS: readonly RegExp[] = [
+  /<\?/,
+  /<!/,
+  /<\s*\/?\s*[a-z_][\w.-]*:/i,
+  /\bon[a-z0-9_-]*\s*=/i,
+  /\bjavascript\s*:/i,
+  /\bvbscript\s*:/i,
+  /\bdata\s*:/i,
+  /\bxlink:href\s*=/i,
+  /\bhref\s*=/i,
+  /\bstyle\s*=/i,
+  /url\s*\(/i,
+  /@import\b/i,
 ];
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^{}~-]+$/;
 
@@ -61,12 +91,45 @@ function compareAscii(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function hasActiveSvgConstruct(text: string): boolean {
-  return ACTIVE_SVG_CONSTRUCT_PATTERNS.some((pattern) => pattern.test(text));
+function hasOnlySafeStaticSvgElements(svgText: string): boolean {
+  let hasRootSvg = false;
+  let searchFrom = 0;
+
+  while (searchFrom < svgText.length) {
+    const ltIdx = svgText.indexOf('<', searchFrom);
+    if (ltIdx === -1) {
+      break;
+    }
+    const slice = svgText.slice(ltIdx);
+    const match = /^<\s*\/?\s*([a-zA-Z_][\w.-]*)(?=[\s/>])/.exec(slice);
+    if (match === null || match[1] === undefined) {
+      return false;
+    }
+    const tagName = match[1].toLowerCase();
+    if (!ALLOWED_SVG_ELEMENTS.has(tagName)) {
+      return false;
+    }
+    if (tagName === 'svg') {
+      hasRootSvg = true;
+    }
+    searchFrom = ltIdx + 1;
+  }
+
+  return hasRootSvg;
 }
 
-function isSafeSvgDataUri(ref: string, header: string, payload: string): boolean {
-  if (hasActiveSvgConstruct(ref)) {
+function isSafeSvgText(svgText: string): boolean {
+  if (svgText.length === 0 || svgText.includes('\0')) {
+    return false;
+  }
+  if (UNSAFE_SVG_CONTENT_PATTERNS.some((pattern) => pattern.test(svgText))) {
+    return false;
+  }
+  return hasOnlySafeStaticSvgElements(svgText);
+}
+
+function isSafeSvgDataUri(header: string, payload: string): boolean {
+  if (!ALLOWED_SVG_DATA_HEADERS.has(header)) {
     return false;
   }
 
@@ -77,22 +140,22 @@ function isSafeSvgDataUri(ref: string, header: string, payload: string): boolean
     return false;
   }
 
-  if (hasActiveSvgConstruct(urlDecoded)) {
-    return false;
-  }
-
-  if (header.includes(';base64')) {
+  if (header.endsWith(';base64')) {
     const cleaned = urlDecoded.replace(/\s+/g, '');
     if (cleaned.length === 0 || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) {
       return false;
     }
-    const base64Decoded = Buffer.from(cleaned, 'base64').toString('utf8');
-    if (hasActiveSvgConstruct(base64Decoded)) {
+    let decodedSvg: string;
+    try {
+      const bytes = Buffer.from(cleaned, 'base64');
+      decodedSvg = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
       return false;
     }
+    return isSafeSvgText(decodedSvg);
   }
 
-  return true;
+  return isSafeSvgText(urlDecoded);
 }
 
 /**
@@ -114,7 +177,7 @@ export function sanitizeScreenshotRef(ref: string | undefined): string | undefin
     const payload = ref.slice(commaIndex + 1);
 
     if (lower.startsWith('data:image/svg+xml;')) {
-      return isSafeSvgDataUri(ref, header, payload) ? ref : undefined;
+      return isSafeSvgDataUri(header, payload) ? ref : undefined;
     }
     if (lower.startsWith('data:image/png;')) {
       return SAFE_PNG_DATA_URI_RE.test(ref) ? ref : undefined;
@@ -273,11 +336,41 @@ export function linkPlaywrightFramesToSteps({
   }
 
   const entryPoint = codeMap.entryPoints.find((ep) => ep.id === stepModel.entryPointId);
+  const nodeById = new Map(codeMap.nodes.map((node) => [node.id, node]));
+  const hasServiceAncestor = (nodeId: string): boolean => {
+    const visited = new Set<string>();
+    let current = nodeById.get(nodeId)?.parentId ?? null;
+    while (current !== null && !visited.has(current)) {
+      visited.add(current);
+      const parent = nodeById.get(current);
+      if (parent === undefined) {
+        break;
+      }
+      if (parent.kind === 'service') {
+        return true;
+      }
+      current = parent.parentId;
+    }
+    return false;
+  };
   const sortedSteps = [...stepModel.steps].sort((a, b) => a.stepNumber - b.stepNumber);
   const bindings: Record<string, StepFrameBinding> = {};
+  const serviceDepthStack: number[] = [];
   let activeFrameId: string | undefined;
 
   for (const step of sortedSteps) {
+    while (
+      serviceDepthStack.length > 0 &&
+      serviceDepthStack[serviceDepthStack.length - 1]! >= step.depth
+    ) {
+      serviceDepthStack.pop();
+    }
+    const insideServiceSubtree =
+      serviceDepthStack.length > 0 || hasServiceAncestor(step.nodeId);
+    if (step.kind === 'service') {
+      serviceDepthStack.push(step.depth);
+    }
+
     const explicitMatches = sortedArtifacts.filter((artifact) =>
       matchesExplicitHint(artifact.stepMatchHint, step),
     );
@@ -290,8 +383,8 @@ export function linkPlaywrightFramesToSteps({
       step.kind === 'throw' || step.boundaryEdges.some((edge) => edge.kind === 'throw');
     const isDirectBoundary =
       step.kind === 'entry' ||
-      step.kind === 'return' ||
-      step.kind === 'throw' ||
+      (step.kind === 'return' && !insideServiceSubtree) ||
+      isErrorStep ||
       uiTriggerBoundary ||
       explicitMatches.length > 0;
 
@@ -397,12 +490,23 @@ export function discoverPlaywrightAssets(
 
   const treeOutput = execFileSync(
     'git',
-    ['-C', repoPath, 'ls-tree', '-r', '--name-only', '--end-of-options', commitSha],
-    { encoding: 'utf8' },
+    [
+      '-c',
+      'core.quotepath=false',
+      '-C',
+      repoPath,
+      'ls-tree',
+      '-r',
+      '-z',
+      '--name-only',
+      '--end-of-options',
+      commitSha,
+    ],
+    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
   );
 
   const allFiles = treeOutput
-    .split(/\r?\n/)
+    .split('\0')
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && isOutsideNodeModules(line));
 

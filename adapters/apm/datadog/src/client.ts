@@ -340,9 +340,28 @@ async function readBoundedText(
   return text;
 }
 
-async function readBoundedJson(response: Response): Promise<unknown> {
-  const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
-  return JSON.parse(text) as unknown;
+async function readBoundedJson(
+  response: Response,
+  scrub: (text: string) => string,
+): Promise<unknown> {
+  let text: string;
+  try {
+    text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : 'Datadog HTTP response read failed';
+    throw new Error(scrub(msg));
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      throw new Error('Datadog HTTP response contained invalid JSON');
+    }
+    const msg =
+      err instanceof Error ? err.message : 'Datadog HTTP response JSON parse failed';
+    throw new Error(scrub(msg));
+  }
 }
 
 async function readSanitizedErrorSnippet(
@@ -672,7 +691,14 @@ export function parseDatadogSpans(
         `Datadog payload exceeded ${String(MAX_RESPONSE_BYTES)} byte limit`,
       );
     }
-    parsedPayload = JSON.parse(rawJson) as unknown;
+    try {
+      parsedPayload = JSON.parse(rawJson) as unknown;
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        throw new Error('Datadog payload contained invalid JSON');
+      }
+      throw new Error('Datadog payload could not be parsed as JSON');
+    }
   }
 
   const normalizedOptsTraceId =
@@ -1000,7 +1026,7 @@ export function createDatadogAdapter(
       );
     }
 
-    const rawJson = await readBoundedJson(response);
+    const rawJson = await readBoundedJson(response, scrub);
     const scrubbedJson = scrubUnknownSecrets(rawJson, scrub);
     return parseDatadogSpans(scrubbedJson, masker, {
       traceId: normalizedTraceId,
@@ -1095,7 +1121,7 @@ export function createDatadogAdapter(
       );
     }
 
-    const rawJson = await readBoundedJson(response);
+    const rawJson = await readBoundedJson(response, scrub);
     return parseDatadogSearchSummaries(rawJson, scrub);
   }
 

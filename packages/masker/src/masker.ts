@@ -137,11 +137,41 @@ function safePrimitiveDisplay(
   return String(value);
 }
 
-/** Fallback deterministic serializer when `canonicalizeJson` rejects exotic values. */
+const MAX_SERIALIZE_DEPTH = 64;
+
+function exceedsMaxDepth(value: unknown, maxDepth: number, depth = 0): boolean {
+  if (depth >= maxDepth) {
+    return true;
+  }
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (exceedsMaxDepth(value[i], maxDepth, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (exceedsMaxDepth(record[key], maxDepth, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Fallback deterministic serializer when `canonicalizeJson` rejects exotic or deeply nested values. */
 function safeJsonFallback(value: unknown): string {
   const seen = new Set<object>();
 
-  function serialize(val: unknown): string {
+  function serialize(val: unknown, depth: number): string {
     if (val === null) {
       return 'null';
     }
@@ -173,12 +203,15 @@ function safeJsonFallback(value: unknown): string {
     if (seen.has(val)) {
       return '{"$type":"circular"}';
     }
+    if (depth >= MAX_SERIALIZE_DEPTH) {
+      return '{"$type":"depth"}';
+    }
     seen.add(val);
     try {
       if (Array.isArray(val)) {
         const items: string[] = [];
         for (let i = 0; i < val.length; i += 1) {
-          items.push(serialize(val[i]));
+          items.push(serialize(val[i], depth + 1));
         }
         return `[${items.join(',')}]`;
       }
@@ -203,20 +236,20 @@ function safeJsonFallback(value: unknown): string {
         for (const k of extraKeys) {
           const prop: unknown = Reflect.get(val, k);
           if (prop !== undefined) {
-            extraEntries.push(`${JSON.stringify(k)}:${serialize(prop)}`);
+            extraEntries.push(`${JSON.stringify(k)}:${serialize(prop, depth + 1)}`);
           }
         }
         return `{"$type":"Error","name":${JSON.stringify(val.name)},"message":${JSON.stringify(val.message)}${extraEntries.length > 0 ? `,"extra":{${extraEntries.join(',')}}` : ''}}`;
       }
       if (val instanceof Map) {
         const entries = Array.from(val.entries())
-          .map(([k, v]) => `[${serialize(k)},${serialize(v)}]`)
+          .map(([k, v]) => `[${serialize(k, depth + 1)},${serialize(v, depth + 1)}]`)
           .sort(compareUtf16);
         return `{"$type":"Map","entries":[${entries.join(',')}]}`;
       }
       if (val instanceof Set) {
         const values = Array.from(val.values())
-          .map((v) => serialize(v))
+          .map((v) => serialize(v, depth + 1))
           .sort(compareUtf16);
         return `{"$type":"Set","values":[${values.join(',')}]}`;
       }
@@ -227,7 +260,7 @@ function safeJsonFallback(value: unknown): string {
       for (const k of keys) {
         const prop = objRecord[k];
         if (prop !== undefined) {
-          entries.push(`${JSON.stringify(k)}:${serialize(prop)}`);
+          entries.push(`${JSON.stringify(k)}:${serialize(prop, depth + 1)}`);
         }
       }
       return `{${entries.join(',')}}`;
@@ -236,7 +269,7 @@ function safeJsonFallback(value: unknown): string {
     }
   }
 
-  return serialize(value);
+  return serialize(value, 0);
 }
 
 /** Normalize an arbitrary telemetry value into a deterministic string for HMAC input. */
@@ -254,6 +287,9 @@ function normalizeForHmac(value: unknown): string | undefined {
     return value.toString();
   }
   if (typeof value === 'object') {
+    if (exceedsMaxDepth(value, MAX_SERIALIZE_DEPTH)) {
+      return safeJsonFallback(value);
+    }
     try {
       return canonicalizeJson(value);
     } catch {

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createGoAdapter } from '@rewind/adapter-go';
@@ -21,14 +22,16 @@ import {
   type HistoryCommitEntry,
   type HistoryLedger,
   type HistoryTierCounts,
+  type MaskedField,
   type StepModel,
 } from '@rewind/core-model';
 import { buildHistoryLedger } from '@rewind/history-differ';
 import { buildCodeMap, type LanguageAdapter } from '@rewind/map-builder';
-import type {
-  RawTelemetryLog,
-  RawTelemetrySpan,
-  RawTraceInput,
+import {
+  DEFAULT_SAFE_ALLOWLIST,
+  type RawTelemetryLog,
+  type RawTelemetrySpan,
+  type RawTraceInput,
 } from '@rewind/masker';
 import type { WorkbenchCase } from '@rewind/ui-workbench';
 import type { AuditDecision } from './audit.js';
@@ -312,6 +315,27 @@ function assertAllowedKeys(
   }
 }
 
+function isPathInsideAllowedRoots(
+  resolvedTarget: string,
+  allowedRepoRoots: readonly string[],
+): boolean {
+  for (const rawRoot of allowedRepoRoots) {
+    let resolvedRoot: string;
+    try {
+      resolvedRoot = fs.realpathSync(path.resolve(rawRoot));
+    } catch {
+      continue;
+    }
+    const prefix = resolvedRoot.endsWith(path.sep)
+      ? resolvedRoot
+      : `${resolvedRoot}${path.sep}`;
+    if (resolvedTarget === resolvedRoot || resolvedTarget.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function assertPathWithinAllowedRoots(
   repoPath: string,
   allowedRepoRoots: readonly string[],
@@ -328,27 +352,40 @@ function assertPathWithinAllowedRoots(
     );
   }
 
-  for (const rawRoot of allowedRepoRoots) {
-    let resolvedRoot: string;
-    try {
-      resolvedRoot = fs.realpathSync(path.resolve(rawRoot));
-    } catch {
-      continue;
-    }
-    const prefix = resolvedRoot.endsWith(path.sep)
-      ? resolvedRoot
-      : `${resolvedRoot}${path.sep}`;
-    if (resolvedRepo === resolvedRoot || resolvedRepo.startsWith(prefix)) {
-      return;
-    }
+  if (!isPathInsideAllowedRoots(resolvedRepo, allowedRepoRoots)) {
+    throw new McpToolError(
+      -32003,
+      'REPO_PATH_NOT_ALLOWED',
+      'denied_policy',
+      'Refused: repoPath is outside allowedRepoRoots',
+    );
   }
 
-  throw new McpToolError(
-    -32003,
-    'REPO_PATH_NOT_ALLOWED',
-    'denied_policy',
-    'Refused: repoPath is outside allowedRepoRoots',
-  );
+  let resolvedToplevel: string;
+  try {
+    const rawToplevel = execFileSync(
+      'git',
+      ['-C', resolvedRepo, 'rev-parse', '--show-toplevel'],
+      { encoding: 'utf8', timeout: 10_000 },
+    );
+    resolvedToplevel = fs.realpathSync(rawToplevel.trim());
+  } catch {
+    throw new McpToolError(
+      -32003,
+      'REPO_PATH_NOT_ALLOWED',
+      'denied_policy',
+      'Refused: repoPath git repository toplevel could not be verified inside allowedRepoRoots',
+    );
+  }
+
+  if (!isPathInsideAllowedRoots(resolvedToplevel, allowedRepoRoots)) {
+    throw new McpToolError(
+      -32003,
+      'REPO_PATH_NOT_ALLOWED',
+      'denied_policy',
+      'Refused: git repository toplevel is outside allowedRepoRoots',
+    );
+  }
 }
 
 function toLookupMatch(item: WorkbenchCase): LookupMatch {
@@ -806,6 +843,124 @@ function getSandboxConfigForCase(
   };
 }
 
+const SAFE_ALLOWLIST_SET: ReadonlySet<string> = new Set(
+  DEFAULT_SAFE_ALLOWLIST.map((key) => key.trim().toLowerCase()),
+);
+const VALID_MASKED_DISPLAYS: ReadonlySet<string> = new Set([
+  '[masked]',
+  '[pre-redacted]',
+  '[redacted]',
+  '[depth]',
+]);
+const VALID_ABSENT_DISPLAYS: ReadonlySet<string> = new Set(['[absent]', '']);
+const PRE_REDACTED_CHARS_RE = /^<\d+\s+chars?>$/i;
+
+function assertMaskedFieldSafe(field: MaskedField, context: string): void {
+  if (field.state === 'redacted_refused') {
+    throw new McpToolError(
+      -32003,
+      'PII_POLICY_VIOLATION',
+      'denied_policy',
+      `Refused: redacted_refused marker present in ${context} (${field.key})`,
+    );
+  }
+  if (field.state === 'allowed') {
+    const normalizedKey = field.key.trim().toLowerCase();
+    if (!SAFE_ALLOWLIST_SET.has(normalizedKey)) {
+      throw new McpToolError(
+        -32003,
+        'PII_POLICY_VIOLATION',
+        'denied_policy',
+        `Refused: non-allowlisted field "${field.key}" cannot have state="allowed" in ${context}`,
+      );
+    }
+    return;
+  }
+  if (field.state === 'masked') {
+    const display = field.display.trim();
+    if (
+      !VALID_MASKED_DISPLAYS.has(display.toLowerCase()) &&
+      !PRE_REDACTED_CHARS_RE.test(display)
+    ) {
+      throw new McpToolError(
+        -32003,
+        'PII_POLICY_VIOLATION',
+        'denied_policy',
+        `Refused: masked field "${field.key}" in ${context} has invalid display marker`,
+      );
+    }
+    return;
+  }
+  if (field.state === 'absent') {
+    const display = field.display.trim().toLowerCase();
+    if (!VALID_ABSENT_DISPLAYS.has(display)) {
+      throw new McpToolError(
+        -32003,
+        'PII_POLICY_VIOLATION',
+        'denied_policy',
+        `Refused: absent field "${field.key}" in ${context} has non-empty display marker`,
+      );
+    }
+    return;
+  }
+  throw new McpToolError(
+    -32003,
+    'PII_POLICY_VIOLATION',
+    'denied_policy',
+    `Refused: unsupported mask state on field "${field.key}" in ${context}`,
+  );
+}
+
+/**
+ * Enforce deny-by-default masking invariants (`DEFAULT_SAFE_ALLOWLIST`, refusal of
+ * `redacted_refused`, and strict `masked`/`absent` display checks) across a `StepModel`.
+ */
+export function assertStepModelPiiSafe(
+  model: StepModel,
+  context: string,
+): void {
+  for (const step of model.steps) {
+    for (const ev of step.evidence) {
+      for (const field of ev.matchedFields) {
+        assertMaskedFieldSafe(
+          field,
+          `${context} step "${step.stepId}" evidence "${ev.id}"`,
+        );
+      }
+    }
+  }
+  for (const timeline of model.dataTimeline) {
+    for (const hop of timeline.hops) {
+      assertMaskedFieldSafe(
+        hop.maskedValue,
+        `${context} dataTimeline "${timeline.key}" hop ${String(hop.hopIndex)}`,
+      );
+    }
+  }
+}
+
+/**
+ * Enforce zero-PII and structural `StepModel` invariants across a registered `WorkbenchCase`.
+ */
+export function assertWorkbenchCasePiiSafe(workbenchCase: WorkbenchCase): void {
+  assertValidStepModelOrThrow(
+    workbenchCase.stepModel,
+    `case "${workbenchCase.id}"`,
+  );
+  for (const log of workbenchCase.correlatedLogs) {
+    assertMaskedFieldSafe(
+      log.body,
+      `case "${workbenchCase.id}" log "${log.logId}" body`,
+    );
+    for (const attr of log.attributes) {
+      assertMaskedFieldSafe(
+        attr,
+        `case "${workbenchCase.id}" log "${log.logId}" attribute`,
+      );
+    }
+  }
+}
+
 function assertValidStepModelOrThrow(model: StepModel, context: string): void {
   const check = validateStepModel(model);
   if (!check.ok) {
@@ -819,6 +974,7 @@ function assertValidStepModelOrThrow(model: StepModel, context: string): void {
       `StepModel validation failed (${context}): ${details}`,
     );
   }
+  assertStepModelPiiSafe(model, context);
 }
 
 /**

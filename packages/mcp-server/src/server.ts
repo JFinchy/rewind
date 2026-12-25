@@ -10,6 +10,7 @@ import { createTokenAuthenticator } from './auth.js';
 import {
   MCP_TOOL_DEFINITIONS,
   McpToolError,
+  assertWorkbenchCasePiiSafe,
   executeHistoryDigest,
   executeLookup,
   executeStepThrough,
@@ -111,6 +112,69 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host.trim().toLowerCase());
+}
+
+function isValidLoopbackHostHeader(
+  hostHeader: string | string[] | undefined,
+  boundPort: number,
+): boolean {
+  if (typeof hostHeader !== 'string') {
+    return false;
+  }
+  const match = /^(127\.0\.0\.1|localhost|\[::1\])(?::([1-9]\d*))?$/i.exec(
+    hostHeader.trim(),
+  );
+  if (match === null) {
+    return false;
+  }
+  if (match[2] === undefined) {
+    return boundPort === 80;
+  }
+  const port = Number(match[2]);
+  return Number.isInteger(port) && port === boundPort;
+}
+
+function isValidLoopbackOrigin(
+  originHeader: string | string[] | undefined,
+): boolean {
+  if (originHeader === undefined) {
+    return true;
+  }
+  if (typeof originHeader !== 'string') {
+    return false;
+  }
+  const trimmed = originHeader.trim();
+  if (trimmed.length === 0 || trimmed.toLowerCase() === 'null') {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    return false;
+  }
+  if (parsed.origin !== trimmed) {
+    return false;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  return LOOPBACK_HOSTS.has(hostname) || hostname === '[::1]';
+}
+
+function isJsonContentType(
+  contentTypeHeader: string | string[] | undefined,
+): boolean {
+  if (typeof contentTypeHeader !== 'string') {
+    return false;
+  }
+  const mediaType =
+    contentTypeHeader.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return mediaType === 'application/json';
 }
 
 function isValidJsonRpcId(id: unknown): id is JsonRpcId {
@@ -268,6 +332,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
   if (options.cases !== undefined) {
     for (const item of options.cases) {
+      assertWorkbenchCasePiiSafe(item);
       casesMap.set(item.id, item);
     }
     if (sandboxConfigsMap === undefined) {
@@ -282,6 +347,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         initPromise = createBuiltinCases()
           .then((builtin) => {
             for (const item of builtin) {
+              assertWorkbenchCasePiiSafe(item);
               casesMap.set(item.id, item);
             }
             if (sandboxConfigsMap === undefined) {
@@ -315,6 +381,40 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       );
     }
     return authenticator.verify(authContext?.token);
+  }
+
+  function requireJsonRpcAuth(
+    authContext: McpAuthContext | undefined,
+    toolName: string,
+    startedAt: number,
+    responseId: JsonRpcId,
+  ):
+    | { readonly ok: true; readonly actorId: string }
+    | { readonly ok: false; readonly response: JsonRpcResponse } {
+    const authResult = authenticate(authContext);
+    if (!authResult.ok) {
+      auditLogger.record({
+        timestampIso: new Date().toISOString(),
+        actorId: 'anonymous',
+        toolName,
+        decision: 'denied_auth',
+        targetIdsOnly: {},
+        durationMs: Date.now() - startedAt,
+        errorCode: 'UNAUTHORIZED',
+      });
+      return {
+        ok: false,
+        response: {
+          jsonrpc: '2.0',
+          id: responseId,
+          error: {
+            code: -32001,
+            message: 'Unauthorized: valid authentication token required',
+          },
+        },
+      };
+    }
+    return { ok: true, actorId: authResult.actorId };
   }
 
   async function handleJsonRpc(
@@ -379,6 +479,16 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }
 
     if (method === 'initialize') {
+      const startedAt = Date.now();
+      const gate = requireJsonRpcAuth(
+        authContext,
+        'initialize',
+        startedAt,
+        responseId,
+      );
+      if (!gate.ok) {
+        return gate.response;
+      }
       return {
         jsonrpc: '2.0',
         id: responseId,
@@ -396,6 +506,16 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     }
 
     if (method === 'tools/list') {
+      const startedAt = Date.now();
+      const gate = requireJsonRpcAuth(
+        authContext,
+        'tools/list',
+        startedAt,
+        responseId,
+      );
+      if (!gate.ok) {
+        return gate.response;
+      }
       return {
         jsonrpc: '2.0',
         id: responseId,
@@ -412,29 +532,19 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         typeof paramsObj['name'] === 'string' && paramsObj['name'].length > 0
           ? paramsObj['name']
           : 'unknown';
+
+      const gate = requireJsonRpcAuth(
+        authContext,
+        toolName,
+        startedAt,
+        responseId,
+      );
+      if (!gate.ok) {
+        return gate.response;
+      }
+
       const rawArgs = paramsObj['arguments'];
       const targetIdsOnly = extractAuditTargets(rawArgs);
-
-      const authResult = authenticate(authContext);
-      if (!authResult.ok) {
-        auditLogger.record({
-          timestampIso: new Date().toISOString(),
-          actorId: 'anonymous',
-          toolName,
-          decision: 'denied_auth',
-          targetIdsOnly,
-          durationMs: Date.now() - startedAt,
-          errorCode: 'UNAUTHORIZED',
-        });
-        return {
-          jsonrpc: '2.0',
-          id: responseId,
-          error: {
-            code: -32001,
-            message: 'Unauthorized: valid authentication token required',
-          },
-        };
-      }
 
       try {
         const ctx = await ensureCasesInitialized();
@@ -457,7 +567,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
         auditLogger.record({
           timestampIso: new Date().toISOString(),
-          actorId: authResult.actorId,
+          actorId: gate.actorId,
           toolName,
           decision: 'allowed',
           targetIdsOnly,
@@ -480,7 +590,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         if (err instanceof McpToolError) {
           auditLogger.record({
             timestampIso: new Date().toISOString(),
-            actorId: authResult.actorId,
+            actorId: gate.actorId,
             toolName,
             decision: err.auditDecision,
             targetIdsOnly,
@@ -499,7 +609,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 
         auditLogger.record({
           timestampIso: new Date().toISOString(),
-          actorId: authResult.actorId,
+          actorId: gate.actorId,
           toolName,
           decision: 'error',
           targetIdsOnly,
@@ -546,6 +656,8 @@ export function createMcpServer(options: McpServerOptions): McpServer {
       throw new Error('MCP HTTP server is already running');
     }
 
+    let boundPort = 0;
+
     const srv = http.createServer((req, res) => {
       void (async () => {
         const method = req.method ?? 'GET';
@@ -557,6 +669,20 @@ export function createMcpServer(options: McpServerOptions): McpServer {
           );
         } catch {
           sendHttpJson(res, 400, { error: 'Invalid request URL' });
+          return;
+        }
+
+        if (!isValidLoopbackHostHeader(req.headers.host, boundPort)) {
+          sendHttpJson(res, 403, {
+            error: 'Forbidden: invalid or non-loopback Host header',
+          });
+          return;
+        }
+
+        if (!isValidLoopbackOrigin(req.headers.origin)) {
+          sendHttpJson(res, 403, {
+            error: 'Forbidden: non-loopback Origin header rejected',
+          });
           return;
         }
 
@@ -575,6 +701,14 @@ export function createMcpServer(options: McpServerOptions): McpServer {
         if (parsedUrl.pathname === '/mcp') {
           if (method !== 'POST') {
             sendHttpJson(res, 405, { error: 'Method not allowed' });
+            return;
+          }
+
+          if (!isJsonContentType(req.headers['content-type'])) {
+            sendHttpJson(res, 415, {
+              error:
+                'Unsupported Media Type: Content-Type application/json required',
+            });
             return;
           }
 
@@ -680,6 +814,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
     if (address === null || typeof address === 'string') {
       throw new Error('Failed to resolve bound HTTP address');
     }
+    boundPort = address.port;
 
     const formattedHost = host === '::1' ? '[::1]' : host;
     return {

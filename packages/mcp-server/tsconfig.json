@@ -7,7 +7,6 @@
   },
   "references": [
     { "path": "../core-model" },
-    { "path": "../evidence-engine" },
     { "path": "../masker" },
     { "path": "../map-builder" },
     { "path": "../history-differ" },

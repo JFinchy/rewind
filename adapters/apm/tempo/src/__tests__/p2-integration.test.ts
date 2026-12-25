@@ -507,6 +507,77 @@ describe('parseOtlpTrace & TempoAdapter units', () => {
     await expect(errTempo.fetchTrace(TRACE_HEX_1)).rejects.toThrow(
       /HTTP 502: fail y{195}$/,
     );
+
+    // Non-loopback http:// is refused; https:// and loopback http://[::1] are permitted
+    expect(() =>
+      createTempoAdapter({ baseUrl: 'http://tempo.prod.example.com:3200', masker }),
+    ).toThrow(/loopback hosts/i);
+    expect(() =>
+      createTempoAdapter({ baseUrl: 'https://tempo.prod.example.com:3200', masker }),
+    ).not.toThrow();
+    expect(() =>
+      createTempoAdapter({ baseUrl: 'http://[::1]:3200', masker }),
+    ).not.toThrow();
+
+    // Passes redirect: 'error' and strips raw body snippets from invalid JSON errors
+    let seenRedirect: RequestRedirect | undefined;
+    const invalidJsonTempo = createTempoAdapter({
+      baseUrl: 'https://tempo.prod.example.com:3200',
+      masker,
+      fetchImpl: async (_input, init) => {
+        seenRedirect = init?.redirect;
+        return new Response('SECRET_PII_ALICE_NOT_JSON', { status: 200 });
+      },
+    });
+    let invalidJsonErr: unknown;
+    try {
+      await invalidJsonTempo.fetchTrace(TRACE_HEX_1);
+    } catch (err) {
+      invalidJsonErr = err;
+    }
+    expect(seenRedirect).toBe('error');
+    expect(invalidJsonErr).toBeInstanceOf(Error);
+    expect((invalidJsonErr as Error).message).toBe(
+      'Tempo HTTP response contained invalid JSON',
+    );
+    expect((invalidJsonErr as Error).message).not.toContain('SECRET_PII_ALICE');
+
+    // Deeply nested OTLP kvlistValue/arrayValue terminates safely at MAX_OTLP_DECODE_DEPTH
+    let deepOtlpVal: Record<string, unknown> = { stringValue: 'deep-secret' };
+    for (let i = 0; i < 120; i += 1) {
+      deepOtlpVal = {
+        kvlistValue: {
+          values: [{ key: 'nested', value: deepOtlpVal }],
+        },
+      };
+    }
+    const deepParsed = parseOtlpTrace(
+      {
+        batches: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: TRACE_HEX_1,
+                    spanId: SPAN_HEX_1,
+                    name: 'deep-op',
+                    startTimeUnixNano: '100',
+                    endTimeUnixNano: '200',
+                    attributes: [{ key: 'deep', value: deepOtlpVal }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      masker,
+    );
+    expect(deepParsed.spans).toHaveLength(1);
+    expect(getField(deepParsed.spans[0]?.attributes ?? [], 'deep')?.display).toBe(
+      '[masked]',
+    );
   });
 });
 
@@ -983,9 +1054,17 @@ describe('P2 end-to-end mock Tempo + Loki -> SessionMasker -> stepThrough on rea
           edge.sourceNodeId.startsWith(uiEntry?.id ?? ''),
       );
       expect(uiInvokeEdge).toBeDefined();
+      const rustUiReadyEntry = map.entryPoints.find(
+        (ep) =>
+          ep.kind === 'ipc_command' &&
+          ep.file === 'src-tauri/src/lib.rs' &&
+          ep.symbol === 'ui_ready',
+      );
+      expect(rustUiReadyEntry).toBeDefined();
       const linkedRustEntryId = uiInvokeEdge?.metadata?.['linkedEntryPointId'];
-      expect(linkedRustEntryId).toBe(
-        'ep:ipc_command:src-tauri/src/lib.rs:ui_ready:243',
+      expect(linkedRustEntryId).toBe(rustUiReadyEntry?.id);
+      expect(linkedRustEntryId).toMatch(
+        /^ep:ipc_command:src-tauri\/src\/lib\.rs:ui_ready:\d+$/,
       );
 
       const traceId = '99999999aaaaaaaabbbbbbbbcccccccc';

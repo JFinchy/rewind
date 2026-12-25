@@ -188,7 +188,10 @@ describe('createGoAdapter', () => {
       [
         'package ports',
         '',
-        'import "context"',
+        'import (',
+        '  "context"',
+        '  "google.golang.org/grpc"',
+        ')',
         '',
         'type PaymentGateway interface {',
         '  Charge(ctx context.Context, amount int) error',
@@ -210,6 +213,7 @@ describe('createGoAdapter', () => {
         '  "log/slog"',
         '  "net/http"',
         '  "os"',
+        '  "google.golang.org/grpc"',
         '  "example.com/app/internal/ports"',
         ')',
         '',
@@ -331,7 +335,10 @@ describe('createGoAdapter', () => {
       [
         'package billing',
         '',
-        'import "context"',
+        'import (',
+        '  "context"',
+        '  "google.golang.org/grpc"',
+        ')',
         '',
         'type BillingServer struct{}',
         '',
@@ -703,7 +710,10 @@ describe('createGoAdapter', () => {
       [
         'package graph',
         '',
-        'import "context"',
+        'import (',
+        '  "context"',
+        '  "google.golang.org/grpc"',
+        ')',
         '',
         'type queryResolver struct{}',
         '',
@@ -768,7 +778,7 @@ describe('createGoAdapter', () => {
         '  // Non-context first arg on *Client must NOT emit ipc_invoke',
         '  _ = s3Client.GetObject("bucket", "key")',
         '  // Context arg named `c` resolved via localVarTypes MUST emit ipc_invoke',
-        '  _, _ = billingClient.Charge(c, &ChargeReq{})',
+        '  _, _ = billingGrpcClient.Charge(c, &ChargeReq{})',
         '',
         '  // Non-router http / *Client calls inside handler must NOT register HTTP routes',
         '  _, _ = http.Post("/not-a-route", "application/json", nil)',
@@ -855,7 +865,7 @@ describe('createGoAdapter', () => {
     const grpcInvokeTargets = result.map.boundaryEdges
       .filter((e) => e.kind === 'ipc_invoke')
       .map((e) => e.target);
-    expect(grpcInvokeTargets).toContain('billingClient.Charge');
+    expect(grpcInvokeTargets).toContain('billingGrpcClient.Charge');
     expect(grpcInvokeTargets).not.toContain('s3Client.GetObject');
 
     // MEDIUM-5: labeled_statement + for header expr traversed
@@ -894,5 +904,190 @@ describe('createGoAdapter', () => {
       return rootNode!.id;
     });
     expect(new Set(muxRootNodeIds).size).toBe(2);
+  });
+
+  it('prevents gRPC/gqlgen/client false positives, avoids func_literal double-walk, defers NewRequest egress to Do(), walks Go middlewares, and scopes struct lookups', async () => {
+    const rootDir = makeTempDir('rewind-go-audit-fixes-');
+
+    writeRepoFile(
+      rootDir,
+      'internal/localclient/client.go',
+      [
+        'package localclient',
+        '',
+        'import (',
+        '  "context"',
+        '  "log/slog"',
+        ')',
+        '',
+        'type LocalClient struct{}',
+        '',
+        'func (c *LocalClient) Call(ctx context.Context) {',
+        '  slog.Info("inside local client helper")',
+        '}',
+      ].join('\n'),
+    );
+
+    writeRepoFile(
+      rootDir,
+      'internal/pkgA/model.go',
+      [
+        'package pkgA',
+        'type SharedBox struct { Item TargetA }',
+        'type TargetA struct{}',
+        'func (t *TargetA) HitA() {}',
+      ].join('\n'),
+    );
+
+    writeRepoFile(
+      rootDir,
+      'internal/pkgB/model.go',
+      [
+        'package pkgB',
+        'type SharedBox struct { Item TargetB }',
+        'type TargetB struct{}',
+        'func (t *TargetB) HitB() {}',
+      ].join('\n'),
+    );
+
+    writeRepoFile(
+      rootDir,
+      'internal/orders/clean_arch.go',
+      [
+        'package orders',
+        '',
+        'import (',
+        '  "context"',
+        '  "log/slog"',
+        '  "net/http"',
+        '  "example.com/app/internal/localclient"',
+        '  "example.com/app/internal/pkgA"',
+        '  "example.com/app/internal/pkgB"',
+        '  "google.golang.org/grpc"',
+        ')',
+        '',
+        'type OrderServer struct{}',
+        'func (s *OrderServer) CreateOrder(ctx context.Context, req *CreateOrderReq) (*CreateOrderResp, error) {',
+        '  return &CreateOrderResp{}, nil',
+        '}',
+        '',
+        '// Clean-architecture domain service with same signature must NOT emit duplicate ipc_command',
+        'type OrderService struct{}',
+        'func (s *OrderService) CreateOrder(ctx context.Context, req *CreateOrderReq) (*CreateOrderResp, error) {',
+        '  return &CreateOrderResp{}, nil',
+        '}',
+        '',
+        '// Non-GraphQL resolver must NOT emit graphql_resolver',
+        'type DNSResolver struct{}',
+        'func (d *DNSResolver) ResolveHost(ctx context.Context, host string) (string, error) {',
+        '  return host, nil',
+        '}',
+        '',
+        'func requireAuth(c any) {',
+        '  slog.Warn("auth middleware")',
+        '}',
+        '',
+        'func HandleCheckout(ctx context.Context, box any) {',
+        '  // Non-gRPC clients must NOT emit ipc_invoke even with grpc import',
+        '  _ = redisClient.Get(ctx, "k")',
+        '  _ = stripeClient.Charge(ctx, 100)',
+        '  _ = kafkaClient.Publish(ctx, "topic")',
+        '',
+        '  // Local repo struct client resolves as service node instead of heuristic ipc_invoke',
+        '  lc := &localclient.LocalClient{}',
+        '  lc.Call(ctx)',
+        '',
+        '  // http.NewRequest alone without Do must NOT emit http_egress',
+        '  _, _ = http.NewRequest("GET", "https://unused.example.com/never-sent", nil)',
+        '  reqSent, _ := http.NewRequestWithContext(ctx, "POST", "https://sent.example.com/ok", nil)',
+        '  _, _ = httpClient.Do(reqSent)',
+        '',
+        '  // Assigned func_literal: called once (walked once), dead closure (never walked)',
+        '  usedFn := func() {',
+        '    slog.Info("called once")',
+        '  }',
+        '  usedFn()',
+        '  deadFn := func() {',
+        '    slog.Error("dead closure should not walk")',
+        '  }',
+        '  _ = deadFn',
+        '',
+        '  // Ambiguous struct field lookup across pkgA and pkgB must not guess',
+        '  _ = pkgA.TargetA{}',
+        '  _ = pkgB.TargetB{}',
+        '}',
+        '',
+        'func Register(ginRouter any) {',
+        '  ginRouter.POST("/checkout", requireAuth, HandleCheckout)',
+        '}',
+      ].join('\n'),
+    );
+
+    const result = await buildCodeMapFromDirectory({
+      rootDir,
+      commitSha: 'dddddddddddddddddddddddddddddddddddddddd',
+      appId: 'go-audit-fixes',
+      adapters: [createGoAdapter()],
+    });
+
+    expect(validateCodeMap(result.map).ok).toBe(true);
+
+    // 1. Only OrderServer.CreateOrder is ipc_command (no duplicate from OrderService.CreateOrder)
+    const ipcCommands = result.map.entryPoints.filter(
+      (ep) => ep.kind === 'ipc_command',
+    );
+    expect(ipcCommands.map((ep) => ep.label)).toEqual([
+      'OrderServer.CreateOrder',
+    ]);
+
+    // 2. Non-GraphQL DNSResolver is NOT a graphql_resolver
+    expect(
+      result.map.entryPoints.filter((ep) => ep.kind === 'graphql_resolver'),
+    ).toHaveLength(0);
+
+    // 3. Non-gRPC clients & localClient do NOT emit ipc_invoke
+    expect(
+      result.map.boundaryEdges.filter((e) => e.kind === 'ipc_invoke'),
+    ).toHaveLength(0);
+
+    // 4. LocalClient.Call walked as service node
+    expect(
+      result.map.nodes.some(
+        (n) => n.kind === 'service' && n.symbol === 'Call',
+      ),
+    ).toBe(true);
+
+    // 5. http.NewRequest alone did not emit http_egress; client.Do(reqSent) did
+    const httpEdges = result.map.boundaryEdges.filter(
+      (e) => e.kind === 'http_egress',
+    );
+    expect(httpEdges.map((e) => e.staticKey)).toEqual([
+      'https://sent.example.com/ok',
+    ]);
+
+    // 6. func_literal called once -> logged once; dead closure -> not logged; middleware walked as service
+    const checkoutEp = result.map.entryPoints.find(
+      (ep) => ep.label === 'POST /checkout',
+    );
+    expect(checkoutEp).toBeDefined();
+    const checkoutLogs = result.map.boundaryEdges
+      .filter(
+        (e) =>
+          e.kind === 'log_call' &&
+          e.sourceNodeId.includes(checkoutEp!.id),
+      )
+      .map((e) => e.staticKey);
+    expect(checkoutLogs.filter((k) => k === 'called once')).toHaveLength(1);
+    expect(checkoutLogs).not.toContain('dead closure should not walk');
+    expect(checkoutLogs).toContain('auth middleware');
+    expect(checkoutLogs).toContain('inside local client helper');
+    expect(
+      result.map.nodes.some(
+        (n) =>
+          n.kind === 'service' &&
+          n.symbol === 'requireAuth' &&
+          n.id.includes(checkoutEp!.id),
+      ),
+    ).toBe(true);
   });
 });

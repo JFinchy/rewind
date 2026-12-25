@@ -120,6 +120,7 @@ interface RepoIndex {
   readonly filesByDir: ReadonlyMap<string, readonly IndexedGoFile[]>;
   readonly methodsByName: ReadonlyMap<string, readonly GoCallableTarget[]>;
   readonly allInterfaceNames: ReadonlySet<string>;
+  readonly allStructNames: ReadonlySet<string>;
 }
 
 interface MutableCodeNode {
@@ -291,6 +292,7 @@ function buildRepoIndex(indexedFiles: readonly IndexedGoFile[]): RepoIndex {
   const filesByDir = new Map<string, IndexedGoFile[]>();
   const methodsByName = new Map<string, GoCallableTarget[]>();
   const allInterfaceNames = new Set<string>();
+  const allStructNames = new Set<string>();
 
   for (const file of indexedFiles) {
     filesByPath.set(file.relPath, file);
@@ -302,6 +304,9 @@ function buildRepoIndex(indexedFiles: readonly IndexedGoFile[]): RepoIndex {
     }
     for (const iface of file.interfaces) {
       allInterfaceNames.add(iface);
+    }
+    for (const structName of file.structFieldTypes.keys()) {
+      allStructNames.add(structName);
     }
     for (const methodMap of file.methodsByReceiver.values()) {
       for (const target of methodMap.values()) {
@@ -320,6 +325,7 @@ function buildRepoIndex(indexedFiles: readonly IndexedGoFile[]): RepoIndex {
     filesByDir,
     methodsByName,
     allInterfaceNames,
+    allStructNames,
   };
 }
 
@@ -441,12 +447,30 @@ function resolveExpressionType(
             return fieldType;
           }
         }
-        for (const f of repo.filesByPath.values()) {
-          const fieldType = f.structFieldTypes.get(baseParent)?.get(field.text);
-          if (fieldType !== undefined) {
-            return fieldType;
+        const candidateFiles = new Map<string, IndexedGoFile>();
+        if (parentType !== null && parentType.includes('.')) {
+          const pkgAlias = parentType.split('.')[0] ?? '';
+          for (const f of resolveImportedPackageFiles(scope.file, pkgAlias, repo)) {
+            candidateFiles.set(f.relPath, f);
+          }
+        } else {
+          for (const alias of scope.file.imports.keys()) {
+            for (const f of resolveImportedPackageFiles(scope.file, alias, repo)) {
+              candidateFiles.set(f.relPath, f);
+            }
           }
         }
+        const matches: string[] = [];
+        for (const f of candidateFiles.values()) {
+          const fieldType = f.structFieldTypes.get(baseParent)?.get(field.text);
+          if (fieldType !== undefined) {
+            matches.push(fieldType);
+          }
+        }
+        if (matches.length === 1) {
+          return matches[0] ?? null;
+        }
+        return null;
       }
     }
   }
@@ -988,8 +1012,60 @@ function walkExpr(
       return;
     }
 
-    // 6. ipc_invoke (gRPC client calls)
-    const grpcHit = classifyGrpcInvokeCall(unwrapped, scope.localVarTypes);
+    // 6. Intra-repo helper when receiver type resolves to a local repo struct (runs before heuristic gRPC invoke)
+    const walkHelperTarget = (target: GoCallableTarget): void => {
+      if (
+        scope.depth < MAX_HELPER_DEPTH &&
+        !scope.visitedFns.has(target.key)
+      ) {
+        const serviceNode = appendNode(
+          sink,
+          parent,
+          target.node,
+          target.file,
+          'service',
+          target.name,
+          { foldable: true, resolved: true },
+        );
+        const nextVisited = new Set(scope.visitedFns);
+        nextVisited.add(target.key);
+        const helperScope = createFunctionScope(
+          target,
+          repo,
+          nextVisited,
+          scope.depth + 1,
+        );
+        walkBlock(target.body, serviceNode, helperScope, repo, sink);
+      } else {
+        appendNode(sink, parent, unwrapped, file, 'call', target.name);
+      }
+      for (const arg of args) {
+        walkExpr(arg, parent, scope, repo, sink);
+      }
+    };
+
+    if (fnNode !== null && fnNode.type === 'selector_expression') {
+      const recvOperand = fnNode.childForFieldName('operand');
+      const recvType =
+        recvOperand !== null
+          ? resolveExpressionType(recvOperand, scope, repo)
+          : null;
+      const recvBase = baseTypeName(recvType);
+      if (recvBase !== null && repo.allStructNames.has(recvBase)) {
+        const localStructTarget = resolveCallableExpr(fnNode, scope, repo);
+        if (localStructTarget !== null) {
+          walkHelperTarget(localStructTarget);
+          return;
+        }
+      }
+    }
+
+    // 7. ipc_invoke (gRPC client calls)
+    const grpcHit = classifyGrpcInvokeCall(
+      unwrapped,
+      scope.localVarTypes,
+      scope.file.imports,
+    );
     if (grpcHit !== null) {
       const callNode = appendNode(
         sink,
@@ -1015,41 +1091,14 @@ function walkExpr(
       return;
     }
 
-    // 7. Intra-repo helper / service call
+    // 8. Intra-repo helper / service call
     if (
       fnNode !== null &&
       !(fnNode.type === 'identifier' && GO_BUILTINS.has(fnNode.text))
     ) {
       const target = resolveCallableExpr(fnNode, scope, repo);
       if (target !== null) {
-        if (
-          scope.depth < MAX_HELPER_DEPTH &&
-          !scope.visitedFns.has(target.key)
-        ) {
-          const serviceNode = appendNode(
-            sink,
-            parent,
-            target.node,
-            target.file,
-            'service',
-            target.name,
-            { foldable: true, resolved: true },
-          );
-          const nextVisited = new Set(scope.visitedFns);
-          nextVisited.add(target.key);
-          const helperScope = createFunctionScope(
-            target,
-            repo,
-            nextVisited,
-            scope.depth + 1,
-          );
-          walkBlock(target.body, serviceNode, helperScope, repo, sink);
-        } else {
-          appendNode(sink, parent, unwrapped, file, 'call', target.name);
-        }
-        for (const arg of args) {
-          walkExpr(arg, parent, scope, repo, sink);
-        }
+        walkHelperTarget(target);
         return;
       }
     }
@@ -1390,7 +1439,20 @@ function walkStmt(
           }
         }
       }
-      for (const rhs of rhsExprs) {
+      for (let i = 0; i < rhsExprs.length; i += 1) {
+        const rhs = rhsExprs[i];
+        if (rhs === undefined) {
+          continue;
+        }
+        const assignedName = rhsExprs.length === 1 ? lhsNames[0] : lhsNames[i];
+        if (
+          unwrapParens(rhs).type === 'func_literal' &&
+          assignedName !== undefined &&
+          assignedName !== '_' &&
+          scope.localFuncLiterals.has(assignedName)
+        ) {
+          continue;
+        }
         walkExpr(rhs, parent, scope, repo, sink);
       }
       return;
@@ -1416,7 +1478,20 @@ function walkStmt(
           }
           trackVarAssignment([name], values[i], scope, repo);
         }
-        for (const v of values) {
+        for (let i = 0; i < values.length; i += 1) {
+          const v = values[i];
+          if (v === undefined) {
+            continue;
+          }
+          const assignedName = names[i];
+          if (
+            unwrapParens(v).type === 'func_literal' &&
+            assignedName !== undefined &&
+            assignedName !== '_' &&
+            scope.localFuncLiterals.has(assignedName)
+          ) {
+            continue;
+          }
           walkExpr(v, parent, scope, repo, sink);
         }
       }
@@ -1677,7 +1752,7 @@ function collectMethodEntrySpecs(
   const specs: DetectedEntrySpec[] = [];
   for (const methodMap of indexed.methodsByReceiver.values()) {
     for (const target of methodMap.values()) {
-      if (isGqlgenResolverMethod(target.node)) {
+      if (isGqlgenResolverMethod(target.node, pkgStructFieldTypes, indexed.imports)) {
         const label =
           target.receiverType !== null
             ? `${target.receiverType}.${target.name}`
@@ -1691,7 +1766,13 @@ function collectMethodEntrySpecs(
           handler: target,
           extraMiddlewares: [],
         });
-      } else if (isGrpcUnaryServerMethod(target.node, pkgStructFieldTypes)) {
+      } else if (
+        isGrpcUnaryServerMethod(
+          target.node,
+          pkgStructFieldTypes,
+          indexed.imports,
+        )
+      ) {
         const label =
           target.receiverType !== null
             ? `${target.receiverType}.${target.name}`
@@ -1770,6 +1851,49 @@ function extractEntrySpec(
       depth: 0,
     };
     for (const mw of spec.extraMiddlewares) {
+      const unwrappedMw = unwrapParens(mw);
+      if (
+        unwrappedMw.type === 'identifier' ||
+        unwrappedMw.type === 'selector_expression' ||
+        unwrappedMw.type === 'func_literal'
+      ) {
+        const mwTarget = resolveCallableExpr(unwrappedMw, mwScope, repo);
+        if (mwTarget !== null) {
+          if (
+            mwScope.depth < MAX_HELPER_DEPTH &&
+            !mwScope.visitedFns.has(mwTarget.key)
+          ) {
+            const serviceNode = appendNode(
+              sink,
+              rootNode,
+              mwTarget.node,
+              mwTarget.file,
+              'service',
+              mwTarget.name,
+              { foldable: true, resolved: true },
+            );
+            const nextVisited = new Set(mwScope.visitedFns);
+            nextVisited.add(mwTarget.key);
+            const helperScope =
+              mwTarget.kind === 'literal'
+                ? {
+                    ...cloneScopeForBlock(mwScope),
+                    visitedFns: nextVisited,
+                    depth: mwScope.depth + 1,
+                  }
+                : createFunctionScope(
+                    mwTarget,
+                    repo,
+                    nextVisited,
+                    mwScope.depth + 1,
+                  );
+            walkBlock(mwTarget.body, serviceNode, helperScope, repo, sink);
+          } else {
+            appendNode(sink, rootNode, mw, spec.file, 'call', mwTarget.name);
+          }
+          continue;
+        }
+      }
       walkExpr(mw, rootNode, mwScope, repo, sink);
     }
   }

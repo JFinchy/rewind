@@ -280,4 +280,52 @@ describe('createTauriRustAdapter', () => {
       'src-tauri/src/notes.rs',
     );
   });
+
+  it('walks if/match conditions, skips uncalled nested fn/closures, and extracts positional tracing message past kv fields', async () => {
+    const rootDir = makeTempDir('rewind-rust-medium10-');
+    fs.mkdirSync(path.join(rootDir, 'src-tauri/src'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(rootDir, 'src-tauri/src/lib.rs'),
+      [
+        '#[tauri::command]',
+        'pub fn inspect_flow(flag: bool) -> Result<(), String> {',
+        '  if { tracing::info!("in if cond"); flag } {',
+        '    tracing::info!(user = "alice", field.path = "val", "positional message {}", 1);',
+        '  }',
+        '  match { tracing::warn!("in match value"); flag } {',
+        '    true => {}',
+        '    false => {}',
+        '  }',
+        '  fn unused_nested() {',
+        '    tracing::error!("should not appear nested fn");',
+        '  }',
+        '  let _unused_closure = || {',
+        '    tracing::error!("should not appear closure");',
+        '  };',
+        '  Ok(())',
+        '}',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const result = await buildCodeMapFromDirectory({
+      rootDir,
+      commitSha: '4444444444444444444444444444444444444444',
+      appId: 'rust-medium10-test',
+      adapters: [createTauriRustAdapter()],
+    });
+
+    expect(validateCodeMap(result.map).ok).toBe(true);
+    const logKeys = result.map.boundaryEdges
+      .filter((e) => e.kind === 'log_call')
+      .map((e) => e.staticKey);
+    expect(logKeys).toContain('in if cond');
+    expect(logKeys).toContain('in match value');
+    expect(logKeys).toContain('positional message {}');
+    expect(logKeys).not.toContain('alice');
+    expect(logKeys).not.toContain('val');
+    expect(logKeys).not.toContain('should not appear nested fn');
+    expect(logKeys).not.toContain('should not appear closure');
+  });
 });

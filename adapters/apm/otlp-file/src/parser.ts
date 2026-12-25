@@ -12,6 +12,7 @@ import type {
 
 /** Maximum OTLP JSON/JSONL file or payload size accepted (16 MiB). */
 export const MAX_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_OTLP_DECODE_DEPTH = 64;
 
 const SAFE_HEX_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
 const BASE64_OR_URL_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
@@ -169,8 +170,11 @@ function normalizeOtlpId(value: unknown): string | undefined {
   return undefined;
 }
 
-/** Decode an OTLP `AnyValue` union object into a plain JS value. */
-function decodeOtlpAnyValue(value: unknown): unknown {
+/** Decode an OTLP `AnyValue` union object into a plain JS value with bounded recursion depth. */
+function decodeOtlpAnyValue(value: unknown, depth = 0): unknown {
+  if (depth >= MAX_OTLP_DECODE_DEPTH) {
+    return '[depth]';
+  }
   if (!isPlainRecord(value)) {
     return value;
   }
@@ -212,7 +216,7 @@ function decodeOtlpAnyValue(value: unknown): unknown {
   if (isPlainRecord(value['arrayValue'])) {
     const arr = value['arrayValue']['values'];
     if (Array.isArray(arr)) {
-      return arr.map((item) => decodeOtlpAnyValue(item));
+      return arr.map((item) => decodeOtlpAnyValue(item, depth + 1));
     }
     return [];
   }
@@ -226,7 +230,7 @@ function decodeOtlpAnyValue(value: unknown): unknown {
         }
         const key = asNonEmptyString(entry['key']);
         if (key !== undefined && !UNSAFE_OBJECT_KEYS.has(key)) {
-          result[key] = decodeOtlpAnyValue(entry['value']);
+          result[key] = decodeOtlpAnyValue(entry['value'], depth + 1);
         }
       }
     }
@@ -815,21 +819,41 @@ export async function loadOtlpFile(
     throw new Error('Invalid OTLP file path');
   }
 
-  const stat = await fsPromises.stat(filePath);
-  if (!stat.isFile()) {
-    throw new Error('OTLP path is not a regular file');
-  }
-  if (stat.size > limit) {
-    throw new Error(
-      `OTLP file (${String(stat.size)} bytes) exceeds ${String(limit)} byte limit`,
-    );
-  }
+  const handle = await fsPromises.open(filePath, 'r');
+  let buf: Buffer;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new Error('OTLP path is not a regular file');
+    }
+    if (stat.size > limit) {
+      throw new Error(
+        `OTLP file (${String(stat.size)} bytes) exceeds ${String(limit)} byte limit`,
+      );
+    }
 
-  const buf = await fsPromises.readFile(filePath);
-  if (buf.byteLength > limit) {
-    throw new Error(
-      `OTLP file (${String(buf.byteLength)} bytes) exceeds ${String(limit)} byte limit`,
-    );
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const chunkSize = Math.min(64 * 1024, limit + 1);
+    const scratch = Buffer.allocUnsafe(chunkSize);
+    while (true) {
+      const remainingCap = limit + 1 - totalBytes;
+      const toRead = Math.min(chunkSize, remainingCap);
+      const { bytesRead } = await handle.read(scratch, 0, toRead, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      totalBytes += bytesRead;
+      if (totalBytes > limit) {
+        throw new Error(
+          `OTLP file (${String(totalBytes)} bytes) exceeds ${String(limit)} byte limit`,
+        );
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+    }
+    buf = Buffer.concat(chunks, totalBytes);
+  } finally {
+    await handle.close();
   }
 
   const text = buf.toString('utf8');

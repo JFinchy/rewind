@@ -85,11 +85,76 @@ const AXIOS_METHODS: ReadonlySet<string> = new Set([
   'request',
 ]);
 
-const RESPONSE_SEND_RECEIVERS: ReadonlySet<string> = new Set([
+const NON_HTTP_SEND_RECEIVERS: ReadonlySet<string> = new Set([
   'res',
   'response',
   'reply',
+  'ws',
+  'websocket',
+  'socket',
+  'actor',
+  'worker',
+  'port',
+  'channel',
+  'stream',
+  'process',
+  'ipc',
+  'event',
+  'machine',
+  'service',
 ]);
+
+const OUTBOUND_SEND_RECEIVERS: ReadonlySet<string> = new Set([
+  'resend',
+  'emails',
+  'mail',
+  'mailer',
+  'sendgrid',
+  'postmark',
+  'ses',
+  'sns',
+  'http',
+  'https',
+  'client',
+  'api',
+  'sdk',
+  'webhook',
+  'transport',
+  'axios',
+  'got',
+]);
+
+const KNOWN_IPC_RECEIVERS: ReadonlySet<string> = new Set([
+  'ipcRenderer',
+  'tauri',
+  'ipc',
+  '__TAURI__',
+  'core',
+]);
+
+const NON_IPC_INVOKE_RECEIVERS: ReadonlySet<string> = new Set([
+  'lambda',
+  'chain',
+  'fn',
+  'func',
+  'callback',
+  'handler',
+  'agent',
+  'graph',
+  'workflow',
+  'model',
+  'tool',
+  'validator',
+  'schema',
+  'parser',
+]);
+
+const FLAG_LIKE_ENV_RE =
+  /^(?:NEXT_PUBLIC_|VITE_|REACT_APP_|PUBLIC_)?(?:ENABLE_|FEATURE_|FF_|FLAG_|USE_|ALLOW_|DISABLE_|IS_|LOCAL_MODE|EXPERIMENTAL_|BETA_)|(?:_ENABLED|_FLAG|_MODE|_TOGGLE)$/i;
+
+const FIRESTORE_IMPORT_RE = /firebase|firestore/i;
+const BARE_IPC_IMPORT_RE = /@tauri-apps|tauri|(?:^|\/)ipc(?:$|\/)/i;
+const MEMBER_IPC_IMPORT_RE = /@tauri-apps|electron/i;
 
 const APP_ROUTER_PAGE_RE = /(?:^|\/)app\/.*\/page\.tsx$/;
 const APP_ROUTER_ROOT_PAGE_RE = /^(?:src\/)?app\/page\.tsx$/;
@@ -121,6 +186,9 @@ interface IndexedFile {
   readonly exportedFunctions: ReadonlyMap<string, FunctionTarget>;
   readonly namedImports: ReadonlyMap<string, ImportRef>;
   readonly namespaceImports: ReadonlyMap<string, string>;
+  readonly hasFirestoreImport: boolean;
+  readonly hasBareIpcImport: boolean;
+  readonly hasMemberIpcImport: boolean;
 }
 
 interface DetectedEntrySpec {
@@ -130,6 +198,7 @@ interface DetectedEntrySpec {
   readonly astNode: ts.Node;
   readonly handler: FunctionTarget | null;
   readonly extraMiddlewares: readonly ts.Expression[];
+  readonly unresolvedReason?: string;
 }
 
 interface MutableNodeRecord {
@@ -282,6 +351,9 @@ function indexTypeScriptFile(
   const exportedFunctions = new Map<string, FunctionTarget>();
   const namedImports = new Map<string, ImportRef>();
   const namespaceImports = new Map<string, string>();
+  let hasFirestoreImport = false;
+  let hasBareIpcImport = false;
+  let hasMemberIpcImport = false;
 
   const registerLocal = (
     name: string,
@@ -305,7 +377,17 @@ function indexTypeScriptFile(
       if (!ts.isStringLiteral(stmt.moduleSpecifier)) {
         continue;
       }
-      const targetFile = resolver.resolve(relPath, stmt.moduleSpecifier.text);
+      const specText = stmt.moduleSpecifier.text;
+      if (FIRESTORE_IMPORT_RE.test(specText)) {
+        hasFirestoreImport = true;
+      }
+      if (BARE_IPC_IMPORT_RE.test(specText)) {
+        hasBareIpcImport = true;
+      }
+      if (MEMBER_IPC_IMPORT_RE.test(specText)) {
+        hasMemberIpcImport = true;
+      }
+      const targetFile = resolver.resolve(relPath, specText);
       if (targetFile === null) {
         continue;
       }
@@ -404,28 +486,117 @@ function indexTypeScriptFile(
     exportedFunctions,
     namedImports,
     namespaceImports,
+    hasFirestoreImport,
+    hasBareIpcImport,
+    hasMemberIpcImport,
   };
 }
 
-function containsInvokeCall(node: ts.Node): boolean {
+function getTailIdentifierName(expr: ts.Expression): string | null {
+  const unwrapped = unwrapParensAndAs(expr);
+  if (ts.isIdentifier(unwrapped)) {
+    return unwrapped.text;
+  }
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    return unwrapped.name.text;
+  }
+  return null;
+}
+
+function hasLocalInvokeDeclaration(node: ts.Node): boolean {
   let found = false;
   const visit = (current: ts.Node): void => {
     if (found) {
       return;
     }
-    if (ts.isCallExpression(current)) {
-      const callee = current.expression;
-      if (ts.isIdentifier(callee) && callee.text === 'invoke') {
-        found = true;
-        return;
-      }
+    if (
+      ts.isFunctionDeclaration(current) &&
+      current.body !== undefined &&
+      current.name?.text === 'invoke'
+    ) {
+      found = true;
+      return;
+    }
+    if (
+      ts.isVariableDeclaration(current) &&
+      ts.isIdentifier(current.name) &&
+      current.name.text === 'invoke' &&
+      current.initializer !== undefined &&
+      isFunctionLikeWithBody(unwrapParensAndAs(current.initializer))
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(current, visit);
+  };
+  visit(node);
+  return found;
+}
+
+function isIpcInvokeCall(
+  call: ts.CallExpression,
+  indexedFile: IndexedFile,
+  hasLocalInvoke: boolean,
+): boolean {
+  const callee = unwrapParensAndAs(call.expression);
+  if (ts.isIdentifier(callee) && callee.text === 'invoke') {
+    if (indexedFile.hasBareIpcImport) {
+      return true;
+    }
+    if (!hasLocalInvoke) {
+      const arg0 = call.arguments[0];
+      return arg0 !== undefined && getStringLiteralValue(arg0) !== null;
+    }
+    return false;
+  }
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === 'invoke'
+  ) {
+    const tailName = getTailIdentifierName(callee.expression);
+    if (tailName !== null && KNOWN_IPC_RECEIVERS.has(tailName)) {
+      return true;
+    }
+    if (indexedFile.hasMemberIpcImport) {
       if (
-        ts.isPropertyAccessExpression(callee) &&
-        callee.name.text === 'invoke'
+        tailName !== null &&
+        NON_IPC_INVOKE_RECEIVERS.has(tailName.toLowerCase())
       ) {
-        found = true;
-        return;
+        return false;
       }
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function containsInvokeCall(
+  node: ts.Node,
+  indexedFile: IndexedFile,
+  indexedFiles: ReadonlyMap<string, IndexedFile>,
+): boolean {
+  const imp = indexedFile.namedImports.get('invoke');
+  const importedLocalHelper =
+    imp !== undefined &&
+    indexedFiles.get(imp.targetFile)?.exportedFunctions.get(imp.importedName) !==
+      undefined;
+  const hasLocalInvoke =
+    indexedFile.localFunctions.has('invoke') ||
+    importedLocalHelper ||
+    hasLocalInvokeDeclaration(node);
+
+  let found = false;
+  const visit = (current: ts.Node): void => {
+    if (found) {
+      return;
+    }
+    if (
+      ts.isCallExpression(current) &&
+      isIpcInvokeCall(current, indexedFile, hasLocalInvoke)
+    ) {
+      found = true;
+      return;
     }
     ts.forEachChild(current, visit);
   };
@@ -476,10 +647,47 @@ function extractRoutePaths(arg: ts.Expression): string[] {
   return [];
 }
 
+function resolveEntryTarget(
+  expr: ts.Expression,
+  indexed: IndexedFile,
+  indexedFiles: ReadonlyMap<string, IndexedFile>,
+): FunctionTarget | null {
+  const unwrapped = unwrapParensAndAs(expr);
+  if (ts.isIdentifier(unwrapped)) {
+    const localHit = indexed.localFunctions.get(unwrapped.text);
+    if (localHit !== undefined) {
+      return localHit;
+    }
+    const imp = indexed.namedImports.get(unwrapped.text);
+    if (imp !== undefined) {
+      return (
+        indexedFiles
+          .get(imp.targetFile)
+          ?.exportedFunctions.get(imp.importedName) ?? null
+      );
+    }
+    return null;
+  }
+  if (
+    ts.isPropertyAccessExpression(unwrapped) &&
+    ts.isIdentifier(unwrapped.expression)
+  ) {
+    const nsFile = indexed.namespaceImports.get(unwrapped.expression.text);
+    if (nsFile !== undefined) {
+      return (
+        indexedFiles.get(nsFile)?.exportedFunctions.get(unwrapped.name.text) ??
+        null
+      );
+    }
+  }
+  return null;
+}
+
 function detectEntryPointsForFile(
   indexed: IndexedFile,
+  indexedFiles: ReadonlyMap<string, IndexedFile>,
 ): DetectedEntrySpec[] {
-  const { relPath, sourceFile, localFunctions, exportedFunctions } = indexed;
+  const { relPath, sourceFile, exportedFunctions } = indexed;
   const specs: DetectedEntrySpec[] = [];
   const registeredNodes = new Set<ts.Node>();
 
@@ -633,24 +841,41 @@ function detectEntryPointsForFile(
             } else if (method !== 'use') {
               const lastArg = restArgs[restArgs.length - 1];
               if (lastArg !== undefined) {
-                const unwrapped = unwrapParensAndAs(lastArg);
-                if (ts.isIdentifier(unwrapped)) {
-                  handlerTarget = localFunctions.get(unwrapped.text) ?? null;
-                }
-              }
-              if (handlerTarget !== null) {
+                handlerTarget = resolveEntryTarget(
+                  lastArg,
+                  indexed,
+                  indexedFiles,
+                );
                 extraMiddlewares = restArgs.slice(0, -1);
+                const unwrappedLast = unwrapParensAndAs(lastArg);
+                const fallbackSymbol = ts.isIdentifier(unwrappedLast)
+                  ? unwrappedLast.text
+                  : ts.isPropertyAccessExpression(unwrappedLast)
+                    ? unwrappedLast.name.text
+                    : null;
                 for (const routePath of routePaths) {
                   const methodUpper = method.toUpperCase();
                   const label = `${methodUpper} ${routePath}`;
-                  registerSpec({
-                    kind: 'http_route',
-                    symbol: handlerTarget.name,
-                    label,
-                    astNode: node,
-                    handler: handlerTarget,
-                    extraMiddlewares,
-                  });
+                  if (handlerTarget !== null) {
+                    registerSpec({
+                      kind: 'http_route',
+                      symbol: handlerTarget.name,
+                      label,
+                      astNode: node,
+                      handler: handlerTarget,
+                      extraMiddlewares,
+                    });
+                  } else {
+                    registerSpec({
+                      kind: 'http_route',
+                      symbol: fallbackSymbol ?? label,
+                      label,
+                      astNode: node,
+                      handler: null,
+                      extraMiddlewares,
+                      unresolvedReason: 'Unresolved route handler reference',
+                    });
+                  }
                 }
               }
             }
@@ -713,34 +938,40 @@ function detectEntryPointsForFile(
               `${parentKey}.${fieldName}`,
               init,
             );
-          } else if (ts.isIdentifier(init)) {
-            target = localFunctions.get(init.text) ?? null;
+          } else {
+            target = resolveEntryTarget(init, indexed, indexedFiles);
           }
-          if (target !== null) {
-            const symbol = `${parentKey}.${fieldName}`;
-            registerSpec({
-              kind: 'graphql_resolver',
-              symbol,
-              label: symbol,
-              astNode: fieldProp,
-              handler: target,
-              extraMiddlewares: [],
-            });
-          }
+          const symbol = `${parentKey}.${fieldName}`;
+          registerSpec({
+            kind: 'graphql_resolver',
+            symbol,
+            label: symbol,
+            astNode: fieldProp,
+            handler: target,
+            extraMiddlewares: [],
+            ...(target === null
+              ? { unresolvedReason: 'Unresolved GraphQL resolver reference' }
+              : {}),
+          });
         } else if (ts.isShorthandPropertyAssignment(fieldProp)) {
           const fieldName = fieldProp.name.text;
-          const target = localFunctions.get(fieldName) ?? null;
-          if (target !== null) {
-            const symbol = `${parentKey}.${fieldName}`;
-            registerSpec({
-              kind: 'graphql_resolver',
-              symbol,
-              label: symbol,
-              astNode: fieldProp,
-              handler: target,
-              extraMiddlewares: [],
-            });
-          }
+          const target = resolveEntryTarget(
+            fieldProp.name,
+            indexed,
+            indexedFiles,
+          );
+          const symbol = `${parentKey}.${fieldName}`;
+          registerSpec({
+            kind: 'graphql_resolver',
+            symbol,
+            label: symbol,
+            astNode: fieldProp,
+            handler: target,
+            extraMiddlewares: [],
+            ...(target === null
+              ? { unresolvedReason: 'Unresolved GraphQL resolver reference' }
+              : {}),
+          });
         }
       }
     }
@@ -777,7 +1008,7 @@ function detectEntryPointsForFile(
     if (registeredNodes.has(target.node) || seenUiTargets.has(target.node)) {
       continue;
     }
-    if (containsInvokeCall(target.body)) {
+    if (containsInvokeCall(target.body, indexed, indexedFiles)) {
       seenUiTargets.add(target.node);
       const symbol = target.name !== 'default' ? target.name : expName;
       registerSpec({
@@ -836,10 +1067,16 @@ interface ExtractGraphState {
   nextEdgeIdx: number;
 }
 
+interface LexicalScopeFrame {
+  readonly start: number;
+  readonly end: number;
+  readonly bindings: Map<string, FunctionTarget>;
+}
+
 interface ScopeContext {
   readonly file: string;
   readonly sourceFile: ts.SourceFile;
-  readonly lexicalStack: Map<string, FunctionTarget>[];
+  readonly lexicalStack: LexicalScopeFrame[];
   readonly visitedFns: ReadonlySet<string>;
   readonly depth: number;
 }
@@ -851,7 +1088,7 @@ function resolveLocalFromScopes(
 ): FunctionTarget | null {
   for (let i = ctx.lexicalStack.length - 1; i >= 0; i -= 1) {
     const scope = ctx.lexicalStack[i];
-    const hit = scope?.get(name);
+    const hit = scope?.bindings.get(name);
     if (hit !== undefined) {
       return hit;
     }
@@ -994,9 +1231,14 @@ function walkConciseBody(
   if (ts.isBlock(body)) {
     const scope = new Map<string, FunctionTarget>();
     registerBlockFunctions(body.statements, ctx, scope);
+    const frame: LexicalScopeFrame = {
+      start: body.getStart(ctx.sourceFile),
+      end: body.getEnd(),
+      bindings: scope,
+    };
     const nextCtx: ScopeContext = {
       ...ctx,
-      lexicalStack: [...ctx.lexicalStack, scope],
+      lexicalStack: [...ctx.lexicalStack, frame],
     };
     for (const stmt of body.statements) {
       walkStatement(stmt, parent, nextCtx, state);
@@ -1017,9 +1259,14 @@ function walkStatement(
   if (ts.isBlock(stmt)) {
     const scope = new Map<string, FunctionTarget>();
     registerBlockFunctions(stmt.statements, ctx, scope);
+    const frame: LexicalScopeFrame = {
+      start: stmt.getStart(sf),
+      end: stmt.getEnd(),
+      bindings: scope,
+    };
     const nextCtx: ScopeContext = {
       ...ctx,
-      lexicalStack: [...ctx.lexicalStack, scope],
+      lexicalStack: [...ctx.lexicalStack, frame],
     };
     for (const child of stmt.statements) {
       walkStatement(child, parent, nextCtx, state);
@@ -1226,7 +1473,7 @@ function walkStatement(
       const unwrapped = unwrapParensAndAs(decl.initializer);
       if (isFunctionLikeWithBody(unwrapped)) {
         if (ts.isIdentifier(decl.name) && currentScope !== undefined) {
-          currentScope.set(
+          currentScope.bindings.set(
             decl.name.text,
             makeFunctionTarget(file, sf, decl.name.text, unwrapped),
           );
@@ -1324,18 +1571,32 @@ function classifyFeatureFlagCall(
   return null;
 }
 
-function classifyIpcInvoke(callee: ts.Expression): boolean {
-  const unwrapped = unwrapParensAndAs(callee);
-  if (ts.isIdentifier(unwrapped) && unwrapped.text === 'invoke') {
-    return true;
+function splitIdentifierWords(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[_\s-]+/)
+    .map((w) => w.toLowerCase())
+    .filter((w) => w.length > 0);
+}
+
+function isAllowedOutboundSendReceiver(expr: ts.Expression): boolean {
+  const tailName = getTailIdentifierName(expr);
+  if (tailName === null || tailName.length === 0) {
+    return false;
   }
+  const lower = tailName.toLowerCase();
+  const words = splitIdentifierWords(tailName);
   if (
-    ts.isPropertyAccessExpression(unwrapped) &&
-    unwrapped.name.text === 'invoke'
+    NON_HTTP_SEND_RECEIVERS.has(lower) ||
+    words.some((w) => NON_HTTP_SEND_RECEIVERS.has(w))
   ) {
-    return true;
+    return false;
   }
-  return false;
+  return (
+    OUTBOUND_SEND_RECEIVERS.has(lower) ||
+    words.some((w) => OUTBOUND_SEND_RECEIVERS.has(w))
+  );
 }
 
 function classifyHttpEgress(
@@ -1450,11 +1711,8 @@ function classifyHttpEgress(
       };
     }
 
-    // *.send(...) excluding HTTP response objects (res.send, reply.send, response.send)
-    if (
-      method === 'send' &&
-      !(ts.isIdentifier(recv) && RESPONSE_SEND_RECEIVERS.has(recv.text))
-    ) {
+    // *.send(...) restricted to known outbound HTTP/email/webhook/API receivers
+    if (method === 'send' && isAllowedOutboundSendReceiver(recv)) {
       const calleeText = callee.getText(sf);
       const lit = arg0 !== undefined ? getStringLiteralValue(arg0) : null;
       if (lit !== null) {
@@ -1481,9 +1739,45 @@ function classifyHttpEgress(
   return null;
 }
 
+function isFirestoreDbArg(arg: ts.Expression | undefined): boolean {
+  if (arg === undefined) {
+    return false;
+  }
+  const tailName = getTailIdentifierName(arg);
+  return tailName !== null && /^(?:db|firestore)$/i.test(tailName);
+}
+
+function extractNestedFirestorePath(
+  arg: ts.Expression | undefined,
+): string | null {
+  if (arg === undefined) {
+    return null;
+  }
+  const unwrapped = unwrapParensAndAs(arg);
+  if (!ts.isCallExpression(unwrapped)) {
+    return null;
+  }
+  const innerCallee = unwrapParensAndAs(unwrapped.expression);
+  const innerName = ts.isIdentifier(innerCallee)
+    ? innerCallee.text
+    : ts.isPropertyAccessExpression(innerCallee)
+      ? innerCallee.name.text
+      : null;
+  if (innerName === 'collection' || innerName === 'doc') {
+    const innerArg0 = unwrapped.arguments[0];
+    const innerArg1 = unwrapped.arguments[1];
+    return (
+      (innerArg1 !== undefined ? getStringLiteralValue(innerArg1) : null) ??
+      (innerArg0 !== undefined ? getStringLiteralValue(innerArg0) : null)
+    );
+  }
+  return null;
+}
+
 function classifyDbQuery(
   call: ts.CallExpression,
   sf: ts.SourceFile,
+  hasFirestoreImport: boolean,
 ): {
   readonly target: string;
   readonly staticKey: string | null;
@@ -1494,10 +1788,15 @@ function classifyDbQuery(
   const arg0 = call.arguments[0];
   const arg1 = call.arguments[1];
 
-  if (ts.isIdentifier(callee) && FIRESTORE_CALL_NAMES.has(callee.text)) {
+  if (
+    ts.isIdentifier(callee) &&
+    FIRESTORE_CALL_NAMES.has(callee.text) &&
+    (hasFirestoreImport || isFirestoreDbArg(arg0))
+  ) {
     const colLiteral =
       (arg1 !== undefined ? getStringLiteralValue(arg1) : null) ??
-      (arg0 !== undefined ? getStringLiteralValue(arg0) : null);
+      (arg0 !== undefined ? getStringLiteralValue(arg0) : null) ??
+      extractNestedFirestorePath(arg0);
     if (colLiteral !== null) {
       return {
         target: callee.text,
@@ -1505,18 +1804,11 @@ function classifyDbQuery(
         resolved: true,
       };
     }
-    if (callee.text === 'collection' || callee.text === 'doc') {
-      return {
-        target: callee.text,
-        staticKey: null,
-        resolved: false,
-        unresolvedReason: 'Dynamic database target',
-      };
-    }
     return {
       target: callee.text,
-      staticKey: callee.text,
-      resolved: true,
+      staticKey: null,
+      resolved: false,
+      unresolvedReason: 'Dynamic database target',
     };
   }
 
@@ -1571,7 +1863,9 @@ function classifyDbQuery(
   }
 
   if (calleeText.startsWith('firestore.')) {
-    const colLiteral = arg0 !== undefined ? getStringLiteralValue(arg0) : null;
+    const colLiteral =
+      (arg0 !== undefined ? getStringLiteralValue(arg0) : null) ??
+      extractNestedFirestorePath(arg0);
     if (colLiteral !== null) {
       return {
         target: calleeText,
@@ -1579,18 +1873,11 @@ function classifyDbQuery(
         resolved: true,
       };
     }
-    if (method === 'collection' || method === 'doc') {
-      return {
-        target: calleeText,
-        staticKey: null,
-        resolved: false,
-        unresolvedReason: 'Dynamic database target',
-      };
-    }
     return {
       target: calleeText,
-      staticKey: method,
-      resolved: true,
+      staticKey: null,
+      resolved: false,
+      unresolvedReason: 'Dynamic database target',
     };
   }
 
@@ -1608,18 +1895,55 @@ function classifyEnvProperty(
   const root = unwrapParensAndAs(base.expression);
   if (ts.isIdentifier(root) && root.text === 'process') {
     const name = expr.name.text;
+    if (!FLAG_LIKE_ENV_RE.test(name)) {
+      return null;
+    }
     return { target: `process.env.${name}`, staticKey: name };
   }
   if (
-    ts.isPropertyAccessExpression(root) &&
-    root.name.text === 'meta' &&
-    root.expression.kind === ts.SyntaxKind.ImportKeyword
+    (ts.isMetaProperty(root) &&
+      root.keywordToken === ts.SyntaxKind.ImportKeyword &&
+      root.name.text === 'meta') ||
+    (ts.isPropertyAccessExpression(root) &&
+      root.name.text === 'meta' &&
+      root.expression.kind === ts.SyntaxKind.ImportKeyword)
   ) {
     const name = expr.name.text;
+    if (!FLAG_LIKE_ENV_RE.test(name)) {
+      return null;
+    }
     return { target: `import.meta.env.${name}`, staticKey: name };
   }
   void sf;
   return null;
+}
+
+function isLocalModeOnlyDeclarationOrLhs(ident: ts.Identifier): boolean {
+  const p = ident.parent;
+  if (ts.isPropertyAssignment(p) && p.name === ident) {
+    return true;
+  }
+  if (ts.isShorthandPropertyAssignment(p) && p.name === ident) {
+    return true;
+  }
+  if (ts.isVariableDeclaration(p) && p.name === ident) {
+    return true;
+  }
+  if (ts.isParameter(p) && p.name === ident) {
+    return true;
+  }
+  if (ts.isBindingElement(p) && (p.name === ident || p.propertyName === ident)) {
+    return true;
+  }
+  if (
+    ts.isBinaryExpression(p) &&
+    p.left === ident &&
+    p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    p.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function walkExpression(
@@ -1699,7 +2023,7 @@ function walkExpression(
   if (
     ts.isIdentifier(expr) &&
     expr.text === 'localModeOnly' &&
-    !(ts.isPropertyAssignment(expr.parent) && expr.parent.name === expr)
+    !isLocalModeOnlyDeclarationOrLhs(expr)
   ) {
     const flagNode = emitNode(state, {
       kind: 'flag',
@@ -1805,7 +2129,17 @@ function walkExpression(
     }
 
     // 3. ipc_invoke
-    if (classifyIpcInvoke(callee)) {
+    const indexedFile = state.indexedFiles.get(file);
+    const unwrappedCallee = unwrapParensAndAs(callee);
+    const isBareInvoke =
+      ts.isIdentifier(unwrappedCallee) && unwrappedCallee.text === 'invoke';
+    const invokeHelper = isBareInvoke
+      ? resolveHelperCallTarget(callee, ctx, state)
+      : null;
+    if (
+      indexedFile !== undefined &&
+      isIpcInvokeCall(expr, indexedFile, invokeHelper !== null)
+    ) {
       const arg0 = expr.arguments[0];
       const cmdName = arg0 !== undefined ? getStringLiteralValue(arg0) : null;
       const resolved = cmdName !== null;
@@ -1840,7 +2174,63 @@ function walkExpression(
       return;
     }
 
-    // 4. http_egress
+    // 4. Intra-repo helper function call (checked before http_egress/db_query so helpers like mailer.send walk into bodies)
+    const helper = resolveHelperCallTarget(callee, ctx, state);
+    if (helper !== null) {
+      const helperIndexed = state.indexedFiles.get(helper.file);
+      if (helperIndexed !== undefined) {
+        if (
+          ctx.depth < MAX_HELPER_DEPTH &&
+          !ctx.visitedFns.has(helper.key)
+        ) {
+          const serviceNode = emitNode(state, {
+            kind: 'service',
+            symbol: helper.name,
+            astNode: helper.node,
+            file: helper.file,
+            sf: helperIndexed.sourceFile,
+            parent,
+            foldable: true,
+            resolved: true,
+          });
+          const nextVisited = new Set(ctx.visitedFns);
+          nextVisited.add(helper.key);
+          const helperStart = helper.node.getStart(helperIndexed.sourceFile);
+          const helperEnd = helper.node.getEnd();
+          const preservedStack =
+            helper.file === ctx.file
+              ? ctx.lexicalStack.filter(
+                  (frame) =>
+                    helperStart >= frame.start && helperEnd <= frame.end,
+                )
+              : [];
+          const helperCtx: ScopeContext = {
+            file: helper.file,
+            sourceFile: helperIndexed.sourceFile,
+            lexicalStack: preservedStack,
+            visitedFns: nextVisited,
+            depth: ctx.depth + 1,
+          };
+          walkConciseBody(helper.body, serviceNode, helperCtx, state);
+        } else {
+          emitNode(state, {
+            kind: 'call',
+            symbol: helper.name,
+            astNode: expr,
+            file,
+            sf,
+            parent,
+            resolved: true,
+          });
+        }
+        for (const arg of expr.arguments) {
+          walkExpression(arg, parent, ctx, state);
+        }
+        return;
+      }
+    }
+
+    // 5. http_egress
     const httpHit = classifyHttpEgress(expr, sf);
     if (httpHit !== null) {
       const node = emitNode(state, {
@@ -1873,8 +2263,12 @@ function walkExpression(
       return;
     }
 
-    // 5. db_query
-    const dbHit = classifyDbQuery(expr, sf);
+    // 6. db_query
+    const dbHit = classifyDbQuery(
+      expr,
+      sf,
+      indexedFile?.hasFirestoreImport ?? false,
+    );
     if (dbHit !== null) {
       const node = emitNode(state, {
         kind: dbHit.resolved ? 'call' : 'unresolved',
@@ -1904,53 +2298,6 @@ function walkExpression(
         walkExpression(arg, node, ctx, state);
       }
       return;
-    }
-
-    // 6. Intra-repo helper function call
-    const helper = resolveHelperCallTarget(callee, ctx, state);
-    if (helper !== null) {
-      const helperIndexed = state.indexedFiles.get(helper.file);
-      if (helperIndexed !== undefined) {
-        if (
-          ctx.depth < MAX_HELPER_DEPTH &&
-          !ctx.visitedFns.has(helper.key)
-        ) {
-          const serviceNode = emitNode(state, {
-            kind: 'service',
-            symbol: helper.name,
-            astNode: helper.node,
-            file: helper.file,
-            sf: helperIndexed.sourceFile,
-            parent,
-            foldable: true,
-            resolved: true,
-          });
-          const nextVisited = new Set(ctx.visitedFns);
-          nextVisited.add(helper.key);
-          const helperCtx: ScopeContext = {
-            file: helper.file,
-            sourceFile: helperIndexed.sourceFile,
-            lexicalStack: [],
-            visitedFns: nextVisited,
-            depth: ctx.depth + 1,
-          };
-          walkConciseBody(helper.body, serviceNode, helperCtx, state);
-        } else {
-          emitNode(state, {
-            kind: 'call',
-            symbol: helper.name,
-            astNode: expr,
-            file,
-            sf,
-            parent,
-            resolved: true,
-          });
-        }
-        for (const arg of expr.arguments) {
-          walkExpression(arg, parent, ctx, state);
-        }
-        return;
-      }
     }
 
     // 7. Generic call: walk receiver/callee and arguments (including inline callbacks)
@@ -2016,6 +2363,82 @@ function walkExpression(
   });
 }
 
+function walkMiddlewareExpression(
+  mw: ts.Expression,
+  rootNode: MutableNodeRecord,
+  baseCtx: ScopeContext,
+  state: ExtractGraphState,
+): void {
+  const unwrapped = unwrapParensAndAs(mw);
+  if (isFunctionLikeWithBody(unwrapped)) {
+    const mwName =
+      ts.isFunctionExpression(unwrapped) && unwrapped.name !== undefined
+        ? unwrapped.name.text
+        : 'middleware';
+    const serviceNode = emitNode(state, {
+      kind: 'service',
+      symbol: mwName,
+      astNode: unwrapped,
+      file: baseCtx.file,
+      sf: baseCtx.sourceFile,
+      parent: rootNode,
+      foldable: true,
+      resolved: true,
+    });
+    walkConciseBody(
+      unwrapped.body,
+      serviceNode,
+      { ...baseCtx, depth: baseCtx.depth + 1 },
+      state,
+    );
+    return;
+  }
+
+  if (ts.isIdentifier(unwrapped) || ts.isPropertyAccessExpression(unwrapped)) {
+    const mwTarget = resolveHelperCallTarget(unwrapped, baseCtx, state);
+    if (mwTarget !== null) {
+      const mwIndexed = state.indexedFiles.get(mwTarget.file);
+      if (mwIndexed !== undefined && !baseCtx.visitedFns.has(mwTarget.key)) {
+        const serviceNode = emitNode(state, {
+          kind: 'service',
+          symbol: mwTarget.name,
+          astNode: mwTarget.node,
+          file: mwTarget.file,
+          sf: mwIndexed.sourceFile,
+          parent: rootNode,
+          foldable: true,
+          resolved: true,
+        });
+        const nextVisited = new Set(baseCtx.visitedFns);
+        nextVisited.add(mwTarget.key);
+        const mwStart = mwTarget.node.getStart(mwIndexed.sourceFile);
+        const mwEnd = mwTarget.node.getEnd();
+        const preservedStack =
+          mwTarget.file === baseCtx.file
+            ? baseCtx.lexicalStack.filter(
+                (frame) => mwStart >= frame.start && mwEnd <= frame.end,
+              )
+            : [];
+        walkConciseBody(
+          mwTarget.body,
+          serviceNode,
+          {
+            file: mwTarget.file,
+            sourceFile: mwIndexed.sourceFile,
+            lexicalStack: preservedStack,
+            visitedFns: nextVisited,
+            depth: baseCtx.depth + 1,
+          },
+          state,
+        );
+        return;
+      }
+    }
+  }
+
+  walkExpression(mw, rootNode, baseCtx, state);
+}
+
 function buildEntryPointGraph(
   spec: DetectedEntrySpec,
   indexed: IndexedFile,
@@ -2064,24 +2487,39 @@ function buildEntryPointGraph(
     file: relPath,
     sf: sourceFile,
     parent: null,
-    resolved: true,
+    resolved: spec.handler !== null,
+    ...(spec.handler === null && spec.unresolvedReason !== undefined
+      ? { unresolvedReason: spec.unresolvedReason }
+      : {}),
   });
 
+  const baseCtx: ScopeContext = {
+    file: relPath,
+    sourceFile,
+    lexicalStack: [],
+    visitedFns: new Set<string>(
+      spec.handler !== null ? [spec.handler.key] : [],
+    ),
+    depth: 0,
+  };
+
+  for (const mw of spec.extraMiddlewares) {
+    walkMiddlewareExpression(mw, rootNode, baseCtx, state);
+  }
+
   if (spec.handler !== null) {
-    const visitedFns = new Set<string>([spec.handler.key]);
-    const baseCtx: ScopeContext = {
-      file: relPath,
-      sourceFile,
-      lexicalStack: [],
-      visitedFns,
-      depth: 0,
-    };
-
-    for (const mw of spec.extraMiddlewares) {
-      walkExpression(mw, rootNode, baseCtx, state);
-    }
-
-    walkConciseBody(spec.handler.body, rootNode, baseCtx, state);
+    const handlerIndexed = state.indexedFiles.get(spec.handler.file);
+    const handlerSf = handlerIndexed?.sourceFile ?? sourceFile;
+    walkConciseBody(
+      spec.handler.body,
+      rootNode,
+      {
+        ...baseCtx,
+        file: spec.handler.file,
+        sourceFile: handlerSf,
+      },
+      state,
+    );
   }
 
   const frozenNodes: CodeNode[] = state.nodes.map((n) => ({
@@ -2137,7 +2575,7 @@ export function createTypeScriptAdapter(): LanguageAdapter {
         if (indexed === undefined) {
           continue;
         }
-        const specs = detectEntryPointsForFile(indexed);
+        const specs = detectEntryPointsForFile(indexed, indexedFiles);
         for (const spec of specs) {
           const graph = buildEntryPointGraph(
             spec,

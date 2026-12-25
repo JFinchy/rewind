@@ -7,7 +7,8 @@
     "sourceMap": false
   },
   "references": [
-    { "path": "./tsconfig.json" }
+    { "path": "./tsconfig.json" },
+    { "path": "../evidence-engine" }
   ],
   "include": ["src/**/*.ts"]
 }

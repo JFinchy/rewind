@@ -482,7 +482,7 @@ export function stepThrough(input: StepThroughInput): StepModel {
           }
           if (child.kind === 'branch_arm') {
             armNodes.push(child);
-          } else {
+          } else if (child.kind !== 'flag') {
             nonArmChildIds.push(childId);
           }
         }
@@ -499,20 +499,6 @@ export function stepThrough(input: StepThroughInput): StepModel {
             }
           }
           return false;
-        }
-
-        for (const edge of nodeEdges) {
-          if (
-            edge.kind !== 'feature_flag' &&
-            edgeResultById.get(edge.id)?.matched === true
-          ) {
-            return true;
-          }
-        }
-        for (const nonArmId of nonArmChildIds) {
-          if (hasDirectOrDescendantEvidence(nonArmId, new Set(visited))) {
-            return true;
-          }
         }
 
         const flagEval = findBranchFlagEvaluation(node);
@@ -542,7 +528,25 @@ export function stepThrough(input: StepThroughInput): StepModel {
         if (evidencedArmCount >= 2) {
           return false;
         }
-        return evidencedArmCount === 1;
+        if (evidencedArmCount === 1) {
+          return true;
+        }
+
+        for (const edge of nodeEdges) {
+          if (
+            edge.kind !== 'feature_flag' &&
+            edgeResultById.get(edge.id)?.matched === true
+          ) {
+            return true;
+          }
+        }
+        for (const nonArmId of nonArmChildIds) {
+          if (hasDirectOrDescendantEvidence(nonArmId, new Set(visited))) {
+            return true;
+          }
+        }
+
+        return false;
       }
 
       for (const edge of nodeEdges) {

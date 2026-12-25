@@ -68,6 +68,20 @@ function matchesLogPrefixBoundary(text: string, prefix: string): boolean {
   return remainder.length === 0 || LOG_PREFIX_BOUNDARY_RE.test(remainder);
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesIdentifierBoundary(text: string, token: string): boolean {
+  if (token.length === 0) {
+    return false;
+  }
+  const pattern = new RegExp(
+    `(?:^|[^A-Za-z0-9_$])${escapeRegExp(token)}(?:$|[^A-Za-z0-9_$])`,
+  );
+  return pattern.test(text);
+}
+
 /** Compare two strings deterministically by UTF-16 code units. */
 export function compareUtf16(a: string, b: string): number {
   if (a < b) {
@@ -297,6 +311,9 @@ export function evaluateEntrySpanMatch(
       const fnMatches =
         fnField !== undefined &&
         (fnField.display === ep.symbol || fnField.display === ep.label);
+      if (fnField !== undefined && !fnMatches) {
+        continue;
+      }
       const nameMatches = span.name === ep.symbol || span.name === ep.label;
 
       if (actionMatches && actionField !== undefined) {
@@ -333,6 +350,9 @@ export function evaluateEntrySpanMatch(
       const cmdMatches =
         cmdField !== undefined &&
         (cmdField.display === ep.label || cmdField.display === ep.symbol);
+      if (cmdField !== undefined && !cmdMatches) {
+        continue;
+      }
       const nameMatches =
         span.name === ep.label ||
         span.name === ep.symbol ||
@@ -508,6 +528,9 @@ function evaluateDbQuerySpan(
     }
 
     const opField = getAllowedField(span.attributes, 'db.operation');
+    if (opField !== undefined && opField.display !== expected) {
+      continue;
+    }
     const sysField = getAllowedField(span.attributes, 'db.system');
 
     const matchedFields: MaskedField[] = [];
@@ -566,6 +589,9 @@ function evaluateIpcInvokeSpan(
     const cmdField = getAllowedField(span.attributes, 'command');
     const cmdMatches =
       cmdField !== undefined && cmdField.display === edge.staticKey;
+    if (cmdField !== undefined && !cmdMatches) {
+      continue;
+    }
     const nameMatches =
       span.name === edge.staticKey ||
       span.name.endsWith(`.${edge.staticKey}`);
@@ -733,6 +759,9 @@ function evaluateThrowErrorEvent(
     }
 
     const errorTypeField = getAllowedField(span.attributes, 'error.type');
+    if (errorTypeField !== undefined && errorTypeField.display !== edge.staticKey) {
+      continue;
+    }
     const typeMatches =
       errorTypeField !== undefined && errorTypeField.display === edge.staticKey;
     const statusMsg = span.statusMessage;
@@ -742,7 +771,7 @@ function evaluateThrowErrorEvent(
     const msgMatches =
       statusMsg !== undefined &&
       !isSentinelStatus &&
-      statusMsg.includes(edge.staticKey);
+      matchesIdentifierBoundary(statusMsg, edge.staticKey);
 
     if (typeMatches || msgMatches) {
       const durationMs = computeSpanDurationMs(span);
@@ -773,12 +802,16 @@ function evaluateThrowErrorEvent(
     }
 
     const errorTypeField = getAllowedField(log.attributes, 'error.type');
+    if (errorTypeField !== undefined && errorTypeField.display !== edge.staticKey) {
+      continue;
+    }
     const prefixField = getAllowedField(log.attributes, 'log.prefix');
 
     const typeMatches =
       errorTypeField !== undefined && errorTypeField.display === edge.staticKey;
     const bodyMatches =
-      log.body.state === 'allowed' && log.body.display.includes(edge.staticKey);
+      log.body.state === 'allowed' &&
+      matchesIdentifierBoundary(log.body.display, edge.staticKey);
     const prefixMatches =
       prefixField !== undefined && prefixField.display === edge.staticKey;
 

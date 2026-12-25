@@ -63,21 +63,18 @@ defer func() { _ = shutdown(context.Background()) }()
 ## 3. Framework & Library Instrumentation
 
 ### `net/http` (stdlib + Go 1.22+ `r.Pattern`)
-Wrap your root `http.ServeMux` with `otelhttp.NewHandler` or `otelprep.HTTPMiddleware`:
+Wrap your root `http.ServeMux` directly with `otelprep.HTTPMiddleware`:
 
 ```go
 mux := http.NewServeMux()
 mux.HandleFunc("GET /api/orders/{id}", handleGetOrder)
 
-handler := otelhttp.NewHandler(
-    otelprep.HTTPMiddleware(commitSHA, func(r *http.Request) string {
-        return r.Pattern // evaluated post-serve; never falls back to raw r.URL.Path
-    })(mux),
-    "http.server",
-)
+handler := otelprep.HTTPMiddleware(commitSHA, func(r *http.Request) string {
+    return r.Pattern // evaluated post-serve; never falls back to raw r.URL.Path
+})(mux)
 ```
 
-`HTTPMiddleware` invokes `routeFn(r)` *after* `next.ServeHTTP` returns so Go 1.22+ `http.ServeMux` has populated `r.Pattern`. Any leading `"METHOD "` prefix (for example `"GET /api/orders/{id}"`) is stripped to `"/api/orders/{id}"`, `span.SetName` is updated, and `RecordHTTPAttrs` plus `http.response.status_code` are attached. If `routeFn` is `nil` or `r.Pattern` is empty, `http.route` is omitted and the span name remains `"HTTP " + r.Method`—never falling back to raw `r.URL.Path`.
+`HTTPMiddleware` extracts W3C `traceparent` headers, starts a single `SpanKindServer` span (or enriches an active span if you already wrap your server with `otelhttp.NewHandler`, avoiding duplicate sibling server spans), and passes the traced request (`req`) to both `mux.ServeHTTP` and `routeFn(req)` *after* `next.ServeHTTP` returns so Go 1.22+ `http.ServeMux` has populated `req.Pattern`. Any leading `"METHOD "` prefix (for example `"GET /api/orders/{id}"`) is stripped to `"/api/orders/{id}"`, `span.SetName` is updated, `RecordHTTPAttrs` plus `http.response.status_code` are attached, and `5xx` responses mark the span with `codes.Error`. If `routeFn` is `nil` or `req.Pattern` is empty, `http.route` is omitted and the span name remains `"HTTP " + r.Method`—never falling back to raw `r.URL.Path`.
 
 ### Gin
 ```go

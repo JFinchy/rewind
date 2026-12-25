@@ -419,5 +419,41 @@ describe('createLokiAdapter HTTP client', () => {
     const filtered = await postFilterAdapter.queryLogsByTraceId(TRACE_HEX);
     expect(filtered).toHaveLength(2);
     expect(filtered.map((l) => l.traceId)).toEqual([TRACE_HEX, undefined]);
+
+    // Enforces https: for non-loopback hosts, passes redirect: 'error', and omits raw body on invalid JSON
+    expect(() =>
+      createLokiAdapter({ baseUrl: 'http://loki.prod.example.com:3100', masker }),
+    ).toThrow(/loopback hosts/i);
+    expect(() =>
+      createLokiAdapter({
+        baseUrl: 'https://loki.prod.example.com:3100',
+        masker,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      createLokiAdapter({ baseUrl: 'http://[::1]:3100', masker }),
+    ).not.toThrow();
+
+    let seenRedirect: RequestRedirect | undefined;
+    const badJsonAdapter = createLokiAdapter({
+      baseUrl: 'https://loki.prod.example.com:3100',
+      masker,
+      fetchImpl: async (_input, init) => {
+        seenRedirect = init?.redirect;
+        return new Response('SECRET_LOKI_BODY_NOT_JSON', { status: 200 });
+      },
+    });
+    let jsonErr: unknown;
+    try {
+      await badJsonAdapter.queryRange('{service_name=~".+"}');
+    } catch (err) {
+      jsonErr = err;
+    }
+    expect(seenRedirect).toBe('error');
+    expect(jsonErr).toBeInstanceOf(Error);
+    expect((jsonErr as Error).message).toBe(
+      'Loki HTTP response contained invalid JSON',
+    );
+    expect((jsonErr as Error).message).not.toContain('SECRET_LOKI_BODY');
   });
 });

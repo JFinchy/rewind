@@ -118,11 +118,37 @@ export async function buildCodeMapFromDirectory(
     .join(', ');
 
   const entryPoints = deduplicateAndSortById(rawEntryPoints);
-  const nodes = deduplicateAndSortById(rawNodes);
+  const sortedNodes = deduplicateAndSortById(rawNodes);
   const dedupedEdges = deduplicateAndSortById(rawBoundaryEdges);
   const boundaryEdges = deduplicateAndSortById(
     linkCrossLanguageIpc(entryPoints, dedupedEdges),
   );
+
+  const unresolvedIpcReasons = new Map<string, string>();
+  for (const edge of boundaryEdges) {
+    if (
+      edge.kind === 'ipc_invoke' &&
+      !edge.resolved &&
+      !unresolvedIpcReasons.has(edge.sourceNodeId)
+    ) {
+      unresolvedIpcReasons.set(
+        edge.sourceNodeId,
+        edge.unresolvedReason ?? 'No matching ipc_command handler found',
+      );
+    }
+  }
+
+  const nodes = sortedNodes.map((node) => {
+    const reason = unresolvedIpcReasons.get(node.id);
+    if (reason === undefined) {
+      return node;
+    }
+    return {
+      ...node,
+      resolved: false,
+      unresolvedReason: node.unresolvedReason ?? reason,
+    };
+  });
 
   const contentPayload = {
     appId: options.appId,

@@ -4,6 +4,13 @@ import type { RawTelemetrySpan, SessionMasker } from '@rewind/masker';
 const DEFAULT_TEMPO_BASE_URL = 'http://127.0.0.1:3200';
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_OTLP_DECODE_DEPTH = 64;
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  '[::1]',
+]);
 const SAFE_HEX_ID_RE = /^(?:[0-9a-f]{16}|[0-9a-f]{32})$/i;
 const BASE64_OR_URL_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const ALL_ZERO_ID_RE = /^0+$/;
@@ -97,6 +104,14 @@ function validateBaseUrl(rawUrl: string): string {
     );
   }
   if (
+    parsed.protocol === 'http:' &&
+    !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+  ) {
+    throw new Error(
+      'Invalid Tempo baseUrl: http: is only permitted for loopback hosts (127.0.0.1, localhost, ::1); use https:',
+    );
+  }
+  if (
     parsed.username.length > 0 ||
     parsed.password.length > 0 ||
     parsed.search.length > 0 ||
@@ -176,7 +191,14 @@ async function readBoundedText(
 
 async function readBoundedJson(response: Response): Promise<unknown> {
   const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
-  return JSON.parse(text) as unknown;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      throw new Error('Tempo HTTP response contained invalid JSON');
+    }
+    throw new Error('Tempo HTTP response could not be parsed as JSON');
+  }
 }
 
 async function readSanitizedErrorSnippet(response: Response): Promise<string> {
@@ -293,8 +315,11 @@ function normalizeOtlpId(value: unknown): string | undefined {
   return undefined;
 }
 
-/** Decode an OTLP `AnyValue` union object into a plain JS value. */
-function decodeOtlpAnyValue(value: unknown): unknown {
+/** Decode an OTLP `AnyValue` union object into a plain JS value with bounded recursion depth. */
+function decodeOtlpAnyValue(value: unknown, depth = 0): unknown {
+  if (depth >= MAX_OTLP_DECODE_DEPTH) {
+    return '[depth]';
+  }
   if (!isPlainRecord(value)) {
     return value;
   }
@@ -336,7 +361,7 @@ function decodeOtlpAnyValue(value: unknown): unknown {
   if (isPlainRecord(value['arrayValue'])) {
     const arr = value['arrayValue']['values'];
     if (Array.isArray(arr)) {
-      return arr.map((item) => decodeOtlpAnyValue(item));
+      return arr.map((item) => decodeOtlpAnyValue(item, depth + 1));
     }
     return [];
   }
@@ -350,7 +375,7 @@ function decodeOtlpAnyValue(value: unknown): unknown {
         }
         const key = asNonEmptyString(entry['key']);
         if (key !== undefined && !UNSAFE_OBJECT_KEYS.has(key)) {
-          result[key] = decodeOtlpAnyValue(entry['value']);
+          result[key] = decodeOtlpAnyValue(entry['value'], depth + 1);
         }
       }
     }
@@ -606,6 +631,7 @@ export function createTempoAdapter(config: TempoAdapterConfig): TempoAdapter {
   function buildRequestInit(): RequestInit {
     return {
       method: 'GET',
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     };
   }

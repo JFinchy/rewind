@@ -454,4 +454,26 @@ describe('SessionMasker PII scrubbing and HMAC fingerprinting', () => {
     expect(fpMap).toBe(fpMapReordered);
     expect(fpRegex).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
   });
+
+  it('caps recursion depth on deeply nested objects/arrays without hitting stack overflow', () => {
+    const masker = createSessionMasker();
+
+    let deepObj: Record<string, unknown> = { leaf: 'secret@example.com' };
+    for (let i = 0; i < 15000; i += 1) {
+      deepObj = { next: deepObj };
+    }
+    const maskedObj = masker.maskField('deep.obj', deepObj);
+    expect(maskedObj.state).toBe('masked');
+    expect(maskedObj.display).toBe('[masked]');
+    expect(maskedObj.fingerprint).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
+
+    let deepArr: unknown[] = ['secret-item'];
+    for (let i = 0; i < 15000; i += 1) {
+      deepArr = [deepArr];
+    }
+    const maskedArr = masker.maskField('deep.arr', deepArr);
+    expect(maskedArr.state).toBe('masked');
+    expect(maskedArr.display).toBe('[masked]');
+    expect(maskedArr.fingerprint).toMatch(/^hmac-sha256:[0-9a-f]{64}$/);
+  });
 });

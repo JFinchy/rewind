@@ -22,7 +22,7 @@ import {
   type TelemetrySpan,
 } from '@rewind/core-model';
 import { stepThrough } from '@rewind/evidence-engine';
-import { createSessionMasker } from '@rewind/masker';
+import { createSessionMasker, DEFAULT_SAFE_ALLOWLIST } from '@rewind/masker';
 import {
   buildCaseFromGitRepo,
   createBuiltinCases,
@@ -40,6 +40,7 @@ import type {
   VisualStageResponse,
   WorkbenchCase,
   WorkbenchCaseSummary,
+  WorkbenchOperationField,
   WorkbenchServer,
   WorkbenchServerOptions,
   WorkbenchTraceHop,
@@ -162,23 +163,12 @@ function deriveLiveTraceDurationAndHops(trace: NormalizedTrace): {
   return { totalDurationMs, hops };
 }
 
-const SENSITIVE_PII_KEYS: ReadonlySet<string> = new Set([
-  'email',
-  'actor.email',
-  'user.email',
-  'password',
-  'secret',
-  'token',
-  'authorization',
-  'apikey',
-  'api_key',
-  'api.key',
-  'cookie',
-  'set-cookie',
-  'message',
-  'name',
-  'ssn',
-]);
+const SAFE_ALLOWLIST_KEYS: ReadonlySet<string> = new Set(
+  DEFAULT_SAFE_ALLOWLIST.map((key) => key.trim().toLowerCase()),
+);
+
+const STRICT_MASKED_DISPLAY_RE =
+  /^(?:\[masked\]|\[pre-redacted\]|\[redacted\]|\[masked:(?:[a-z]+(?:=\d+)?)(?::[a-z]+(?:=\d+)?)*\])$/;
 
 const STATIC_CSP =
   "default-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
@@ -194,6 +184,89 @@ const MIME_TYPES: ReadonlyMap<string, string> = new Map([
 
 function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host.trim().toLowerCase());
+}
+
+function normalizeHostname(hostname: string): string {
+  const lower = hostname.toLowerCase();
+  if (lower.startsWith('[') && lower.endsWith(']')) {
+    return lower.slice(1, -1);
+  }
+  return lower;
+}
+
+function isValidLoopbackHostHeader(
+  rawHost: string | undefined,
+  expectedPort: number,
+): boolean {
+  if (
+    typeof rawHost !== 'string' ||
+    rawHost.length === 0 ||
+    rawHost !== rawHost.trim() ||
+    /[\s/@?#\\,]/.test(rawHost)
+  ) {
+    return false;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://${rawHost}`);
+  } catch {
+    return false;
+  }
+
+  if (
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.pathname !== '/' ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  ) {
+    return false;
+  }
+
+  const hostnameLower = parsed.hostname.toLowerCase();
+  if (!LOOPBACK_HOSTS.has(normalizeHostname(hostnameLower))) {
+    return false;
+  }
+
+  const effectivePort = parsed.port === '' ? 80 : Number(parsed.port);
+  if (!Number.isInteger(effectivePort) || effectivePort !== expectedPort) {
+    return false;
+  }
+
+  const expectedCanonical = `${hostnameLower}:${String(expectedPort)}`;
+  return (
+    rawHost.toLowerCase() === expectedCanonical ||
+    (expectedPort === 80 && rawHost.toLowerCase() === hostnameLower)
+  );
+}
+
+function isValidLoopbackOrigin(rawOrigin: string): boolean {
+  if (rawOrigin.length === 0 || rawOrigin !== rawOrigin.trim() || rawOrigin.endsWith('/')) {
+    return false;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.pathname !== '/' ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  ) {
+    return false;
+  }
+
+  return LOOPBACK_HOSTS.has(normalizeHostname(parsed.hostname));
 }
 
 function sendJson(
@@ -216,20 +289,47 @@ function sendJson(
   res.end(body);
 }
 
-function assertMaskedFieldSafe(field: MaskedField, context: string): void {
+function assertMaskedFieldSafe(
+  field: MaskedField,
+  context: string,
+  allowEmptyAbsent = false,
+): void {
   if (field.state === 'redacted_refused') {
     throw new Error(
       `Refused case registration: redacted_refused marker present in ${context} (${field.key})`,
     );
   }
-  if (
-    field.state === 'allowed' &&
-    SENSITIVE_PII_KEYS.has(field.key.trim().toLowerCase())
-  ) {
-    throw new Error(
-      `Refused case registration: unmasked sensitive PII key "${field.key}" in ${context}`,
-    );
+  if (field.state === 'allowed') {
+    if (!SAFE_ALLOWLIST_KEYS.has(field.key.trim().toLowerCase())) {
+      throw new Error(
+        `Refused case registration: unmasked sensitive PII key "${field.key}" is not in DEFAULT_SAFE_ALLOWLIST in ${context}`,
+      );
+    }
+    return;
   }
+  if (field.state === 'masked') {
+    if (!STRICT_MASKED_DISPLAY_RE.test(field.display)) {
+      throw new Error(
+        `Refused case registration: masked field "${field.key}" has unsafe display in ${context}`,
+      );
+    }
+    return;
+  }
+  if (field.state === 'absent') {
+    // evidence-engine data-timeline emits '' for unobserved timeline hops.
+    const validAbsent =
+      field.display === '[absent]' ||
+      (allowEmptyAbsent && field.display === '');
+    if (!validAbsent) {
+      throw new Error(
+        `Refused case registration: absent field "${field.key}" must use "[absent]" display in ${context}`,
+      );
+    }
+    return;
+  }
+  throw new Error(
+    `Refused case registration: invalid mask state "${String(field.state)}" in ${context}`,
+  );
 }
 
 function validateStepModelSafe(
@@ -262,6 +362,7 @@ function validateStepModelSafe(
       assertMaskedFieldSafe(
         hop.maskedValue,
         `${contextLabel} dataTimeline "${timeline.key}" hop ${String(hop.hopIndex)}`,
+        true,
       );
     }
   }
@@ -599,18 +700,80 @@ export function createWorkbenchServer(
       });
 
       const { totalDurationMs, hops } = deriveLiveTraceDurationAndHops(trace);
+      const matchedEntryPoint =
+        templateCase.codeMap.entryPoints.find(
+          (ep) => ep.id === stepModel.entryPointId,
+        ) ?? templateCase.codeMap.entryPoints[0];
+      const entryPointId = matchedEntryPoint?.id ?? stepModel.entryPointId;
+      const entryPointLabel = matchedEntryPoint?.label ?? stepModel.entryPointId;
+
+      const operationTokens: string[] = [];
+      const operationFields: WorkbenchOperationField[] = [];
+      if (hops.length === 0) {
+        operationTokens.push(entryPointLabel);
+      } else {
+        for (let i = 0; i < hops.length; i += 1) {
+          const hop = hops[i]!;
+          const token = i === 0 ? entryPointLabel : hop.title;
+          operationTokens.push(token);
+          operationFields.push({
+            token,
+            entryPointId,
+            hopId: hop.id,
+            label:
+              i === 0 && matchedEntryPoint !== undefined
+                ? `${matchedEntryPoint.kind} (${hop.title})`
+                : hop.detail,
+          });
+        }
+        if (hops[0] !== undefined && hops[0].title !== entryPointLabel) {
+          operationTokens.splice(1, 0, hops[0].title);
+          operationFields.push({
+            token: hops[0].title,
+            entryPointId,
+            hopId: hops[0].id,
+            label: hops[0].detail,
+          });
+        }
+      }
+      const operationText = operationTokens.join(' -> ');
+
+      const traceCommitSha = trace.commitSha?.trim();
+      const hasTraceCommit =
+        traceCommitSha !== undefined && traceCommitSha.length > 0;
+      const commitMismatch =
+        hasTraceCommit && traceCommitSha !== templateCase.commitSha;
+      const resolvedCommitSha = hasTraceCommit
+        ? traceCommitSha
+        : templateCase.commitSha;
+      const hasErrorSpan = trace.spans.some((s) => s.statusCode === 'error');
+      const statusLabel = commitMismatch
+        ? hasErrorSpan
+          ? 'Live OTel · Error · Commit mismatch · Masked'
+          : 'Live OTel · Commit mismatch · Masked'
+        : hasErrorSpan
+          ? 'Live OTel · Error · Masked'
+          : 'Live OTel · Masked';
+      const subtitle = commitMismatch
+        ? `Live OTel trace (${String(hops.length)} hops) — commit mismatch: trace ${traceCommitSha.slice(0, 7)} vs CodeMap ${templateCase.commitSha.slice(0, 7)}.`
+        : hasTraceCommit
+          ? `Live OTel trace (${String(hops.length)} hops) matched to ${templateCase.appId} at ${traceCommitSha.slice(0, 7)}.`
+          : `Live OTel trace (${String(hops.length)} hops) mapped against ${templateCase.appId} (${templateCase.commitSha.slice(0, 7)}; trace commitSha absent).`;
+
       const { sandboxFlags: _omittedSandboxFlags, ...templateWithoutSandbox } =
         templateCase;
       const liveCase: WorkbenchCase = {
         ...templateWithoutSandbox,
         id: `live-${trace.traceId.slice(0, 12)}`,
         title: `${templateCase.appId} — Live Trace ${trace.traceId.slice(0, 8)}`,
+        commitSha: resolvedCommitSha,
         source: 'live_otel',
         traceId: trace.traceId,
-        statusLabel: trace.spans.some((s) => s.statusCode === 'error')
-          ? 'Live OTel · Error · Masked'
-          : 'Live OTel · Masked',
+        statusLabel,
+        subtitle,
         totalDurationMs,
+        operationText,
+        operationFields,
         hops,
         stepModel,
         correlatedLogs: lokiLogs.length > 0 ? lokiLogs : trace.logs,
@@ -630,6 +793,35 @@ export function createWorkbenchServer(
     res: http.ServerResponse,
   ): Promise<void> {
     const method = req.method ?? 'GET';
+    const headOnly = method === 'HEAD';
+
+    const addr = server.address();
+    const expectedPort =
+      addr !== null && typeof addr === 'object' ? addr.port : boundPort;
+
+    if (!isValidLoopbackHostHeader(req.headers.host, expectedPort)) {
+      sendJson(
+        res,
+        403,
+        { error: 'Forbidden: invalid or non-loopback Host header' },
+        headOnly,
+      );
+      return;
+    }
+
+    if (
+      req.headers.origin !== undefined &&
+      !isValidLoopbackOrigin(req.headers.origin)
+    ) {
+      sendJson(
+        res,
+        403,
+        { error: 'Forbidden: non-loopback Origin header' },
+        headOnly,
+      );
+      return;
+    }
+
     if (method !== 'GET' && method !== 'HEAD') {
       sendJson(
         res,
@@ -639,8 +831,6 @@ export function createWorkbenchServer(
       );
       return;
     }
-
-    const headOnly = method === 'HEAD';
     const rawUrl = req.url ?? '/';
     let parsedUrl: URL;
     try {

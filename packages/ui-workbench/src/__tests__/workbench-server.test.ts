@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -463,4 +464,276 @@ describe('ui-workbench server & code-only explain', () => {
     },
     15000,
   );
+
+  it('rejects DNS-rebinding Host headers and non-loopback Origin headers with 403 while allowing loopback variants', async () => {
+    const srv = await bootServer();
+    const addr = srv.server.address();
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+
+    async function sendRawRequest(
+      headers: Record<string, string | undefined>,
+    ): Promise<number> {
+      return await new Promise<number>((resolve, reject) => {
+        const cleanHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(headers)) {
+          if (v !== undefined) {
+            cleanHeaders[k] = v;
+          }
+        }
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port,
+            method: 'GET',
+            path: '/api/health',
+            headers: cleanHeaders,
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+    }
+
+    async function sendRawTcpHttp(requestLine: string, rawHeaders: string): Promise<number> {
+      return await new Promise<number>((resolve, reject) => {
+        const socket = net.connect({ host: '127.0.0.1', port }, () => {
+          socket.write(`${requestLine}\r\n${rawHeaders}Connection: close\r\n\r\n`);
+        });
+        let rawResponse = '';
+        socket.setEncoding('utf8');
+        socket.on('data', (chunk) => {
+          rawResponse += chunk;
+        });
+        socket.on('end', () => {
+          const match = /^HTTP\/\d+\.\d+\s+(\d{3})/.exec(rawResponse);
+          resolve(match !== null ? Number(match[1]) : 0);
+        });
+        socket.on('error', reject);
+      });
+    }
+
+    // Test invalid, mismatched, empty, and completely missing Host headers
+    expect(await sendRawRequest({ Host: `evil.example:${String(port)}` })).toBe(403);
+    expect(await sendRawRequest({ Host: `localhost.evil.com:${String(port)}` })).toBe(403);
+    expect(await sendRawRequest({ Host: '127.0.0.1:9999' })).toBe(403);
+    expect(await sendRawRequest({ Host: '127.0.0.1' })).toBe(403);
+    expect(await sendRawTcpHttp('GET /api/health HTTP/1.0', '')).toBe(403);
+    expect(await sendRawTcpHttp('GET /api/health HTTP/1.1', 'Host: \r\n')).toBe(403);
+
+    // Valid loopback Host headers matching bound port
+    expect(await sendRawRequest({ Host: `127.0.0.1:${String(port)}` })).toBe(200);
+    expect(await sendRawRequest({ Host: `localhost:${String(port)}` })).toBe(200);
+    expect(await sendRawRequest({ Host: `[::1]:${String(port)}` })).toBe(200);
+
+    // Non-loopback or non-http(s) Origin headers rejected with 403
+    expect(
+      await sendRawRequest({
+        Host: `127.0.0.1:${String(port)}`,
+        Origin: 'https://evil.example',
+      }),
+    ).toBe(403);
+    expect(
+      await sendRawRequest({
+        Host: `127.0.0.1:${String(port)}`,
+        Origin: 'null',
+      }),
+    ).toBe(403);
+    expect(
+      await sendRawRequest({
+        Host: `127.0.0.1:${String(port)}`,
+        Origin: `ftp://127.0.0.1:${String(port)}`,
+      }),
+    ).toBe(403);
+
+    // Loopback Origin headers accepted
+    expect(
+      await sendRawRequest({
+        Host: `127.0.0.1:${String(port)}`,
+        Origin: `http://localhost:${String(port)}`,
+      }),
+    ).toBe(200);
+    expect(
+      await sendRawRequest({
+        Host: `127.0.0.1:${String(port)}`,
+        Origin: `https://[::1]:${String(port)}`,
+      }),
+    ).toBe(200);
+  });
+
+  it('serves [hidden] { display: none !important; } in styles.css so flex panels collapse properly', async () => {
+    const srv = await bootServer();
+    const cssRes = await fetch(`${srv.url()}/styles.css`);
+    expect(cssRes.status).toBe(200);
+    const cssText = await cssRes.text();
+    expect(cssText).toMatch(/\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
+  });
+
+  it('discovers Playwright assets for any appId in buildCaseFromGitRepo (not hardcoded to repo-a)', async () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-pw-generic-'));
+    try {
+      fs.mkdirSync(path.join(tmpRepo, 'src', 'actions'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRepo, 'tests'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRepo, 'captures'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpRepo, 'package.json'),
+        JSON.stringify({ name: 'custom-app', version: '1.0.0' }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpRepo, 'src', 'actions', 'submitOrder.ts'),
+        "'use server';\n\nexport async function submitOrder() {\n  return { ok: true };\n}\n",
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpRepo, 'tests', 'order.spec.ts'),
+        'import { test } from "@playwright/test"; test("order", async () => {});\n',
+        'utf8',
+      );
+      const tinyPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      fs.writeFileSync(path.join(tmpRepo, 'captures', 'order-after.png'), tinyPng);
+
+      execFileSync('git', ['init'], { cwd: tmpRepo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Rewind Test'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+      execFileSync('git', ['config', 'user.email', 'rewind-test@example.invalid'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+      execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'feat: custom app with playwright capture'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+
+      const customCase = await buildCaseFromGitRepo({
+        repoPath: tmpRepo,
+        ref: 'HEAD',
+        appId: 'custom-orders-app',
+      });
+
+      expect(customCase.visualStage.uiFrames.length).toBe(1);
+      expect(customCase.visualStage.uiFrames[0]?.screenshotRef).toBe(
+        'captures/order-after.png',
+      );
+      expect(Object.keys(customCase.stepFrameBindings).length).toBeGreaterThanOrEqual(1);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('builds live trace operationFields referencing actual live hops and surfaces commit mismatches', async () => {
+    const liveTraceId = 'f0e1d2c3b4a5968778695a4b3c2d1e0f';
+    const mismatchedCommit = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+
+    const mockJaeger = http.createServer((req, res) => {
+      if (req.url === `/api/traces/${liveTraceId}`) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              {
+                traceID: liveTraceId,
+                spans: [
+                  {
+                    traceID: liveTraceId,
+                    spanID: 'aaaa111122223333',
+                    operationName: 'action.entry',
+                    references: [],
+                    startTime: 1700000000000000,
+                    duration: 15000,
+                    tags: [
+                      { key: 'code.function', type: 'string', value: 'sendMessage' },
+                      { key: 'commit.sha', type: 'string', value: mismatchedCommit },
+                    ],
+                    logs: [],
+                    processID: 'p1',
+                  },
+                  {
+                    traceID: liveTraceId,
+                    spanID: 'bbbb444455556666',
+                    operationName: 'email.egress',
+                    references: [
+                      {
+                        refType: 'CHILD_OF',
+                        traceID: liveTraceId,
+                        spanID: 'aaaa111122223333',
+                      },
+                    ],
+                    startTime: 1700000000005000,
+                    duration: 9000,
+                    tags: [
+                      { key: 'egress.provider', type: 'string', value: 'emails.send' },
+                    ],
+                    logs: [],
+                    processID: 'p1',
+                  },
+                ],
+                processes: {
+                  p1: { serviceName: 'repo-a-web', tags: [] },
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+
+    await new Promise<void>((resolve) => {
+      mockJaeger.listen(0, '127.0.0.1', () => resolve());
+    });
+
+    try {
+      const addr = mockJaeger.address();
+      const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+      const srv = createWorkbenchServer({
+        host: '127.0.0.1',
+        port: 0,
+        jaegerUrl: `http://127.0.0.1:${String(port)}`,
+      });
+      await srv.start();
+      activeServers.push(srv);
+
+      const lookupRes = await fetch(
+        `${srv.url()}/api/trace/lookup?id=${encodeURIComponent(liveTraceId)}`,
+      );
+      expect(lookupRes.status).toBe(200);
+      const payload = (await lookupRes.json()) as {
+        case: WorkbenchCase;
+        matchedBy: string;
+      };
+
+      const liveCase = payload.case;
+      const liveHopIds = new Set(liveCase.hops.map((h) => h.id));
+      expect(liveHopIds).toEqual(
+        new Set(['hop-aaaa111122223333', 'hop-bbbb444455556666']),
+      );
+      expect(liveCase.operationFields.length).toBeGreaterThanOrEqual(2);
+      for (const field of liveCase.operationFields) {
+        expect(liveHopIds.has(field.hopId)).toBe(true);
+        expect(field.entryPointId).toBe(liveCase.stepModel.entryPointId);
+        expect(liveCase.operationText).toContain(field.token);
+      }
+
+      expect(liveCase.commitSha).toBe(mismatchedCommit);
+      expect(liveCase.statusLabel).toMatch(/commit mismatch/i);
+      expect(liveCase.subtitle).toMatch(/commit mismatch/i);
+      expect(liveCase.subtitle).toContain(mismatchedCommit.slice(0, 7));
+    } finally {
+      await new Promise<void>((resolve) => {
+        mockJaeger.close(() => resolve());
+      });
+    }
+  });
 });

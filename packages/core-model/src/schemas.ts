@@ -137,7 +137,7 @@ const CODE_NODE_DEF = {
     symbol: { type: 'string', minLength: 1 },
     location: { $ref: '#/$defs/SourceLocation' },
     astHash: { type: 'string', minLength: 1 },
-    parentId: { type: ['string', 'null'] },
+    parentId: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] },
     childrenIds: { type: 'array', items: { type: 'string', minLength: 1 } },
     condition: { type: 'string' },
     armLabel: { type: 'string', enum: [...BRANCH_ARM_LABELS] },
@@ -413,7 +413,7 @@ export const HISTORY_LEDGER_SCHEMA: JsonSchemaDocument = {
     appId: { type: 'string', minLength: 1 },
     entryPointId: { type: 'string', minLength: 1 },
     headCommitSha: { type: 'string', minLength: 1 },
-    baseCommitSha: { type: ['string', 'null'] },
+    baseCommitSha: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] },
     entries: {
       type: 'array',
       items: {
@@ -435,7 +435,7 @@ export const HISTORY_LEDGER_SCHEMA: JsonSchemaDocument = {
         ],
         properties: {
           commitSha: { type: 'string', minLength: 1 },
-          parentSha: { type: ['string', 'null'] },
+          parentSha: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] },
           isMergeCommit: { type: 'boolean' },
           tier: { type: 'string', enum: [...HISTORY_TIERS] },
           title: { type: 'string', minLength: 1 },

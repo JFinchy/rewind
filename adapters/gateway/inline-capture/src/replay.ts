@@ -15,6 +15,18 @@ const METHOD_OVERRIDE_HEADERS = new Set<string>([
   'x-http-method',
 ]);
 const REPLAY_FETCH_TIMEOUT_MS = 15_000;
+const MAX_REPLAY_RESPONSE_BYTES = 16 * 1024 * 1024;
+const LOOPBACK_HOSTNAMES = new Set<string>([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  '[::1]',
+]);
+const UNSAFE_OBJECT_KEYS = new Set<string>([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -111,6 +123,21 @@ function buildSanitizedHeaders(
   return headers;
 }
 
+function sanitizeAttributes(
+  rawAttrs: unknown,
+): Record<string, unknown> | undefined {
+  if (!isPlainRecord(rawAttrs)) {
+    return undefined;
+  }
+  const clean = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(rawAttrs)) {
+    if (!UNSAFE_OBJECT_KEYS.has(key)) {
+      clean[key] = rawAttrs[key];
+    }
+  }
+  return clean;
+}
+
 function parseRawSpans(
   rawSpans: unknown,
   traceId: string,
@@ -128,8 +155,7 @@ function parseRawSpans(
     }
     const parentSpanId = asNonEmptyString(item['parentSpanId']);
     const statusMessage = asNonEmptyString(item['statusMessage']);
-    const rawAttrs = item['attributes'];
-    const attributes = isPlainRecord(rawAttrs) ? rawAttrs : undefined;
+    const attributes = sanitizeAttributes(item['attributes']);
 
     spans.push({
       spanId: asNonEmptyString(item['spanId']) ?? `span-inline-${String(i + 1)}`,
@@ -157,8 +183,7 @@ function parseRawLogs(rawLogs: unknown, traceId: string): RawTelemetryLog[] {
       continue;
     }
     const spanId = asNonEmptyString(item['spanId']);
-    const rawAttrs = item['attributes'];
-    const attributes = isPlainRecord(rawAttrs) ? rawAttrs : undefined;
+    const attributes = sanitizeAttributes(item['attributes']);
 
     logs.push({
       logId: asNonEmptyString(item['logId']) ?? `log-inline-${String(i + 1)}`,
@@ -173,11 +198,72 @@ function parseRawLogs(rawLogs: unknown, traceId: string): RawTelemetryLog[] {
   return logs;
 }
 
+async function readBoundedText(
+  response: Response,
+  maxBytes = MAX_REPLAY_RESPONSE_BYTES,
+): Promise<string> {
+  const contentLengthHeader = response.headers?.get?.('content-length');
+  if (contentLengthHeader !== null && contentLengthHeader !== undefined) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new Error(
+        `Replay HTTP response (${String(declaredBytes)} bytes) exceeds ${String(maxBytes)} byte limit`,
+      );
+    }
+  }
+
+  if (response.body !== null && response.body !== undefined) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value !== undefined) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error(
+              `Replay HTTP response exceeded ${String(maxBytes)} byte limit`,
+            );
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+
+  const text = await response.text();
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    throw new Error(
+      `Replay HTTP response exceeded ${String(maxBytes)} byte limit`,
+    );
+  }
+  return text;
+}
+
 async function safeParseJsonBody(response: Response): Promise<unknown> {
+  const text = await readBoundedText(response, MAX_REPLAY_RESPONSE_BYTES);
   try {
-    return await response.json();
-  } catch {
-    return undefined;
+    return JSON.parse(text) as unknown;
+  } catch (err) {
+    if (err instanceof SyntaxError) {
+      return undefined;
+    }
+    throw new Error('Failed to parse replay JSON response');
   }
 }
 
@@ -567,6 +653,21 @@ export function assertReadOnlyReplayRequest(request: ReplayRequest): void {
     throw new ReplayRefusalError(
       'MUTATION_REJECTED',
       `Unsupported replay URL protocol "${parsedUrl.protocol}" rejected`,
+    );
+  }
+  if (parsedUrl.username.length > 0 || parsedUrl.password.length > 0) {
+    throw new ReplayRefusalError(
+      'MUTATION_REJECTED',
+      'Replay URL with embedded credentials is rejected',
+    );
+  }
+  if (
+    parsedUrl.protocol === 'http:' &&
+    !LOOPBACK_HOSTNAMES.has(parsedUrl.hostname.toLowerCase())
+  ) {
+    throw new ReplayRefusalError(
+      'MUTATION_REJECTED',
+      'Non-loopback replay URL requires https: protocol',
     );
   }
 

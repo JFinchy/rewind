@@ -3,8 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const ARCHIVE_MAX_BUFFER = 128 * 1024 * 1024;
+const GIT_COMMAND_TIMEOUT_MS = 30_000;
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^{}~-]+$/;
+
+function assertNonEmptyRepoPath(repoPath: string): string {
+  if (repoPath.trim().length === 0) {
+    throw new Error('repoPath must be a non-empty path');
+  }
+  return repoPath;
+}
 
 function assertSafeGitRef(ref: string): string {
   const trimmed = ref.trim();
@@ -48,18 +55,19 @@ export interface CommitArchiveHandle {
  * without mutating the target repository.
  */
 export function resolveCommitSha(repoPath: string, ref: string): string {
+  const validRepoPath = assertNonEmptyRepoPath(repoPath);
   const safeRef = assertSafeGitRef(ref);
   const output = execFileSync(
     'git',
     [
       '-C',
-      repoPath,
+      validRepoPath,
       'rev-parse',
       '--verify',
       '--end-of-options',
       `${safeRef}^{commit}`,
     ],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', timeout: GIT_COMMAND_TIMEOUT_MS },
   );
   const sha = output.trim();
   if (sha.length === 0) {
@@ -76,8 +84,11 @@ export function extractCommitArchive(
   repoPath: string,
   commitSha: string,
 ): CommitArchiveHandle {
+  const validRepoPath = assertNonEmptyRepoPath(repoPath);
   const safeCommitSha = assertSafeGitRef(commitSha);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-archive-'));
+  const tarTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-tar-'));
+  const tarTempPath = path.join(tarTempDir, 'archive.tar');
   const cleanup = (): void => {
     fs.rmSync(dir, { recursive: true, force: true });
   };
@@ -85,8 +96,16 @@ export function extractCommitArchive(
   try {
     const archiveResult = spawnSync(
       'git',
-      ['-C', repoPath, 'archive', '--format=tar', '--end-of-options', safeCommitSha],
-      { maxBuffer: ARCHIVE_MAX_BUFFER },
+      [
+        '-C',
+        validRepoPath,
+        'archive',
+        '--format=tar',
+        `--output=${tarTempPath}`,
+        '--end-of-options',
+        safeCommitSha,
+      ],
+      { timeout: GIT_COMMAND_TIMEOUT_MS },
     );
 
     if (archiveResult.error) {
@@ -101,9 +120,8 @@ export function extractCommitArchive(
       );
     }
 
-    const tarResult = spawnSync('tar', ['-xf', '-', '-C', dir], {
-      input: archiveResult.stdout,
-      maxBuffer: ARCHIVE_MAX_BUFFER,
+    const tarResult = spawnSync('tar', ['-xf', tarTempPath, '-C', dir], {
+      timeout: GIT_COMMAND_TIMEOUT_MS,
     });
 
     if (tarResult.error) {
@@ -122,6 +140,8 @@ export function extractCommitArchive(
   } catch (err) {
     cleanup();
     throw err;
+  } finally {
+    fs.rmSync(tarTempDir, { recursive: true, force: true });
   }
 }
 

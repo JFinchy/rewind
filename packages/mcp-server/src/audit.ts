@@ -72,25 +72,56 @@ const SAFE_AUDIT_TARGET_KEYS: ReadonlySet<string> = new Set([
   'sandboxHost',
 ]);
 
-const MAX_AUDIT_VALUE_LENGTH = 256;
+const MAX_AUDIT_VALUE_LENGTH = 128;
 const MAX_IN_MEMORY_AUDIT_RECORDS = 10_000;
+const REDACTED_INVALID_AUDIT_ID = '[redacted_invalid_id]';
+const SAFE_AUDIT_ID_RE = /^[A-Za-z0-9._:/-]{1,128}$/;
+const UNSAFE_AUDIT_SECRET_RE =
+  /(?:bearer|sk_|password|credential|ghp_|gho_|xox[baprs]-|(?:token|secret|api_?key)[:=])/i;
 const ALLOWED_AUDIT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'initialize',
+  'tools/list',
   'lookup',
   'step_through',
   'history_digest',
   'http.mcp',
 ]);
 
-function formatSafeAuditValue(value: unknown): string | undefined {
+function isSafeAuditIdentifier(value: string): boolean {
+  if (value.length === 0 || value.length > MAX_AUDIT_VALUE_LENGTH) {
+    return false;
+  }
+  if (!SAFE_AUDIT_ID_RE.test(value)) {
+    return false;
+  }
+  if (value.includes('..') || value.includes('://')) {
+    return false;
+  }
+  if (UNSAFE_AUDIT_SECRET_RE.test(value)) {
+    return false;
+  }
+  return true;
+}
+
+function formatSafeAuditValue(key: string, value: unknown): string | undefined {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (trimmed.length === 0) {
       return undefined;
     }
-    if (trimmed.length > MAX_AUDIT_VALUE_LENGTH) {
-      return trimmed.slice(0, MAX_AUDIT_VALUE_LENGTH);
+    if (trimmed === REDACTED_INVALID_AUDIT_ID) {
+      return REDACTED_INVALID_AUDIT_ID;
     }
-    return trimmed;
+    if (key === 'repoPath') {
+      const base = path.basename(trimmed);
+      if (base.length === 0 || base === '.' || base === '..') {
+        return REDACTED_INVALID_AUDIT_ID;
+      }
+      return isSafeAuditIdentifier(base) ? base : REDACTED_INVALID_AUDIT_ID;
+    }
+    return isSafeAuditIdentifier(trimmed)
+      ? trimmed
+      : REDACTED_INVALID_AUDIT_ID;
   }
   if (typeof value === 'number' && Number.isFinite(value)) {
     return String(value);
@@ -103,7 +134,8 @@ function formatSafeAuditValue(value: unknown): string | undefined {
 
 /**
  * Strip all PII, token, credential, and free-text keys from audit targets,
- * retaining only allowlisted identifier/path/count strings.
+ * retaining only allowlisted identifier/path/count strings validated against
+ * safe ID rules (and basenaming `repoPath`).
  */
 export function sanitizeAuditTargets(
   raw: Readonly<Record<string, unknown>>,
@@ -117,7 +149,7 @@ export function sanitizeAuditTargets(
     if (!SAFE_AUDIT_TARGET_KEYS.has(key)) {
       continue;
     }
-    const formatted = formatSafeAuditValue(raw[key]);
+    const formatted = formatSafeAuditValue(key, raw[key]);
     if (formatted !== undefined) {
       sanitized[key] = formatted;
     }

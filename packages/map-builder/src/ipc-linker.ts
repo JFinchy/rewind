@@ -73,14 +73,11 @@ export function linkCrossLanguageIpc(
     }
 
     if (matches.length === 0) {
-      if (ipcCommands.length > 0) {
-        return {
-          ...edge,
-          resolved: false,
-          unresolvedReason: 'Unlinked ipc_command target',
-        };
-      }
-      return edge;
+      return {
+        ...edge,
+        resolved: false,
+        unresolvedReason: 'No matching ipc_command handler found',
+      };
     }
 
     const target = matches[0]!;

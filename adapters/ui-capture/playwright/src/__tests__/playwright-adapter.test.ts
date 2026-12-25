@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   SCHEMA_VERSION,
@@ -177,6 +180,73 @@ describe('sanitizeScreenshotRef', () => {
       '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" rx="12" fill="#0f172a"/><text x="116" y="51" font-family="sans-serif">Repo A</text></svg>',
     )}`;
     expect(sanitizeScreenshotRef(wireframeSvg)).toBe(wireframeSvg);
+  });
+
+  it('enforces strict SVG headers, UTF-8 decoding, static element allowlist, and blocks XML/CSS/scheme vectors', () => {
+    const utf8Explicit =
+      'data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg"><g><path d="M0 0 L10 10"/></g></svg>';
+    expect(sanitizeScreenshotRef(utf8Explicit)).toBe(utf8Explicit);
+
+    const utf8Base64 = `data:image/svg+xml;charset=utf-8;base64,${Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"><stop offset="0%"/></linearGradient></defs><rect width="10" height="10"/></svg>',
+    ).toString('base64')}`;
+    expect(sanitizeScreenshotRef(utf8Base64)).toBe(utf8Base64);
+
+    // Reject disallowed headers / charsets
+    expect(
+      sanitizeScreenshotRef(
+        `data:image/svg+xml;charset=utf-16le;base64,${Buffer.from('<svg></svg>', 'utf16le').toString('base64')}`,
+      ),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;foo=bar,<svg></svg>'),
+    ).toBeUndefined();
+
+    // Reject invalid UTF-8 base64 & NUL bytes
+    expect(
+      sanitizeScreenshotRef(
+        `data:image/svg+xml;base64,${Buffer.from([0xff, 0xfe, 0x3c]).toString('base64')}`,
+      ),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef(
+        `data:image/svg+xml;base64,${Buffer.from('<svg>\0</svg>').toString('base64')}`,
+      ),
+    ).toBeUndefined();
+
+    // Reject XML PI, DOCTYPE/ENTITY, and namespaced tags
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;utf8,<?xml version="1.0"?><svg></svg>'),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;utf8,<!DOCTYPE svg><svg></svg>'),
+    ).toBeUndefined();
+    expect(
+      sanitizeScreenshotRef('data:image/svg+xml;utf8,<svg><svg:script>alert(1)</svg:script></svg>'),
+    ).toBeUndefined();
+
+    // Reject active/non-static SVG elements and unsafe attributes/schemes
+    for (const badSvg of [
+      '<svg><object data="x"></object></svg>',
+      '<svg><embed src="x"/></svg>',
+      '<svg><image href="https://evil.example/a.png"/></svg>',
+      '<svg><style>@import "https://evil.example/a.css";</style></svg>',
+      '<svg><animateTransform attributeName="transform"/></svg>',
+      '<svg><rect style="background:url(https://evil.example/x)"/></svg>',
+      '<svg><rect fill="url(#p)"/></svg>',
+      '<svg><text data="data:text/html,hi">x</text></svg>',
+      '<svg><text x="1" y="1" href="vbscript:msgbox(1)">x</text></svg>',
+      '<svg><rect xlink:href="#x"/></svg>',
+    ]) {
+      expect(
+        sanitizeScreenshotRef(`data:image/svg+xml;utf8,${encodeURIComponent(badSvg)}`),
+      ).toBeUndefined();
+      expect(
+        sanitizeScreenshotRef(
+          `data:image/svg+xml;base64,${Buffer.from(badSvg).toString('base64')}`,
+        ),
+      ).toBeUndefined();
+    }
   });
 });
 
@@ -399,6 +469,82 @@ describe('linkPlaywrightFramesToSteps', () => {
       bindingKind: 'direct_ui_boundary',
     });
   });
+
+  it('binds isErrorStep (throw boundaryEdge on non-throw step) directly and restricts return direct binding to entry-level returns', () => {
+    const codeMap = makeCodeMap('ep-send', 'server_action');
+    const stepModel = makeStepModel('ep-send', [
+      makeStep(1, 'entry', 'sendMessage', { depth: 0 }),
+      makeStep(2, 'service', 'helperCall', { depth: 1 }),
+      makeStep(3, 'return', 'helperCallReturn', { depth: 2 }),
+      makeStep(4, 'call', 'validateThrows', {
+        depth: 1,
+        boundaryEdges: [
+          {
+            id: 'edge-throw',
+            kind: 'throw',
+            sourceNodeId: 'node-4',
+            target: 'ValidationError',
+            staticKey: null,
+            resolved: true,
+            location: {
+              file: 'app/actions/send-message.ts',
+              line: 40,
+            },
+          },
+        ],
+      }),
+      makeStep(5, 'branch', 'ifOk', { depth: 1 }),
+      makeStep(6, 'branch_arm', 'then', { depth: 2 }),
+      makeStep(7, 'return', 'sendMessageReturn', { depth: 3 }),
+    ]);
+
+    const manifest: PlaywrightCaptureManifest = {
+      appId: 'repo-a',
+      commitSha: codeMap.manifest.commitSha,
+      specFiles: ['tests/repo-a.spec.ts'],
+      artifacts: [
+        {
+          frameId: 'frame-before',
+          timestampOffsetMs: 0,
+          label: 'Before',
+          screenshotRef: 'before.png',
+          stepMatchHint: { phase: 'before_action' },
+        },
+        {
+          frameId: 'frame-error',
+          timestampOffsetMs: 100,
+          label: 'Error',
+          screenshotRef: 'error.png',
+          stepMatchHint: { phase: 'error' },
+        },
+        {
+          frameId: 'frame-after',
+          timestampOffsetMs: 200,
+          label: 'After',
+          screenshotRef: 'after.png',
+          stepMatchHint: { phase: 'after_action' },
+        },
+      ],
+    };
+
+    const result = linkPlaywrightFramesToSteps({ manifest, stepModel, codeMap });
+
+    // Nested return inside service helper subtree (step 3) must NOT bind directly
+    expect(result.stepFrameBindings['3']).toEqual({
+      frameId: 'frame-before',
+      bindingKind: 'shared_server_step',
+    });
+    // Non-throw step with a throw boundaryEdge (isErrorStep) binds directly to error phase
+    expect(result.stepFrameBindings['4']).toEqual({
+      frameId: 'frame-error',
+      bindingKind: 'direct_ui_boundary',
+    });
+    // Entry-level return inside branch_arm (not inside service subtree) binds directly
+    expect(result.stepFrameBindings['7']).toEqual({
+      frameId: 'frame-after',
+      bindingKind: 'direct_ui_boundary',
+    });
+  });
 });
 
 describe('discoverPlaywrightAssets', () => {
@@ -424,9 +570,9 @@ describe('discoverPlaywrightAssets', () => {
       const second = discoverPlaywrightAssets(REPO_A, REPO_A_REF);
 
       expect(JSON.stringify(first)).toBe(JSON.stringify(second));
-      expect(first.appId).toBe('repo-a');
+      expect(first.appId).toBe(path.basename(path.resolve(REPO_A)));
       expect(first.commitSha.startsWith(REPO_A_REF)).toBe(true);
-      expect(first.specFiles).toContain('tests/repo-a.spec.ts');
+      expect(first.specFiles).toContain('tests/accessibility.spec.ts');
       expect(first.specFiles).toContain('tests/performance.spec.ts');
 
       const refs = first.artifacts.map((artifact) => artifact.screenshotRef);
@@ -462,4 +608,44 @@ describe('discoverPlaywrightAssets', () => {
       expect(linked.stepFrameBindings['3']?.bindingKind).toBe('direct_ui_boundary');
     },
   );
+
+  it('discovers non-ASCII spec and image filenames cleanly using -c core.quotepath=false and -z', () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-pw-utf8-'));
+    try {
+      fs.mkdirSync(path.join(tmpRepo, 'tests'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRepo, 'captures'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpRepo, 'tests', 'café.spec.ts'),
+        'export const x = 1;\n',
+        'utf8',
+      );
+      const tinyPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      fs.writeFileSync(path.join(tmpRepo, 'captures', 'résumé-after.png'), tinyPng);
+
+      execFileSync('git', ['init'], { cwd: tmpRepo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Rewind Test'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+      execFileSync('git', ['config', 'user.email', 'rewind-test@example.invalid'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+      execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'add utf8 assets'], {
+        cwd: tmpRepo,
+        stdio: 'ignore',
+      });
+
+      const manifest = discoverPlaywrightAssets(tmpRepo, 'HEAD');
+      expect(manifest.specFiles).toEqual(['tests/café.spec.ts']);
+      // Sanitizer keeps ASCII relative paths; ensure ls-tree -z decoded the UTF-8 spec filename without quotes
+      expect(manifest.specFiles[0]).not.toContain('"');
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

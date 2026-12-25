@@ -2,7 +2,15 @@ import { execFileSync } from 'node:child_process';
 import { compareUtf16 } from '@rewind/map-builder';
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+const GIT_TIMEOUT_MS = 30_000;
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^{}~-]+$/;
+
+function assertNonEmptyRepoPath(repoPath: string): string {
+  if (repoPath.trim().length === 0) {
+    throw new Error('repoPath must be a non-empty path');
+  }
+  return repoPath;
+}
 
 /**
  * Validate a git ref / revision expression to block option injection (e.g.
@@ -39,10 +47,34 @@ export interface PrMetadata {
 }
 
 function runGit(repoPath: string, args: readonly string[]): string {
-  return execFileSync('git', ['-C', repoPath, ...args], {
+  const validRepoPath = assertNonEmptyRepoPath(repoPath);
+  return execFileSync('git', ['-C', validRepoPath, ...args], {
     encoding: 'utf8',
     maxBuffer: GIT_MAX_BUFFER,
+    timeout: GIT_TIMEOUT_MS,
   });
+}
+
+/**
+ * Read a repository file at `commitSha` without mutating the working tree.
+ * Returns `null` when the file does not exist at `commitSha` or cannot be read.
+ */
+export function readCommitFileText(
+  repoPath: string,
+  commitSha: string,
+  relPath: string,
+): string | null {
+  assertNonEmptyRepoPath(repoPath);
+  const safeSha = assertSafeGitRef(commitSha);
+  const cleanRel = normalizePosixPath(relPath.trim());
+  if (cleanRel.length === 0) {
+    return null;
+  }
+  try {
+    return runGit(repoPath, ['show', '--end-of-options', `${safeSha}:${cleanRel}`]);
+  } catch {
+    return null;
+  }
 }
 
 function normalizePosixPath(filePath: string): string {
@@ -106,6 +138,7 @@ export function readFirstParentHistory(
   ref: string,
   maxCommits: number,
 ): RawFirstParentCommit[] {
+  assertNonEmptyRepoPath(repoPath);
   const safeRef = assertSafeGitRef(ref);
   if (!Number.isInteger(maxCommits) || maxCommits < 0) {
     throw new Error(

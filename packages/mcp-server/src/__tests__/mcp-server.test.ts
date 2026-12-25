@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -9,9 +10,11 @@ import { stepThrough } from '@rewind/evidence-engine';
 import { buildCodeMapFromDirectory } from '@rewind/map-builder';
 import { createSessionMasker } from '@rewind/masker';
 import { createBuiltinCases } from '@rewind/ui-workbench';
+import { resolveCliAllowedRepoRoots } from '../cli.js';
 import {
   createMcpServer,
   parseCliArgs,
+  runMcpCli,
   type HistoryDigestResult,
   type JsonRpcResponse,
   type LookupResult,
@@ -71,6 +74,24 @@ describe('packages/mcp-server', () => {
     expect(() =>
       createMcpServer({ authToken: 'rewind token 1234567890' }),
     ).toThrow(/whitespace/i);
+    expect(() =>
+      createMcpServer({ authToken: 'aaaaaaaaaaaaaaaa' }),
+    ).toThrow(/distinct characters|entropy/i);
+    expect(() =>
+      createMcpServer({ authToken: 'abababababababab' }),
+    ).toThrow(/distinct characters|entropy/i);
+    expect(() =>
+      createMcpServer({ authToken: 'replace-with-16plus-char-secret' }),
+    ).toThrow(/placeholder/i);
+    expect(() =>
+      createMcpServer({ authToken: 'changeme-changeme' }),
+    ).toThrow(/placeholder/i);
+    expect(() =>
+      createMcpServer({ authToken: 'your-secret-token-here' }),
+    ).toThrow(/placeholder/i);
+    expect(() =>
+      createMcpServer({ authToken: '0123456789abcdef' }),
+    ).toThrow(/placeholder/i);
   });
 
   it('rejects non-loopback HTTP host bindings such as 0.0.0.0', async () => {
@@ -360,7 +381,7 @@ describe('packages/mcp-server', () => {
 
       const records = srv.getAuditRecords();
       expect(records[0]?.decision).toBe('allowed');
-      expect(records[0]?.targetIdsOnly['repoPath']).toBe(REPO_A);
+      expect(records[0]?.targetIdsOnly['repoPath']).toBe(path.basename(REPO_A));
     },
     60_000,
   );
@@ -801,5 +822,206 @@ describe('packages/mcp-server', () => {
 
     expect(rawResponse).toContain('HTTP/1.1 400');
     expect(rawResponse).toContain('Invalid request URL');
+  });
+
+  it('enforces authentication on initialize and tools/list in handleJsonRpc (-32001) and records denied_auth', async () => {
+    const srv = createMcpServer({ authToken: VALID_TOKEN });
+    activeServers.push(srv);
+
+    const initMissing = await srv.handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 'init-no-auth',
+      method: 'initialize',
+    });
+    expect('error' in initMissing! ? initMissing.error.code : 0).toBe(-32001);
+
+    const listWrong = await srv.handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'list-bad-auth',
+        method: 'tools/list',
+      },
+      { token: WRONG_TOKEN },
+    );
+    expect('error' in listWrong! ? listWrong.error.code : 0).toBe(-32001);
+
+    const initOk = await srv.handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'init-ok',
+        method: 'initialize',
+      },
+      { token: VALID_TOKEN },
+    );
+    expect('result' in initOk!).toBe(true);
+
+    const listOk = await srv.handleJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 'list-ok',
+        method: 'tools/list',
+      },
+      { token: VALID_TOKEN },
+    );
+    expect('result' in listOk!).toBe(true);
+
+    const records = srv.getAuditRecords();
+    expect(records).toHaveLength(2);
+    expect(records.every((r) => r.decision === 'denied_auth')).toBe(true);
+    expect(records.every((r) => Object.keys(r.targetIdsOnly).length === 0)).toBe(
+      true,
+    );
+  });
+
+  it('validates Host, Origin, and Content-Type on HTTP routes before auth/audit logging', async () => {
+    const srv = createMcpServer({ authToken: VALID_TOKEN });
+    activeServers.push(srv);
+    const httpInfo = await srv.startHttpServer({ host: '127.0.0.1', port: 0 });
+
+    const sendRawHttp = (rawRequest: string): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const socket = net.connect(httpInfo.port, '127.0.0.1', () => {
+          socket.write(rawRequest);
+        });
+        let buf = '';
+        socket.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+        });
+        socket.on('end', () => resolve(buf));
+        socket.on('error', reject);
+      });
+
+    // 1. Non-loopback Host or mismatched port rejected with 403 on /health and /mcp
+    const evilHostHealth = await sendRawHttp(
+      'GET /health HTTP/1.1\r\nHost: evil.example.com:80\r\nConnection: close\r\n\r\n',
+    );
+    expect(evilHostHealth).toContain('HTTP/1.1 403');
+
+    const wrongPortMcp = await sendRawHttp(
+      `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${String(httpInfo.port + 1)}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`,
+    );
+    expect(wrongPortMcp).toContain('HTTP/1.1 403');
+
+    const missingPortHost = await sendRawHttp(
+      'GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+    );
+    expect(missingPortHost).toContain('HTTP/1.1 403');
+
+    // Valid alternate loopback Host header matches boundPort
+    const localhostHealth = await sendRawHttp(
+      `GET /health HTTP/1.1\r\nHost: localhost:${String(httpInfo.port)}\r\nConnection: close\r\n\r\n`,
+    );
+    expect(localhostHealth).toContain('HTTP/1.1 200');
+
+    // 2. Non-loopback or 'null' Origin rejected with 403 BEFORE auth/audit
+    const evilOriginHealth = await fetch(`${httpInfo.url}/health`, {
+      headers: { Origin: 'https://evil.example.com' },
+    });
+    expect(evilOriginHealth.status).toBe(403);
+
+    const nullOriginMcp = await fetch(`${httpInfo.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        Origin: 'null',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(nullOriginMcp.status).toBe(403);
+
+    // Loopback Origin is permitted
+    const loopbackOriginRes = await fetch(`${httpInfo.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        Origin: 'http://127.0.0.1:4173',
+        'Content-Type': 'APPLICATION/JSON; charset=utf-8',
+        Authorization: `Bearer ${VALID_TOKEN}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(loopbackOriginRes.status).toBe(200);
+
+    // 3. Non-JSON Content-Type on POST /mcp returns 415 BEFORE auth/audit
+    const textPlainMcp = await fetch(`${httpInfo.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain',
+      },
+      body: 'not-json',
+    });
+    expect(textPlainMcp.status).toBe(415);
+
+    const formMcp = await fetch(`${httpInfo.url}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'a=b',
+    });
+    expect(formMcp.status).toBe(415);
+
+    // None of the 403/415 rejections flooded audit records
+    expect(srv.getAuditRecords()).toHaveLength(0);
+  });
+
+  it('rejects parent .git upward traversal outside allowedRepoRoots and enforces fail-closed CLI allowedRepoRoots', async () => {
+    const parentGitDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'rewind-mcp-parent-git-'),
+    );
+    try {
+      execFileSync('git', ['init'], { cwd: parentGitDir });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+        cwd: parentGitDir,
+      });
+      execFileSync('git', ['config', 'user.name', 'Test User'], {
+        cwd: parentGitDir,
+      });
+      const subDir = path.join(parentGitDir, 'nested', 'pkg');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.writeFileSync(path.join(subDir, 'index.ts'), 'export const x = 1;\n');
+      execFileSync('git', ['add', '.'], { cwd: parentGitDir });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: parentGitDir });
+
+      // allowedRepoRoots only permits subDir, NOT parentGitDir (whose .git sits above subDir)
+      const srv = createMcpServer({
+        authToken: VALID_TOKEN,
+        allowedRepoRoots: [subDir],
+      });
+      activeServers.push(srv);
+
+      const traversalRes = await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 'git-upward',
+          method: 'tools/call',
+          params: {
+            name: 'history_digest',
+            arguments: {
+              repoPath: subDir,
+              entryPointId: 'x',
+            },
+          },
+        },
+        { token: VALID_TOKEN },
+      );
+      expect('error' in traversalRes! ? traversalRes.error.code : 0).toBe(
+        -32003,
+      );
+      expect(srv.getAuditRecords()[0]?.errorCode).toBe('REPO_PATH_NOT_ALLOWED');
+    } finally {
+      fs.rmSync(parentGitDir, { recursive: true, force: true });
+    }
+
+    // CLI fails closed to [] by default when no flag or env is set
+    const defaultArgs = parseCliArgs([]);
+    expect(resolveCliAllowedRepoRoots(defaultArgs, {})).toEqual([]);
+
+    // CLI throws explicit startup error when REWIND_MCP_ALLOWED_REPO_ROOTS is set empty
+    await expect(
+      runMcpCli([], {
+        REWIND_MCP_TOKEN: VALID_TOKEN,
+        REWIND_MCP_ALLOWED_REPO_ROOTS: '   ',
+      }),
+    ).rejects.toThrow(/REWIND_MCP_ALLOWED_REPO_ROOTS/i);
   });
 });

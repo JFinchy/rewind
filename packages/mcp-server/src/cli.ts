@@ -102,7 +102,7 @@ function printHelp(): void {
       '',
       'Environment:',
       '  REWIND_MCP_TOKEN               Required authentication token (>= 16 non-whitespace chars)',
-      '  REWIND_MCP_ALLOWED_REPO_ROOTS  Optional allowed repo root dirs (delimited by path.delimiter)',
+      '  REWIND_MCP_ALLOWED_REPO_ROOTS  Optional allowed repo root dirs (delimited by path.delimiter; if set, must be non-empty)',
       '',
       'Usage: rewind-mcp [options]',
       '',
@@ -111,10 +111,35 @@ function printHelp(): void {
       '  --host <loopback>              Loopback host for HTTP mode (default: 127.0.0.1)',
       '  --port <number>                Port for HTTP mode (default: 0)',
       '  --audit-log <path>             Append sanitized AuditRecord JSONL lines to file',
-      '  --allowed-repo-root <dir>      Restrict repoPath lookups to dir (repeatable)',
+      '  --allowed-repo-root <dir>      Restrict repoPath lookups to dir (repeatable; defaults to [] fail-closed)',
       '  --help, -h                     Show this help message',
     ].join('\n'),
   );
+}
+
+/**
+ * Resolve `allowedRepoRoots` for CLI execution, failing closed to `[]` by
+ * default and rejecting an explicitly empty `REWIND_MCP_ALLOWED_REPO_ROOTS`.
+ */
+export function resolveCliAllowedRepoRoots(
+  args: ParsedMcpCliArgs,
+  env: NodeJS.ProcessEnv = process.env,
+): readonly string[] {
+  const envAllowedRootsRaw = env['REWIND_MCP_ALLOWED_REPO_ROOTS'];
+  if (envAllowedRootsRaw !== undefined) {
+    const envAllowedRoots = envAllowedRootsRaw
+      .split(path.delimiter)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (envAllowedRoots.length === 0) {
+      throw new Error(
+        'Invalid REWIND_MCP_ALLOWED_REPO_ROOTS: must contain at least one non-empty path when set',
+      );
+    }
+    return args.allowedRepoRoots ?? envAllowedRoots;
+  }
+
+  return args.allowedRepoRoots ?? [];
 }
 
 /** CLI entrypoint launching either stdio or loopback HTTP MCP transport. */
@@ -128,20 +153,7 @@ export async function runMcpCli(
     return;
   }
 
-  const envAllowedRootsRaw = env['REWIND_MCP_ALLOWED_REPO_ROOTS'];
-  const envAllowedRoots =
-    envAllowedRootsRaw !== undefined
-      ? envAllowedRootsRaw
-          .split(path.delimiter)
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0)
-      : [];
-  const allowedRepoRoots =
-    args.allowedRepoRoots !== undefined
-      ? args.allowedRepoRoots
-      : envAllowedRoots.length > 0
-        ? envAllowedRoots
-        : undefined;
+  const allowedRepoRoots = resolveCliAllowedRepoRoots(args, env);
 
   const authToken = env['REWIND_MCP_TOKEN'] ?? '';
   const server = createMcpServer({
@@ -149,7 +161,7 @@ export async function runMcpCli(
     ...(args.auditLogPath !== undefined
       ? { auditLogPath: args.auditLogPath }
       : {}),
-    ...(allowedRepoRoots !== undefined ? { allowedRepoRoots } : {}),
+    allowedRepoRoots,
   });
 
   const shutdown = (): void => {

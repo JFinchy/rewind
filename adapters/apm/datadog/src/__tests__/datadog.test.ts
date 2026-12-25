@@ -776,5 +776,27 @@ describe('DatadogAdapter & parseDatadogSpans', () => {
 
     // All-zero short trace ID is still rejected
     await expect(adapter.fetchTrace('0')).rejects.toThrow(/Invalid traceId/);
+
+    // Invalid JSON responses must not leak raw body snippets or secrets
+    const badJsonAdapter = createDatadogAdapter({
+      apiKey: TEST_API_KEY,
+      appKey: TEST_APP_KEY,
+      baseUrl: 'https://api.datadoghq.com',
+      masker,
+      fetchImpl: async () =>
+        new Response(`RAW_DD_BODY_${TEST_API_KEY}_INVALID`, { status: 200 }),
+    });
+    let ddErr: unknown;
+    try {
+      await badJsonAdapter.fetchTrace(TRACE_HEX_1);
+    } catch (err) {
+      ddErr = err;
+    }
+    expect(ddErr).toBeInstanceOf(Error);
+    expect((ddErr as Error).message).toBe(
+      'Datadog HTTP response contained invalid JSON',
+    );
+    expect((ddErr as Error).message).not.toContain('RAW_DD_BODY');
+    expect((ddErr as Error).message).not.toContain(TEST_API_KEY);
   });
 });

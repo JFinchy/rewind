@@ -272,4 +272,51 @@ describe('inline-capture Zero-PII & revealed replay refusal', () => {
       expect(serializedStepModel).not.toContain(rawSecret);
     }
   });
+
+  it('refuses mutating live_trace / replay_capture (readOnly: false) in runSandboxFlagFork before rewriting payloadMeta', async () => {
+    const { codeMap, entryPointId } = await buildPiiFixtureCodeMap();
+
+    for (const source of ['live_trace', 'replay_capture'] as const) {
+      expect(() =>
+        runSandboxFlagFork({
+          codeMap,
+          entryPointId,
+          baseTrace: {
+            traceId: `mut-${source}`,
+            commitSha: COMMIT_SHA,
+            payloadMeta: {
+              revealed: false,
+              readOnly: false,
+              source,
+            },
+            spans: [],
+            logs: [],
+          },
+          flagOverrides: { localModeOnly: false },
+        }),
+      ).toThrowError(ReplayRefusalError);
+
+      try {
+        runSandboxFlagFork({
+          codeMap,
+          entryPointId,
+          baseTrace: {
+            traceId: `mut-code-${source}`,
+            commitSha: COMMIT_SHA,
+            payloadMeta: {
+              revealed: false,
+              readOnly: false,
+              source,
+            },
+            spans: [],
+            logs: [],
+          },
+          flagOverrides: { localModeOnly: false },
+        });
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(ReplayRefusalError);
+        expect((err as ReplayRefusalError).code).toBe('MUTATION_REJECTED');
+      }
+    }
+  });
 });

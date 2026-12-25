@@ -718,5 +718,32 @@ describe('core-model contracts and validators', () => {
       ],
     };
     expect(validateHistoryLedger(emptyParentLedger).ok).toBe(false);
+
+    const badEndLineEntry = {
+      ...buildEntryPointsFixture()[0]!,
+      line: 20,
+      endLine: 10,
+    };
+    const epRes = validateEntryPoint(badEndLineEntry);
+    expect(epRes.ok).toBe(false);
+    if (!epRes.ok) {
+      expect(epRes.errors.some((e) => e.path === '$.endLine')).toBe(true);
+    }
+
+    expect(
+      (JSON_SCHEMAS.CodeMap.$defs?.['CodeNode'] as { properties: Record<string, unknown> })
+        .properties['parentId'],
+    ).toEqual({ anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] });
+    expect(JSON_SCHEMAS.HistoryLedger.properties['baseCommitSha']).toEqual({
+      anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }],
+    });
+    const entrySchemaProps = (
+      JSON_SCHEMAS.HistoryLedger.properties['entries'] as {
+        items: { properties: Record<string, unknown> };
+      }
+    ).items.properties;
+    expect(entrySchemaProps['parentSha']).toEqual({
+      anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }],
+    });
   });
 });

@@ -500,5 +500,44 @@ describe('JaegerAdapter & parseJaegerTrace', () => {
       /^Jaeger fetchTrace\([0-9a-f]+\) failed with HTTP 500: boom z{195}$/,
     );
     expect(await errAdapter.checkReady()).toBe(false);
+
+    // Enforces https: for non-loopback hosts, passes redirect: 'error', and omits raw body on invalid JSON
+    expect(() =>
+      createJaegerAdapter({
+        baseUrl: 'http://jaeger.prod.example.com:16686',
+        masker,
+      }),
+    ).toThrow(/loopback hosts/i);
+    expect(() =>
+      createJaegerAdapter({
+        baseUrl: 'https://jaeger.prod.example.com:16686',
+        masker,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      createJaegerAdapter({ baseUrl: 'http://[::1]:16686', masker }),
+    ).not.toThrow();
+
+    let seenRedirect: RequestRedirect | undefined;
+    const badJsonAdapter = createJaegerAdapter({
+      baseUrl: 'https://jaeger.prod.example.com:16686',
+      masker,
+      fetchImpl: async (_input, init) => {
+        seenRedirect = init?.redirect;
+        return new Response('SECRET_JAEGER_TOKEN_INVALID_JSON', { status: 200 });
+      },
+    });
+    let jsonErr: unknown;
+    try {
+      await badJsonAdapter.fetchTrace(TRACE_HEX_1);
+    } catch (err) {
+      jsonErr = err;
+    }
+    expect(seenRedirect).toBe('error');
+    expect(jsonErr).toBeInstanceOf(Error);
+    expect((jsonErr as Error).message).toBe(
+      'Jaeger HTTP response contained invalid JSON',
+    );
+    expect((jsonErr as Error).message).not.toContain('SECRET_JAEGER_TOKEN');
   });
 });

@@ -529,4 +529,52 @@ describe('OTLP File Adapter (JSON + JSONL + exception promotion)', () => {
       '1700000000999000222',
     );
   });
+
+  it('caps OTLP AnyValue recursion depth and enforces bounded chunked file reading without TOCTOU', async () => {
+    const masker = createSessionMasker();
+
+    let deepVal: Record<string, unknown> = { stringValue: 'nested-secret' };
+    for (let i = 0; i < 120; i += 1) {
+      deepVal = {
+        arrayValue: {
+          values: [deepVal],
+        },
+      };
+    }
+
+    const parsed = parseOtlpJsonPayload(
+      {
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: TRACE_1,
+                    spanId: SPAN_1,
+                    name: 'deep-span',
+                    startTimeUnixNano: '1000',
+                    endTimeUnixNano: '2000',
+                    attributes: [{ key: 'deep', value: deepVal }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      masker,
+    );
+    expect(parsed.spanCount).toBe(1);
+    expect(
+      getField(parsed.traces[0]?.spans[0]?.attributes ?? [], 'deep')?.display,
+    ).toBe('[masked]');
+
+    const dir = await makeTempDir();
+    const oversizedPath = path.join(dir, 'oversized.json');
+    await fsPromises.writeFile(oversizedPath, 'a'.repeat(512), 'utf8');
+    await expect(
+      loadOtlpFile(oversizedPath, masker, undefined, 256),
+    ).rejects.toThrow(/byte limit/);
+  });
 });

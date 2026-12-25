@@ -756,4 +756,294 @@ describe('inline-capture read-only replay & mutation refusal', () => {
     );
     expect(forked.flippedFromBase.newlyUntakenArms).toHaveLength(1);
   });
+
+  it('rejects embedded URL credentials, non-loopback http://, oversized replay responses (>16 MiB), and unsafe attribute keys', async () => {
+    const { codeMap, getEntryPointId } = await buildFixtureCodeMap();
+    const masker = createSessionMasker();
+
+    for (const badUrl of [
+      'http://user:secret@127.0.0.1:3000/api/memory',
+      'https://token@api.example.com/api/memory',
+      'http://api.example.com/api/memory',
+    ]) {
+      expect(() =>
+        assertReadOnlyReplayRequest({ method: 'GET', url: badUrl }),
+      ).toThrowError(ReplayRefusalError);
+    }
+
+    // https:// non-loopback and http:// loopback are accepted
+    expect(() =>
+      assertReadOnlyReplayRequest({
+        method: 'GET',
+        url: 'https://api.example.com/api/memory',
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertReadOnlyReplayRequest({
+        method: 'GET',
+        url: 'http://[::1]:3000/api/memory',
+      }),
+    ).not.toThrow();
+
+    // Reject oversized Content-Length (> 16 MiB)
+    await expect(
+      runReadOnlyReplay({
+        request: { method: 'GET', url: 'http://127.0.0.1:3000/api/memory' },
+        codeMap,
+        entryPointId: getEntryPointId,
+        masker,
+        fetchImpl: async () =>
+          new Response('ok', {
+            status: 200,
+            headers: { 'content-length': String(16 * 1024 * 1024 + 1) },
+          }),
+      }),
+    ).rejects.toThrow(/byte limit/);
+
+    // Reject oversized streaming body (> 16 MiB)
+    await expect(
+      runReadOnlyReplay({
+        request: { method: 'GET', url: 'http://127.0.0.1:3000/api/memory' },
+        codeMap,
+        entryPointId: getEntryPointId,
+        masker,
+        fetchImpl: async () => {
+          const chunk = new Uint8Array(1024 * 1024);
+          let sent = 0;
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent >= 17) {
+                controller.close();
+                return;
+              }
+              sent += 1;
+              controller.enqueue(chunk);
+            },
+          });
+          return new Response(stream, { status: 200 });
+        },
+      }),
+    ).rejects.toThrow(/byte limit/);
+
+    // Strip __proto__, constructor, prototype from inline span/log attributes
+    const protoJson = JSON.stringify({
+      extensions: {
+        rewind: {
+          traceId: 'proto-safe-trace',
+          spans: [
+            {
+              spanId: 'sp-1',
+              traceId: 'proto-safe-trace',
+              name: 'GET /api/memory',
+              startTimeUnixNano: '0',
+              endTimeUnixNano: '1000',
+              statusCode: 'ok',
+              attributes: JSON.parse(
+                '{"http.method":"GET","http.route":"/api/memory","__proto__":"bad","constructor":"bad","prototype":"bad"}',
+              ) as Record<string, unknown>,
+            },
+          ],
+          logs: [
+            {
+              logId: 'log-1',
+              traceId: 'proto-safe-trace',
+              timestampUnixNano: '500',
+              severity: 'info',
+              body: 'ok',
+              attributes: JSON.parse(
+                '{"log.prefix":"memory.query.complete","__proto__":"bad","constructor":"bad","prototype":"bad"}',
+              ) as Record<string, unknown>,
+            },
+          ],
+        },
+      },
+    });
+    const sanitized = await runReadOnlyReplay({
+      request: { method: 'GET', url: 'http://127.0.0.1:3000/api/memory' },
+      codeMap,
+      entryPointId: getEntryPointId,
+      masker,
+      fetchImpl: async () =>
+        new Response(protoJson, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    for (const sp of sanitized.trace.spans) {
+      expect(
+        sp.attributes.some(
+          (a) =>
+            a.key === '__proto__' ||
+            a.key === 'constructor' ||
+            a.key === 'prototype',
+        ),
+      ).toBe(false);
+    }
+    for (const lg of sanitized.trace.logs) {
+      expect(
+        lg.attributes.some(
+          (a) =>
+            a.key === '__proto__' ||
+            a.key === 'constructor' ||
+            a.key === 'prototype',
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it('skips arm stripping on compound conditions, handles !isEnabled(...), and does not strip error telemetry when throw edge staticKey is null', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-sandbox-med4-'));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ name: 'sandbox-med4', private: true }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'src', 'index.ts'),
+      [
+        'declare const app: { get: (p: string, h: () => void) => void };',
+        'declare const logger: { info: (m: string) => void };',
+        'declare function isEnabled(flag: string): boolean;',
+        'declare const hasAdmin: boolean;',
+        "app.get('/api/med4', () => {",
+        "  if (!isEnabled('new_pipeline')) {",
+        "    logger.info('med4.legacy');",
+        '  } else {',
+        "    logger.info('med4.modern');",
+        '  }',
+        "  if (isEnabled('new_pipeline') && hasAdmin) {",
+        "    logger.info('med4.compound.then');",
+        '  } else {',
+        "    logger.info('med4.compound.else');",
+        '  }',
+        '});',
+      ].join('\n'),
+      'utf8',
+    );
+    const built = await buildCodeMapFromDirectory({
+      rootDir: dir,
+      commitSha: COMMIT_SHA,
+      appId: 'sandbox-med4',
+      adapters: [createTypeScriptAdapter()],
+    });
+    const ep = built.map.entryPoints[0]!;
+
+    // Inject an unresolved dynamic throw edge (staticKey: null) into the else arm of the first branch
+    const firstBranch = built.map.nodes.find(
+      (n) => n.kind === 'branch' && n.condition?.includes('!isEnabled'),
+    )!;
+    const elseArmId = firstBranch.childrenIds.find(
+      (cid) => built.map.nodes.find((n) => n.id === cid)?.armLabel === 'else',
+    )!;
+    const codeMapWithThrow: CodeMap = {
+      ...built.map,
+      nodes: [
+        ...built.map.nodes.map((n) =>
+          n.id === elseArmId
+            ? { ...n, childrenIds: [...n.childrenIds, 'throw-dyn'] }
+            : n,
+        ),
+        {
+          id: 'throw-dyn',
+          kind: 'throw',
+          symbol: 'throw err',
+          location: { file: 'src/index.ts', line: 15 },
+          astHash: 'ast-throw-dyn',
+          parentId: elseArmId,
+          childrenIds: [],
+          resolved: true,
+        },
+      ],
+      boundaryEdges: [
+        ...built.map.boundaryEdges,
+        {
+          id: 'edge-throw-dyn',
+          kind: 'throw',
+          sourceNodeId: 'throw-dyn',
+          target: 'err',
+          staticKey: null,
+          resolved: true,
+          location: { file: 'src/index.ts', line: 15 },
+        },
+      ],
+    };
+
+    const forked = runSandboxFlagFork({
+      codeMap: codeMapWithThrow,
+      entryPointId: ep.id,
+      baseTrace: {
+        traceId: 'med4-trace',
+        commitSha: COMMIT_SHA,
+        payloadMeta: { revealed: false, readOnly: true, source: 'replay_capture' },
+        spans: [
+          {
+            spanId: 'sp-entry',
+            traceId: 'med4-trace',
+            name: 'GET /api/med4',
+            startTimeUnixNano: '0',
+            endTimeUnixNano: '1000',
+            statusCode: 'ok',
+            attributes: {
+              'http.method': 'GET',
+              'http.route': '/api/med4',
+              'flag.key': 'new_pipeline',
+              'flag.value': 'true',
+            },
+          },
+          {
+            spanId: 'sp-unrelated-err',
+            parentSpanId: 'sp-entry',
+            traceId: 'med4-trace',
+            name: 'unrelated.error',
+            startTimeUnixNano: '200',
+            endTimeUnixNano: '300',
+            statusCode: 'error',
+            attributes: { 'error.type': 'TimeoutError' },
+          },
+        ],
+        logs: [
+          {
+            logId: 'log-compound-else',
+            traceId: 'med4-trace',
+            spanId: 'sp-entry',
+            timestampUnixNano: '400',
+            severity: 'info',
+            body: 'med4.compound.else',
+            attributes: { 'log.prefix': 'med4.compound.else' },
+          },
+          {
+            logId: 'log-unrelated-err',
+            traceId: 'med4-trace',
+            spanId: 'sp-entry',
+            timestampUnixNano: '500',
+            severity: 'error',
+            body: 'TimeoutError occurred',
+            attributes: { 'error.type': 'TimeoutError' },
+          },
+        ],
+      },
+      flagOverrides: { new_pipeline: false },
+    });
+
+    // !isEnabled('new_pipeline') with new_pipeline=false -> 'then' arm taken -> untaken is 'else'
+    const negBranchStep = forked.stepModel.steps.find(
+      (s) => s.nodeId === firstBranch.id,
+    );
+    expect(negBranchStep?.untakenArms[0]?.label).toBe('else');
+
+    // Compound branch skipped arm stripping so log-compound-else is preserved
+    expect(
+      forked.trace.logs.some((l) => l.logId === 'log-compound-else'),
+    ).toBe(true);
+
+    // Null staticKey throw edge did NOT strip unrelated error span or error log
+    expect(
+      forked.trace.spans.some((s) => s.spanId === 'sp-unrelated-err'),
+    ).toBe(true);
+    expect(
+      forked.trace.logs.some((l) => l.logId === 'log-unrelated-err'),
+    ).toBe(true);
+  });
 });

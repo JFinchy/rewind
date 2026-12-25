@@ -17,11 +17,13 @@
     "@rewind/adapter-tauri-rust": "*",
     "@rewind/adapter-typescript": "*",
     "@rewind/core-model": "*",
-    "@rewind/evidence-engine": "*",
     "@rewind/history-differ": "*",
     "@rewind/map-builder": "*",
     "@rewind/masker": "*",
     "@rewind/ui-workbench": "*"
+  },
+  "devDependencies": {
+    "@rewind/evidence-engine": "*"
   },
   "scripts": {
     "build": "tsc -b tsconfig.json",

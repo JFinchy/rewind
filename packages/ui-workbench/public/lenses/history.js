@@ -71,7 +71,7 @@ function computeDeterministicDigest(ledger) {
  * @returns {Array<{ entry: any, cx: number, y: number, color: string, label: string }>}
  */
 function layoutSwimlaneNodes(visibleEntries) {
-  const chronological = [...visibleEntries].sort((a, b) => {
+  const chronological = [...visibleEntries].reverse().sort((a, b) => {
     const ta = Date.parse(a.authorDateIso ?? '');
     const tb = Date.parse(b.authorDateIso ?? '');
     if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;

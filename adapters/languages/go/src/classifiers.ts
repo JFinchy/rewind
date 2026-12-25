@@ -4,7 +4,6 @@ import {
   extractGoStringLiteral,
   extractGoStringPrefix,
   extractParams,
-  extractResultTypes,
   getCallArgs,
   joinRoutePaths,
   normalizeWhitespace,
@@ -211,6 +210,30 @@ const UNLEASH_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 const FEATURE_ENV_PREFIX_RE = /^(?:ENABLE_|FEATURE_|FF_)/;
+
+const GRPC_OR_PROTO_IMPORT_RE =
+  /google\.golang\.org\/(?:grpc|protobuf)|(?:^|\/)(?:pb|proto|protobuf|grpc)(?:v\d+)?(?:$|\/)/i;
+const GQLGEN_OR_GRAPHQL_IMPORT_RE =
+  /99designs\/gqlgen|gqlgen|graphql|\/generated(?:$|\/)/i;
+const NON_GRPC_CLIENT_PREFIX_RE =
+  /^(?:redis|s3|stripe|sql|mongo|kafka|http|ld|flag|resty|cache|storage|aws|gcp)/i;
+const PROTO_TYPE_QUALIFIER_RE =
+  /^(?:[A-Za-z0-9_]*pb|proto[A-Za-z0-9_]*)\./i;
+
+function hasMatchingImport(
+  fileImports: ReadonlyMap<string, string> | undefined,
+  pattern: RegExp,
+): boolean {
+  if (fileImports === undefined) {
+    return false;
+  }
+  for (const importPath of fileImports.values()) {
+    if (pattern.test(importPath)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface RouteRegistration {
   readonly label: string;
@@ -514,7 +537,11 @@ export function classifyHttpRouteCall(
 }
 
 /** Return true if a method declaration is a `gqlgen` GraphQL resolver method. */
-export function isGqlgenResolverMethod(methodNode: Parser.SyntaxNode): boolean {
+export function isGqlgenResolverMethod(
+  methodNode: Parser.SyntaxNode,
+  structFieldTypes?: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  fileImports?: ReadonlyMap<string, string>,
+): boolean {
   if (methodNode.type !== 'method_declaration') {
     return false;
   }
@@ -535,24 +562,32 @@ export function isGqlgenResolverMethod(methodNode: Parser.SyntaxNode): boolean {
   if (params[0]?.typeText !== 'context.Context') {
     return false;
   }
-  // Skip root Resolver.Query() / Resolver.Mutation() / Resolver.Subscription() wiring
-  if (recvBase === 'Resolver') {
-    const results = extractResultTypes(methodNode.childForFieldName('result'));
-    if (
-      params.length === 0 &&
-      results.length === 1 &&
-      /resolver$/i.test(results[0] ?? '')
-    ) {
-      return false;
+
+  const isSpecificResolverRole =
+    /^(?:query|mutation|subscription)Resolver$/i.test(recvBase);
+  const fieldMap = structFieldTypes?.get(recvBase);
+  let embedsResolver = false;
+  if (fieldMap !== undefined) {
+    for (const [fieldKey, fieldType] of fieldMap) {
+      const embeddedBase = baseTypeName(fieldType) ?? fieldKey;
+      if (/Resolver$/.test(embeddedBase)) {
+        embedsResolver = true;
+        break;
+      }
     }
   }
-  return true;
+  const hasGqlgenImport = hasMatchingImport(
+    fileImports,
+    GQLGEN_OR_GRAPHQL_IMPORT_RE,
+  );
+  return isSpecificResolverRole || embedsResolver || hasGqlgenImport;
 }
 
 /** Return true if a method declaration matches a gRPC unary server handler. */
 export function isGrpcUnaryServerMethod(
   methodNode: Parser.SyntaxNode,
   structFieldTypes?: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  fileImports?: ReadonlyMap<string, string>,
 ): boolean {
   if (methodNode.type !== 'method_declaration') {
     return false;
@@ -575,7 +610,6 @@ export function isGrpcUnaryServerMethod(
   ) {
     return false;
   }
-  const hasServerReceiver = /(?:Server|Handler|Service)$/.test(recvBase);
   const fieldMap = structFieldTypes?.get(recvBase);
   let embedsUnimplementedServer = false;
   if (fieldMap !== undefined) {
@@ -587,7 +621,12 @@ export function isGrpcUnaryServerMethod(
       }
     }
   }
-  if (!hasServerReceiver && !embedsUnimplementedServer) {
+  const hasGrpcImport = hasMatchingImport(fileImports, GRPC_OR_PROTO_IMPORT_RE);
+  const isServerOrHandlerReceiver = /(?:Server|Handler)$/.test(recvBase);
+  if (
+    !embedsUnimplementedServer &&
+    !(hasGrpcImport && isServerOrHandlerReceiver)
+  ) {
     return false;
   }
   const params = extractParams(methodNode.childForFieldName('parameters'));
@@ -707,25 +746,7 @@ export function classifyHttpEgressCall(
     };
   }
 
-  // 2. http.NewRequest / http.NewRequestWithContext
-  if (
-    recvText === 'http' &&
-    (method === 'NewRequest' || method === 'NewRequestWithContext')
-  ) {
-    const urlArg = method === 'NewRequest' ? args[1] : args[2];
-    const url = extractGoStringLiteral(urlArg);
-    if (url !== null) {
-      return { target: url, staticKey: url, resolved: true };
-    }
-    return {
-      target: `http.${method}`,
-      staticKey: null,
-      resolved: false,
-      unresolvedReason: 'Dynamic HTTP request URL',
-    };
-  }
-
-  // 3. client.Do(req)
+  // 2. client.Do(req)
   if (method === 'Do' && args.length === 1) {
     const arg0 = args[0]!;
     const arg0Unwrapped = unwrapParens(arg0);
@@ -1196,6 +1217,7 @@ export function classifyThrowCall(callNode: Parser.SyntaxNode): ThrowMatch | nul
 export function classifyGrpcInvokeCall(
   callNode: Parser.SyntaxNode,
   localVarTypes: ReadonlyMap<string, string>,
+  fileImports?: ReadonlyMap<string, string>,
 ): GrpcInvokeMatch | null {
   const fnNode = callNode.childForFieldName('function');
   if (fnNode === null || fnNode.type !== 'selector_expression') {
@@ -1214,6 +1236,9 @@ export function classifyGrpcInvokeCall(
   const method = field.text;
   const recvText = normalizeWhitespace(operand.text);
   const varType = localVarTypes.get(recvText) ?? '';
+  const { baseSelectorText } = collectCallChainMethods(operand);
+  const tailName = baseSelectorText.split('.').pop() ?? baseSelectorText;
+  const varTypeBase = baseTypeName(varType) ?? '';
 
   const isClientExpr =
     /Client$/.test(recvText) ||
@@ -1226,8 +1251,25 @@ export function classifyGrpcInvokeCall(
     return null;
   }
 
-  // Exclude non-gRPC clients (e.g., httpClient, ldClient, restyClient)
-  if (/httpClient|ldClient|flagClient|restyClient/i.test(recvText)) {
+  // Exclude non-gRPC clients (redis*, s3*, stripe*, sql*, mongo*, kafka*, http*, ld*, flag*, resty*, cache*, storage*, aws*, gcp*)
+  if (
+    NON_GRPC_CLIENT_PREFIX_RE.test(tailName) ||
+    NON_GRPC_CLIENT_PREFIX_RE.test(varTypeBase)
+  ) {
+    return null;
+  }
+
+  const hasExplicitGrpcReceiver =
+    /(?:GRPC|Grpc)Client$/.test(recvText) ||
+    /(?:GRPC|Grpc)Client$/.test(varType);
+  const hasGrpcImport = hasMatchingImport(fileImports, GRPC_OR_PROTO_IMPORT_RE);
+  const typePkgAlias = varType.includes('.') ? (varType.split('.')[0] ?? '') : '';
+  const typePkgPath = typePkgAlias ? fileImports?.get(typePkgAlias) : undefined;
+  const hasProtoVarType =
+    PROTO_TYPE_QUALIFIER_RE.test(varType) ||
+    (typePkgPath !== undefined && GRPC_OR_PROTO_IMPORT_RE.test(typePkgPath));
+
+  if (!hasExplicitGrpcReceiver && !hasGrpcImport && !hasProtoVarType) {
     return null;
   }
 

@@ -5,8 +5,12 @@ import {
   type CodeNode,
   type StepModel,
 } from '@rewind/core-model';
-import { stepThrough } from '@rewind/evidence-engine';
 import {
+  classifyFlagBranchCondition,
+  stepThrough,
+} from '@rewind/evidence-engine';
+import {
+  MaskerRefusalError,
   createSessionMasker,
   type RawTelemetryLog,
   type RawTelemetrySpan,
@@ -32,35 +36,13 @@ const FORBIDDEN_FLAG_KEYS = new Set<string>([
   'prototype',
 ]);
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 /**
  * Return `true` when `branch` tests the negated boolean polarity of `flagKey`
- * (e.g., `!flagKey`, `flagKey === false`, or `flagKey !== true`).
+ * (e.g., `!flagKey`, `!isEnabled('flagKey')`, `flagKey === false`, or `flagKey !== true`).
  */
 export function isNegatedFlagBranch(branch: CodeNode, flagKey: string): boolean {
-  const escaped = escapeRegExp(flagKey);
-  const expr = (branch.condition ?? branch.symbol).trim();
-  if (expr.includes('&&') || expr.includes('||')) {
-    return false;
-  }
-  if (
-    new RegExp(`^!\\s*\\(?\\s*(?:[A-Za-z0-9_$.]+\\.)?${escaped}\\s*\\)?$`).test(
-      expr,
-    )
-  ) {
-    return true;
-  }
-  if (
-    new RegExp(
-      `^(?:[A-Za-z0-9_$.]+\\.)?${escaped}\\s*(?:===?\\s*false|!==?\\s*true)$`,
-    ).test(expr)
-  ) {
-    return true;
-  }
-  return false;
+  void flagKey;
+  return classifyFlagBranchCondition(branch.condition) === 'negated';
 }
 
 function compareUtf16(a: string, b: string): number {
@@ -242,10 +224,13 @@ function logMatchesEdge(log: MutableLog, edge: BoundaryEdge): boolean {
   }
 
   if (edge.kind === 'throw' && log.severity === 'error') {
-    if (edge.staticKey === null) {
-      return true;
+    if (edge.staticKey === null || edge.staticKey.length === 0) {
+      return false;
     }
     const errorType = log.attributes?.['error.type'];
+    if (errorType !== undefined && errorType !== edge.staticKey) {
+      return false;
+    }
     return (
       errorType === edge.staticKey ||
       (typeof log.body === 'string' && log.body.includes(edge.staticKey))
@@ -303,10 +288,13 @@ function spanMatchesEdge(
   }
 
   if (edge.kind === 'throw' && span.statusCode === 'error') {
-    if (edge.staticKey === null) {
-      return true;
+    if (edge.staticKey === null || edge.staticKey.length === 0) {
+      return false;
     }
     const errorType = span.attributes?.['error.type'];
+    if (errorType !== undefined && errorType !== edge.staticKey) {
+      return false;
+    }
     return (
       errorType === edge.staticKey ||
       (span.statusMessage !== undefined &&
@@ -381,6 +369,21 @@ export function runSandboxFlagFork(
     throw new ReplayRefusalError(
       'REVEALED_REPLAY_REFUSED',
       'Revealed sandbox replay payloads are refused (Zero-PII invariant)',
+    );
+  }
+
+  const masker = createSessionMasker();
+  try {
+    masker.assertSafePayloadMeta(input.baseTrace.payloadMeta);
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : 'Unsafe baseTrace payloadMeta refused';
+    const isRevealed =
+      err instanceof MaskerRefusalError &&
+      err.code === 'REVEALED_PAYLOAD_REFUSED';
+    throw new ReplayRefusalError(
+      isRevealed ? 'REVEALED_REPLAY_REFUSED' : 'MUTATION_REJECTED',
+      message,
     );
   }
 
@@ -494,7 +497,11 @@ export function runSandboxFlagFork(
       const untakenArmEdges: BoundaryEdge[] = [];
 
       for (const branch of branches) {
-        const negated = isNegatedFlagBranch(branch, flagKey);
+        const polarity = classifyFlagBranchCondition(branch.condition);
+        if (polarity === 'unknown') {
+          continue;
+        }
+        const negated = polarity === 'negated';
         const takenArmLabel = negated
           ? overrideStr === 'true'
             ? 'else'
@@ -604,8 +611,6 @@ export function runSandboxFlagFork(
       }
     }
   }
-
-  const masker = createSessionMasker();
 
   const maskedBaseTrace = masker.maskTrace({
     traceId: input.baseTrace.traceId,

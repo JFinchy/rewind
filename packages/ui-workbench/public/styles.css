@@ -98,6 +98,10 @@ button {
   font-family: var(--font-mono);
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }

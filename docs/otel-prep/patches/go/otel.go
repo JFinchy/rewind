@@ -13,6 +13,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -171,14 +172,40 @@ func normalizeRoutePattern(raw string) string {
 
 // HTTPMiddleware wraps a net/http handler to extract W3C traceparent headers
 // and record zero-PII route attributes. Pass a static route template resolver
-// (e.g. Go 1.22+ r.Pattern) which is evaluated after next.ServeHTTP so mux
+// (e.g. Go 1.22+ req.Pattern) which is evaluated after next.ServeHTTP so mux
 // patterns are populated; dynamic path/query parameters are never exported.
+// If an active span is already present in r.Context() (e.g. from an outer
+// HTTP instrumentation middleware), it enriches that span instead of creating a
+// duplicate sibling SpanKindServer span.
 func HTTPMiddleware(commitSHA string, routeFn func(*http.Request) string) func(http.Handler) http.Handler {
 	tracer := otel.Tracer("rewind/otelprep")
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if os.Getenv("REWIND_OTEL_ENABLED") != "1" {
 				next.ServeHTTP(w, r)
+				return
+			}
+
+			if trace.SpanContextFromContext(r.Context()).IsValid() {
+				existing := trace.SpanFromContext(r.Context())
+				rec := &statusResponseWriter{
+					ResponseWriter: w,
+					status:         http.StatusOK,
+				}
+				next.ServeHTTP(rec, r)
+
+				route := ""
+				if routeFn != nil {
+					route = normalizeRoutePattern(routeFn(r))
+				}
+				if route != "" {
+					existing.SetName(r.Method + " " + route)
+				}
+				RecordHTTPAttrs(existing, route, r.Method, commitSHA)
+				existing.SetAttributes(attribute.Int("http.response.status_code", rec.status))
+				if rec.status >= 500 {
+					existing.SetStatus(codes.Error, http.StatusText(rec.status))
+				}
 				return
 			}
 
@@ -199,11 +226,12 @@ func HTTPMiddleware(commitSHA string, routeFn func(*http.Request) string) func(h
 				ResponseWriter: w,
 				status:         http.StatusOK,
 			}
-			next.ServeHTTP(rec, r.WithContext(ctx))
+			req := r.WithContext(ctx)
+			next.ServeHTTP(rec, req)
 
 			route := ""
 			if routeFn != nil {
-				route = normalizeRoutePattern(routeFn(r))
+				route = normalizeRoutePattern(routeFn(req))
 			}
 
 			if route != "" {
@@ -213,6 +241,9 @@ func HTTPMiddleware(commitSHA string, routeFn func(*http.Request) string) func(h
 			}
 			RecordHTTPAttrs(span, route, r.Method, commitSHA)
 			span.SetAttributes(attribute.Int("http.response.status_code", rec.status))
+			if rec.status >= 500 {
+				span.SetStatus(codes.Error, http.StatusText(rec.status))
+			}
 		})
 	}
 }

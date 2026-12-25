@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  createBuiltinCases,
+  type WorkbenchCase,
+} from '@rewind/ui-workbench';
+import {
   createMcpServer,
+  executeStepThrough,
   sanitizeAuditTargets,
   type McpServer,
 } from '../index.js';
@@ -219,6 +224,183 @@ describe('mcp-server PII refusal, audit sanitization & zero-token guarantees', (
       queryLength: '17',
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
     });
+
+    const redactedSanitized = sanitizeAuditTargets({
+      caseId: 'alice@example.com',
+      ref: 'Bearer secret-token',
+      entryPointId: 'sk_live_forbidden_key',
+      commitSha: 'token=abc123',
+      appId: '../etc/passwd',
+      repoPath: '/Users/alice@example.com/projects/my-safe-repo',
+    });
+    expect(redactedSanitized).toEqual({
+      appId: '[redacted_invalid_id]',
+      caseId: '[redacted_invalid_id]',
+      commitSha: '[redacted_invalid_id]',
+      entryPointId: '[redacted_invalid_id]',
+      ref: '[redacted_invalid_id]',
+      repoPath: 'my-safe-repo',
+    });
+
+    const badRepoBasename = sanitizeAuditTargets({
+      repoPath: '/tmp/alice@example.com',
+    });
+    expect(badRepoBasename).toEqual({
+      repoPath: '[redacted_invalid_id]',
+    });
+  });
+
+  it('authenticates before extracting audit targets and redacts invalid target IDs in audit.jsonl', async () => {
+    const tmpDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'rewind-mcp-audit-pii-'),
+    );
+    const auditLogPath = path.join(tmpDir, 'audit.jsonl');
+
+    try {
+      const srv = createMcpServer({
+        authToken: AUTH_TOKEN,
+        auditLogPath,
+      });
+      activeServers.push(srv);
+
+      // Unauthenticated call with PII in caseId/repoPath must not extract targets
+      const unauthRes = await srv.handleJsonRpc({
+        jsonrpc: '2.0',
+        id: 'unauth-target',
+        method: 'tools/call',
+        params: {
+          name: 'history_digest',
+          arguments: {
+            caseId: 'alice@example.com',
+            repoPath: '/Users/alice@example.com/secret',
+          },
+        },
+      });
+      expect('error' in unauthRes! ? unauthRes.error.code : 0).toBe(-32001);
+      expect(srv.getAuditRecords()[0]?.decision).toBe('denied_auth');
+      expect(srv.getAuditRecords()[0]?.targetIdsOnly).toEqual({});
+
+      // Authenticated call with PII/secret in caseId/ref must redact in audit log
+      await srv.handleJsonRpc(
+        {
+          jsonrpc: '2.0',
+          id: 'auth-bad-id',
+          method: 'tools/call',
+          params: {
+            name: 'step_through',
+            arguments: {
+              caseId: 'alice@example.com',
+            },
+          },
+        },
+        { token: AUTH_TOKEN },
+      );
+
+      const records = srv.getAuditRecords();
+      expect(records[1]?.targetIdsOnly['caseId']).toBe('[redacted_invalid_id]');
+      const jsonl = fs.readFileSync(auditLogPath, 'utf8');
+      expect(jsonl).not.toContain('alice@example.com');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces deny-by-default DEFAULT_SAFE_ALLOWLIST and masked/absent display checks on registered cases and step_through', async () => {
+    const builtins = await createBuiltinCases();
+    const baseCase = builtins[0]!;
+
+    const withFieldInStep = (
+      field: {
+        readonly key: string;
+        readonly state: 'allowed' | 'masked' | 'absent' | 'redacted_refused';
+        readonly display: string;
+      },
+      caseIdSuffix: string,
+    ): WorkbenchCase => ({
+      ...baseCase,
+      id: `${baseCase.id}-${caseIdSuffix}`,
+      stepModel: {
+        ...baseCase.stepModel,
+        steps: baseCase.stepModel.steps.map((step, index) =>
+          index === 0
+            ? {
+                ...step,
+                evidence: [
+                  {
+                    id: `ev-${caseIdSuffix}`,
+                    source: 'span',
+                    sourceRef: 'span:1',
+                    summary: 'test evidence',
+                    matchedFields: [field],
+                  },
+                ],
+              }
+            : step,
+        ),
+      },
+    });
+
+    // 1. Non-allowlisted key with state="allowed" rejected at server creation
+    const nonAllowlistedCase = withFieldInStep(
+      { key: 'custom.unlisted', state: 'allowed', display: 'some-value' },
+      'unlisted',
+    );
+    expect(() =>
+      createMcpServer({ authToken: AUTH_TOKEN, cases: [nonAllowlistedCase] }),
+    ).toThrow(/non-allowlisted/i);
+
+    // 2. redacted_refused rejected at server creation
+    const refusedCase = withFieldInStep(
+      { key: 'authorization', state: 'redacted_refused', display: '[refused]' },
+      'refused',
+    );
+    expect(() =>
+      createMcpServer({ authToken: AUTH_TOKEN, cases: [refusedCase] }),
+    ).toThrow(/redacted_refused/i);
+
+    // 3. state="masked" with unmasked display rejected at server creation
+    const badMaskedCase = withFieldInStep(
+      { key: 'email', state: 'masked', display: 'alice@example.com' },
+      'bad-masked',
+    );
+    expect(() =>
+      createMcpServer({ authToken: AUTH_TOKEN, cases: [badMaskedCase] }),
+    ).toThrow(/invalid display marker/i);
+
+    // 4. state="absent" with non-absent display rejected at server creation
+    const badAbsentCase = withFieldInStep(
+      { key: 'email', state: 'absent', display: 'alice@example.com' },
+      'bad-absent',
+    );
+    expect(() =>
+      createMcpServer({ authToken: AUTH_TOKEN, cases: [badAbsentCase] }),
+    ).toThrow(/non-empty display marker/i);
+
+    // 5. executeStepThrough also enforces the PII gate directly on StepModel
+    expect(() =>
+      executeStepThrough(
+        { cases: new Map([[nonAllowlistedCase.id, nonAllowlistedCase]]) },
+        { caseId: nonAllowlistedCase.id },
+      ),
+    ).toThrow(/non-allowlisted/i);
+
+    // 6. Tainted correlatedLogs rejected at server creation
+    const taintedLogCase: WorkbenchCase = {
+      ...baseCase,
+      id: `${baseCase.id}-tainted-log`,
+      correlatedLogs: [
+        {
+          logId: 'log-tainted',
+          timestampUnixNano: '1000',
+          severity: 'info',
+          body: { key: 'body', state: 'allowed', display: 'alice@example.com' },
+          attributes: [],
+        },
+      ],
+    };
+    expect(() =>
+      createMcpServer({ authToken: AUTH_TOKEN, cases: [taintedLogCase] }),
+    ).toThrow(/non-allowlisted/i);
   });
 
   it('emits zero raw PII or auth tokens in any tool response or audit record (in-memory & JSONL)', async () => {

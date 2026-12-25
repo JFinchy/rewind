@@ -71,27 +71,64 @@ function findEntryPointBySelector(
       `${ep.kind}::${ep.file}::${ep.symbol}` === selector ||
       `${ep.kind}|${ep.file}|${ep.symbol}` === selector,
   );
-  if (compositeMatch.length > 0) {
-    return pickBestCandidate(compositeMatch);
+  if (compositeMatch.length === 1) {
+    return compositeMatch[0] ?? null;
   }
-
-  const symbolMatches = map.entryPoints.filter((ep) => ep.symbol === selector);
-  if (symbolMatches.length > 0) {
-    return pickBestCandidate(symbolMatches);
-  }
-
-  const labelMatches = map.entryPoints.filter((ep) => ep.label === selector);
-  if (labelMatches.length > 0) {
-    return pickBestCandidate(labelMatches);
+  if (compositeMatch.length > 1) {
+    return null;
   }
 
   if (selector.startsWith('ep:')) {
+    const tsEpMatch = /^ep:([^:]+):(.+):(\d+):([^:]+)$/.exec(selector);
+    if (tsEpMatch !== null) {
+      const selKind = tsEpMatch[1];
+      const selFile = tsEpMatch[2];
+      const selIdHash = tsEpMatch[4];
+      if (
+        selKind !== undefined &&
+        selFile !== undefined &&
+        selIdHash !== undefined
+      ) {
+        const hashMatches = map.entryPoints.filter(
+          (ep) =>
+            ep.kind === selKind &&
+            ep.file === selFile &&
+            ep.id.endsWith(`:${selIdHash}`),
+        );
+        if (hashMatches.length === 1) {
+          return hashMatches[0] ?? null;
+        }
+        if (hashMatches.length > 1) {
+          return null;
+        }
+      }
+    }
+
     const kindFileSymbolMatches = map.entryPoints.filter((ep) =>
       selector.startsWith(`ep:${ep.kind}:${ep.file}:${ep.symbol}:`),
     );
-    if (kindFileSymbolMatches.length > 0) {
-      return pickBestCandidate(kindFileSymbolMatches);
+    if (kindFileSymbolMatches.length === 1) {
+      return kindFileSymbolMatches[0] ?? null;
     }
+    if (kindFileSymbolMatches.length > 1) {
+      return null;
+    }
+  }
+
+  const symbolMatches = map.entryPoints.filter((ep) => ep.symbol === selector);
+  if (symbolMatches.length === 1) {
+    return symbolMatches[0] ?? null;
+  }
+  if (symbolMatches.length > 1) {
+    return null;
+  }
+
+  const labelMatches = map.entryPoints.filter((ep) => ep.label === selector);
+  if (labelMatches.length === 1) {
+    return labelMatches[0] ?? null;
+  }
+  if (labelMatches.length > 1) {
+    return null;
   }
 
   return null;
@@ -204,9 +241,25 @@ function buildSliceFromEntryPoint(
     nodeById.set(node.id, node);
   }
 
+  const entryPointById = new Map<string, EntryPoint>();
+  for (const ep of map.entryPoints) {
+    entryPointById.set(ep.id, ep);
+  }
+
+  const edgesBySourceNodeId = new Map<string, BoundaryEdge[]>();
+  for (const edge of map.boundaryEdges) {
+    const list = edgesBySourceNodeId.get(edge.sourceNodeId);
+    if (list !== undefined) {
+      list.push(edge);
+    } else {
+      edgesBySourceNodeId.set(edge.sourceNodeId, [edge]);
+    }
+  }
+
   const rootNode = findRootEntryNode(map.nodes, entryPoint);
   const visitedIds = new Set<string>();
   const queue: CodeNode[] = [];
+  const linkedFiles = new Set<string>();
 
   if (rootNode !== undefined) {
     visitedIds.add(rootNode.id);
@@ -233,6 +286,26 @@ function buildSliceFromEntryPoint(
         queue.push(child);
       }
     }
+
+    for (const edge of edgesBySourceNodeId.get(current.id) ?? []) {
+      if (edge.kind !== 'ipc_invoke') {
+        continue;
+      }
+      const linkedEpId = edge.metadata?.['linkedEntryPointId'];
+      if (typeof linkedEpId !== 'string' || linkedEpId.length === 0) {
+        continue;
+      }
+      const linkedEp = entryPointById.get(linkedEpId);
+      if (linkedEp === undefined) {
+        continue;
+      }
+      linkedFiles.add(linkedEp.file);
+      const linkedRoot = findRootEntryNode(map.nodes, linkedEp);
+      if (linkedRoot !== undefined && !visitedIds.has(linkedRoot.id)) {
+        visitedIds.add(linkedRoot.id);
+        queue.push(linkedRoot);
+      }
+    }
   }
 
   reachableNodes.sort((a, b) => compareUtf16(a.id, b.id));
@@ -241,7 +314,7 @@ function buildSliceFromEntryPoint(
     .filter((edge) => visitedIds.has(edge.sourceNodeId))
     .sort((a, b) => compareUtf16(a.id, b.id));
 
-  const reachableFiles = new Set<string>([entryPoint.file]);
+  const reachableFiles = new Set<string>([entryPoint.file, ...linkedFiles]);
   const branchSignatures = new Map<string, number>();
   const nodeHashes = new Map<string, string>();
 

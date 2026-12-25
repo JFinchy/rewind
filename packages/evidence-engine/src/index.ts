@@ -12,4 +12,4 @@ export {
   type RuleMatchResult,
   type RuleNoMatchResult,
 } from './rules.js';
-export { stepThrough } from './step-through.js';
+export { classifyFlagBranchCondition, stepThrough } from './step-through.js';

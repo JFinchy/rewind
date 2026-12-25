@@ -3,6 +3,26 @@ import crypto from 'node:crypto';
 /** Minimum non-whitespace character length required for MCP bearer tokens. */
 export const MIN_MCP_TOKEN_LENGTH = 16;
 
+/** Minimum number of distinct characters required to reject low-entropy tokens. */
+export const MIN_MCP_TOKEN_UNIQUE_CHARS = 6;
+
+const KNOWN_PLACEHOLDER_TOKENS: ReadonlySet<string> = new Set([
+  'replace-with-16plus-char-secret',
+  'changeme-changeme',
+  'changeme-changeme-changeme',
+  'your-secret-token-here',
+  'your-mcp-token-here',
+  'insert-secret-token-here',
+  'example-secret-token-1234',
+  '0123456789abcdef',
+  '0123456789abcdef0123456789abcdef',
+  '1234567890abcdef',
+  'abcdefghijklmnop',
+  'abcdefghijklmnopqrstuvwxyz',
+  'password12345678',
+  'secret-token-123456',
+]);
+
 /** Result of verifying an incoming MCP authentication token. */
 export type AuthResult =
   | { readonly ok: true; readonly actorId: string }
@@ -45,6 +65,16 @@ export function createTokenAuthenticator(
   if (/\s/.test(expectedToken)) {
     throw new Error(
       'Invalid MCP authToken: whitespace characters are not permitted',
+    );
+  }
+  if (new Set(trimmed).size < MIN_MCP_TOKEN_UNIQUE_CHARS) {
+    throw new Error(
+      `Weak MCP authToken rejected: at least ${String(MIN_MCP_TOKEN_UNIQUE_CHARS)} distinct characters required`,
+    );
+  }
+  if (KNOWN_PLACEHOLDER_TOKENS.has(trimmed.toLowerCase())) {
+    throw new Error(
+      'Weak MCP authToken rejected: known placeholder token is not permitted',
     );
   }
 

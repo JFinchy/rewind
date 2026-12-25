@@ -76,9 +76,64 @@ describe('map-builder & typescript adapter units', () => {
       'zKey',
     ]);
     expect(linked[1]?.resolved).toBe(false);
-    expect(linked[1]?.unresolvedReason).toBe('Unlinked ipc_command target');
+    expect(linked[1]?.unresolvedReason).toBe(
+      'No matching ipc_command handler found',
+    );
     expect(linked[1]?.metadata).toBeUndefined();
     expect(linked[2]?.resolved).toBe(false);
+  });
+
+  it('marks unlinked ipc_invoke edges and their source CodeNodes unresolved even when zero ipc_command entryPoints exist', async () => {
+    const edges: BoundaryEdge[] = [
+      {
+        id: 'edge:orphan-ipc',
+        kind: 'ipc_invoke',
+        sourceNodeId: 'node:orphan',
+        target: 'missing_cmd',
+        staticKey: 'missing_cmd',
+        resolved: true,
+        location: { file: 'src/App.tsx', line: 5 },
+      },
+    ];
+    const linked = linkCrossLanguageIpc([], edges);
+    expect(linked[0]?.resolved).toBe(false);
+    expect(linked[0]?.unresolvedReason).toBe(
+      'No matching ipc_command handler found',
+    );
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rewind-unlinked-ipc-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDir, 'src/App.tsx'),
+        `declare function invoke(cmd: string): Promise<void>;
+export function App() {
+  return invoke('missing_cmd');
+}
+`,
+        'utf8',
+      );
+      const res = await buildCodeMapFromDirectory({
+        rootDir: tmpDir,
+        commitSha: '1234567',
+        appId: 'unlinked-ipc-app',
+        adapters: [createTypeScriptAdapter()],
+      });
+      const ipcEdge = res.map.boundaryEdges.find((e) => e.kind === 'ipc_invoke');
+      expect(ipcEdge?.resolved).toBe(false);
+      expect(ipcEdge?.unresolvedReason).toBe(
+        'No matching ipc_command handler found',
+      );
+      const sourceNode = res.map.nodes.find(
+        (n) => n.id === ipcEdge?.sourceNodeId,
+      );
+      expect(sourceNode?.resolved).toBe(false);
+      expect(sourceNode?.unresolvedReason).toBe(
+        'No matching ipc_command handler found',
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('marks ambiguous ipc_command multi-matches as unresolved without linkedEntryPointId', () => {
@@ -308,5 +363,15 @@ export async function runFlow() {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('rejects empty or whitespace repoPath in git-archive helpers', async () => {
+    const { extractCommitArchive, resolveCommitSha } = await import(
+      '../git-archive.js'
+    );
+    expect(() => resolveCommitSha('', 'HEAD')).toThrow(/non-empty/i);
+    expect(() => resolveCommitSha('   ', 'HEAD')).toThrow(/non-empty/i);
+    expect(() => extractCommitArchive('', 'HEAD')).toThrow(/non-empty/i);
+    expect(() => extractCommitArchive('   ', 'HEAD')).toThrow(/non-empty/i);
   });
 });

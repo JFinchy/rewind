@@ -12,8 +12,11 @@ import {
   type TelemetryLog,
   type TelemetrySpan,
 } from '@rewind/core-model';
-import { buildDataTimeline, stepThrough } from '../index.js';
-import { classifyFlagBranchCondition } from '../step-through.js';
+import {
+  buildDataTimeline,
+  classifyFlagBranchCondition,
+  stepThrough,
+} from '../index.js';
 
 const COMMIT_SHA = 'deadbeef12345678';
 const TRACE_ID = 'trace-p2-reg';
@@ -831,6 +834,282 @@ describe('P2 Evidence Engine Regression & Twin Tests', () => {
         'introduced',
       ]);
       expect(email?.mutatedBetweenHops).toEqual([]);
+    });
+  });
+
+  describe('Audit Fixes: R7 strict error.type & identifier boundary, branch conflict ordering, R1/R4/R5 contradicting attrs', () => {
+    it('HIGH-1: rejects contradicting error.type even when statusMessage/log.body matches staticKey, and enforces identifier boundaries', () => {
+      const nodes = [
+        makeNode('n-entry', 'entry', 'handleJobs', ['n-throw']),
+        makeNode('n-throw', 'throw', 'throw Error', [], { parentId: 'n-entry' }),
+      ];
+
+      // Contradicting error.type on span & log must reject even if message/body contains "Error"
+      const contradictingSpanAndLog = stepThrough(
+        makeInput({
+          nodes,
+          boundaryEdges: [
+            makeEdge('e-throw', 'throw', 'n-throw', 'Error', 'Error', true),
+          ],
+          spans: [
+            makeSpan(
+              'sp-err',
+              'handleJobs',
+              [allowed('error.type', 'ValidationError')],
+              { statusCode: 'error', statusMessage: 'Error: bad input' },
+            ),
+          ],
+          inputLogs: [
+            makeLog(
+              'l-err',
+              allowed('log.body', 'Error: bad input'),
+              [allowed('error.type', 'ValidationError')],
+              { severity: 'error' },
+            ),
+          ],
+        }),
+      );
+      expect(
+        contradictingSpanAndLog.steps.find((s) => s.nodeId === 'n-throw')
+          ?.certainty,
+      ).toBe("Can't tell");
+
+      // Substring without identifier boundary: "ValidationError: invalid" must NOT match "Error"
+      const substringOnly = stepThrough(
+        makeInput({
+          nodes,
+          boundaryEdges: [
+            makeEdge('e-throw', 'throw', 'n-throw', 'Error', 'Error', true),
+          ],
+          spans: [
+            makeSpan('sp-err', 'handleJobs', [], {
+              statusCode: 'error',
+              statusMessage: 'ValidationError: invalid',
+            }),
+          ],
+          inputLogs: [
+            makeLog('l-err', allowed('log.body', 'ValidationError: invalid'), [], {
+              severity: 'error',
+            }),
+          ],
+        }),
+      );
+      expect(
+        substringOnly.steps.find((s) => s.nodeId === 'n-throw')?.certainty,
+      ).toBe("Can't tell");
+
+      // Exact identifier boundary matches
+      const exactBoundary = stepThrough(
+        makeInput({
+          nodes,
+          boundaryEdges: [
+            makeEdge('e-throw', 'throw', 'n-throw', 'Error', 'Error', true),
+          ],
+          spans: [
+            makeSpan('sp-err', 'handleJobs', [], {
+              statusCode: 'error',
+              statusMessage: 'Error: invalid',
+            }),
+          ],
+        }),
+      );
+      expect(
+        exactBoundary.steps.find((s) => s.nodeId === 'n-throw')?.certainty,
+      ).toBe('Evidenced');
+    });
+
+    it('MEDIUM-2: returns false in hasDirectOrDescendantEvidence when nested branch has >= 2 evidenced arms even with non-arm child evidence, and ignores child flag shortcut', () => {
+      // Nested branch has a direct log edge AND two conflicting arms -> outer branch must NOT evidence
+      const nodesWithConflict = [
+        makeNode('n-entry', 'entry', 'handleJobs', ['outer-if']),
+        makeNode('outer-if', 'branch', 'if (outerCond)', ['outer-then', 'outer-else'], {
+          parentId: 'n-entry',
+          condition: 'outerCond',
+        }),
+        makeNode('outer-then', 'branch_arm', 'then', ['inner-if'], {
+          parentId: 'outer-if',
+          armLabel: 'then',
+        }),
+        makeNode('outer-else', 'branch_arm', 'else', [], {
+          parentId: 'outer-if',
+          armLabel: 'else',
+        }),
+        makeNode(
+          'inner-if',
+          'branch',
+          'if (innerCond)',
+          ['inner-nonarm', 'inner-then', 'inner-else'],
+          {
+            parentId: 'outer-then',
+            condition: 'innerCond',
+          },
+        ),
+        makeNode('inner-nonarm', 'call', 'auditCall', [], {
+          parentId: 'inner-if',
+        }),
+        makeNode('inner-then', 'branch_arm', 'then', ['log-a'], {
+          parentId: 'inner-if',
+          armLabel: 'then',
+        }),
+        makeNode('inner-else', 'branch_arm', 'else', ['log-b'], {
+          parentId: 'inner-if',
+          armLabel: 'else',
+        }),
+        makeNode('log-a', 'log', 'log("[a]")', [], { parentId: 'inner-then' }),
+        makeNode('log-b', 'log', 'log("[b]")', [], { parentId: 'inner-else' }),
+      ];
+      const edgesWithConflict = [
+        makeEdge('e-nonarm', 'db_query', 'inner-nonarm', 'db', 'SELECT 1', true),
+        makeEdge('e-a', 'log_call', 'log-a', 'logger', '[a]', true),
+        makeEdge('e-b', 'log_call', 'log-b', 'logger', '[b]', true),
+      ];
+      const conflictModel = stepThrough(
+        makeInput({
+          nodes: nodesWithConflict,
+          boundaryEdges: edgesWithConflict,
+          spans: [
+            makeSpan('sp-entry', 'GET /api/jobs'),
+            makeSpan('sp-db', 'db.query', [allowed('db.operation', 'SELECT 1')]),
+          ],
+          inputLogs: [
+            makeLog('l-a', allowed('log.body', '[a] ok')),
+            makeLog('l-b', allowed('log.body', '[b] ok')),
+          ],
+        }),
+      );
+      expect(
+        conflictModel.steps.find((s) => s.nodeId === 'outer-if')?.certainty,
+      ).toBe("Can't tell");
+      expect(
+        conflictModel.steps.find((s) => s.nodeId === 'inner-if')?.certainty,
+      ).toBe("Can't tell");
+
+      // Branch with a child node of kind 'flag' and compound condition must NOT evidence via nonArmChildIds shortcut
+      const nodesWithFlagChild = [
+        makeNode('n-entry', 'entry', 'handleJobs', ['b-compound']),
+        makeNode(
+          'b-compound',
+          'branch',
+          'if (flags.a && flags.b)',
+          ['flag-child', 'arm-then', 'arm-else'],
+          {
+            parentId: 'n-entry',
+            condition: 'flags.a && flags.b',
+          },
+        ),
+        makeNode('flag-child', 'flag', 'flags.a', [], { parentId: 'b-compound' }),
+        makeNode('arm-then', 'branch_arm', 'then', [], {
+          parentId: 'b-compound',
+          armLabel: 'then',
+        }),
+        makeNode('arm-else', 'branch_arm', 'else', [], {
+          parentId: 'b-compound',
+          armLabel: 'else',
+        }),
+      ];
+      const flagChildModel = stepThrough(
+        makeInput({
+          nodes: nodesWithFlagChild,
+          boundaryEdges: [
+            makeEdge('e-flag', 'feature_flag', 'flag-child', 'flag.eval', 'a', true),
+          ],
+          spans: [
+            makeSpan('sp-entry', 'GET /api/jobs'),
+            makeSpan('sp-flag', 'flag.eval', [
+              allowed('flag.key', 'a'),
+              allowed('flag.value', 'true'),
+            ]),
+          ],
+        }),
+      );
+      expect(
+        flagChildModel.steps.find((s) => s.nodeId === 'b-compound')?.certainty,
+      ).toBe("Can't tell");
+    });
+
+    it('LOW-1: rejects R1/R4/R5 spans when explicit code.function, command, or db.operation contradicts edge target', () => {
+      // R1 server_action contradicting code.function even if span.name matches
+      const actionEp = makeEntryPoint({
+        kind: 'server_action',
+        symbol: 'submitOrder',
+        label: 'submitOrder',
+      });
+      const r1FnMismatch = stepThrough(
+        makeInput({
+          entryPoints: [actionEp],
+          nodes: [makeNode('n-entry', 'entry', 'submitOrder')],
+          spans: [
+            makeSpan('sp-1', 'submitOrder', [
+              allowed('code.function', 'otherAction'),
+            ]),
+          ],
+        }),
+      );
+      expect(r1FnMismatch.steps[0]?.certainty).toBe("Can't tell");
+
+      // R1 ipc_command contradicting command even if span.name matches
+      const ipcEp = makeEntryPoint({
+        kind: 'ipc_command',
+        symbol: 'save_profile',
+        label: 'save_profile',
+      });
+      const r1CmdMismatch = stepThrough(
+        makeInput({
+          entryPoints: [ipcEp],
+          nodes: [makeNode('n-entry', 'entry', 'save_profile')],
+          spans: [
+            makeSpan('sp-1', 'ipc.save_profile', [
+              allowed('command', 'delete_profile'),
+            ]),
+          ],
+        }),
+      );
+      expect(r1CmdMismatch.steps[0]?.certainty).toBe("Can't tell");
+
+      // R4 db_query contradicting db.operation even if db.system & span.name match
+      const r4Mismatch = stepThrough(
+        makeInput({
+          nodes: [
+            makeNode('n-entry', 'entry', 'handleJobs', ['n-db']),
+            makeNode('n-db', 'call', 'queryDb', [], { parentId: 'n-entry' }),
+          ],
+          boundaryEdges: [
+            makeEdge('e-db', 'db_query', 'n-db', 'sqlite', 'sqlite', true),
+          ],
+          spans: [
+            makeSpan('sp-entry', 'GET /api/jobs'),
+            makeSpan('sp-db', 'sqlite', [
+              allowed('db.system', 'sqlite'),
+              allowed('db.operation', 'DROP TABLE users'),
+            ]),
+          ],
+        }),
+      );
+      expect(
+        r4Mismatch.steps.find((s) => s.nodeId === 'n-db')?.certainty,
+      ).toBe("Can't tell");
+
+      // R5 ipc_invoke contradicting command even if span.name matches
+      const r5Mismatch = stepThrough(
+        makeInput({
+          nodes: [
+            makeNode('n-entry', 'entry', 'handleJobs', ['n-ipc']),
+            makeNode('n-ipc', 'call', 'invokeSave', [], { parentId: 'n-entry' }),
+          ],
+          boundaryEdges: [
+            makeEdge('e-ipc', 'ipc_invoke', 'n-ipc', 'bridge', 'save_config', true),
+          ],
+          spans: [
+            makeSpan('sp-entry', 'GET /api/jobs'),
+            makeSpan('sp-ipc', 'ipc.save_config', [
+              allowed('command', 'reset_config'),
+            ]),
+          ],
+        }),
+      );
+      expect(
+        r5Mismatch.steps.find((s) => s.nodeId === 'n-ipc')?.certainty,
+      ).toBe("Can't tell");
     });
   });
 });

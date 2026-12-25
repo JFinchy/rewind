@@ -1315,22 +1315,20 @@ export async function buildCaseFromGitRepo(
   ];
 
   let linkedUiFrames: LinkedUiFramesResult | undefined;
-  if (options.appId === 'repo-a') {
-    try {
-      const pwManifest = discoverPlaywrightAssets(
-        options.repoPath,
-        ref,
-      );
-      if (pwManifest.artifacts.length > 0) {
-        linkedUiFrames = linkPlaywrightFramesToSteps({
-          manifest: pwManifest,
-          stepModel,
-          codeMap,
-        });
-      }
-    } catch {
-      linkedUiFrames = undefined;
+  try {
+    const pwManifest = discoverPlaywrightAssets(
+      options.repoPath,
+      ref,
+    );
+    if (pwManifest.artifacts.length > 0) {
+      linkedUiFrames = linkPlaywrightFramesToSteps({
+        manifest: pwManifest,
+        stepModel,
+        codeMap,
+      });
     }
+  } catch {
+    linkedUiFrames = undefined;
   }
 
   const visualStage = buildVisualStageForCase({

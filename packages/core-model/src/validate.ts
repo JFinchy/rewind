@@ -627,8 +627,11 @@ function validateEntryPointInternal(
   checkNonEmptyString(value, 'symbol', path, errors);
   checkNonEmptyString(value, 'label', path, errors);
   checkNonEmptyString(value, 'file', path, errors);
-  checkInteger(value, 'line', path, errors, 1);
-  checkOptionalInteger(value, 'endLine', path, errors, 1);
+  const line = checkInteger(value, 'line', path, errors, 1);
+  const endLine = checkOptionalInteger(value, 'endLine', path, errors, 1);
+  if (line !== undefined && endLine !== undefined && endLine < line) {
+    pushError(errors, `${path}.endLine`, 'Must be >= line');
+  }
   checkNonEmptyString(value, 'commitSha', path, errors);
   checkNonEmptyString(value, 'astHash', path, errors);
   checkNonEmptyString(value, 'language', path, errors);

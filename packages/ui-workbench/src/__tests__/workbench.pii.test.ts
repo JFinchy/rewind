@@ -149,4 +149,125 @@ describe('ui-workbench PII refusal & zero-PII guarantees', () => {
       }
     }
   });
+
+  it('enforces deny-by-default DEFAULT_SAFE_ALLOWLIST and strict masked/absent placeholders on case registration', async () => {
+    const srv = await bootServer();
+    const cases = await createBuiltinCases();
+    const sample = cases[0]!;
+
+    const withField = (
+      id: string,
+      field: {
+        key: string;
+        state: 'allowed' | 'masked' | 'absent' | 'redacted_refused';
+        display: string;
+      },
+    ): WorkbenchCase => ({
+      ...sample,
+      id,
+      stepModel: {
+        ...sample.stepModel,
+        steps: sample.stepModel.steps.map((step, index) =>
+          index === 0
+            ? {
+                ...step,
+                evidence: [
+                  {
+                    id: `ev:${id}`,
+                    source: 'span',
+                    sourceRef: 'span:1',
+                    summary: 'Test field admission',
+                    matchedFields: [field],
+                  },
+                ],
+              }
+            : step,
+        ),
+      },
+    });
+
+    // Rejects arbitrary non-allowlisted key with state: 'allowed'
+    expect(() =>
+      srv.registerCase(
+        withField('non-allowlisted-key-case', {
+          key: 'custom.user_phone',
+          state: 'allowed',
+          display: '+1-555-0100',
+        }),
+      ),
+    ).toThrow(/DEFAULT_SAFE_ALLOWLIST/i);
+
+    // Rejects non-placeholder display on state: 'masked'
+    expect(() =>
+      srv.registerCase(
+        withField('unsafe-masked-display-case', {
+          key: 'user.email',
+          state: 'masked',
+          display: 'alice@example.com',
+        }),
+      ),
+    ).toThrow(/unsafe display/i);
+
+    expect(() =>
+      srv.registerCase(
+        withField('unsafe-masked-colon-display-case', {
+          key: 'user.email',
+          state: 'masked',
+          display: '[masked:alice@example.com]',
+        }),
+      ),
+    ).toThrow(/unsafe display/i);
+
+    // Rejects non-[absent] display on state: 'absent' in evidence
+    expect(() =>
+      srv.registerCase(
+        withField('unsafe-absent-display-case', {
+          key: 'user.email',
+          state: 'absent',
+          display: 'leaked-value',
+        }),
+      ),
+    ).toThrow(/\[absent\]/i);
+
+    expect(() =>
+      srv.registerCase(
+        withField('empty-absent-evidence-case', {
+          key: 'user.email',
+          state: 'absent',
+          display: '',
+        }),
+      ),
+    ).toThrow(/\[absent\]/i);
+
+    // Accepts strictly valid allowlisted, masked, and [absent] fields
+    expect(() =>
+      srv.registerCase(
+        withField('valid-allowlisted-case', {
+          key: 'http.method',
+          state: 'allowed',
+          display: 'POST',
+        }),
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      srv.registerCase(
+        withField('valid-masked-case', {
+          key: 'user.email',
+          state: 'masked',
+          display: '[masked:len=17]',
+        }),
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      srv.registerCase(
+        withField('valid-absent-case', {
+          key: 'user.email',
+          state: 'absent',
+          display: '[absent]',
+        }),
+      ),
+    ).not.toThrow();
+  });
 });
